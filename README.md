@@ -20,26 +20,23 @@
 | System | Download |
 | :-- | :-- |
 | **Windows** 10/11 (x64) | **[⬇ k-dirsize-windows-x64.zip](https://github.com/MarvKalani/k-lani-directorysize/releases/latest/download/k-dirsize-windows-x64.zip)** |
-| **macOS** Apple Silicon (M1–M4) | **[⬇ k-dirsize-macos-arm64.zip](https://github.com/MarvKalani/k-lani-directorysize/releases/latest/download/k-dirsize-macos-arm64.zip)** |
+| **macOS** Apple Silicon (M-series) | **[⬇ k-dirsize-macos-arm64.zip](https://github.com/MarvKalani/k-lani-directorysize/releases/latest/download/k-dirsize-macos-arm64.zip)** |
 | **macOS** Intel | [⬇ k-dirsize-macos-x64.zip](https://github.com/MarvKalani/k-lani-directorysize/releases/latest/download/k-dirsize-macos-x64.zip) |
 | **Linux** x64 | **[⬇ k-dirsize-linux-x64.tar.gz](https://github.com/MarvKalani/k-lani-directorysize/releases/latest/download/k-dirsize-linux-x64.tar.gz)** |
 | **Linux** ARM64 | [⬇ k-dirsize-linux-arm64.tar.gz](https://github.com/MarvKalani/k-lani-directorysize/releases/latest/download/k-dirsize-linux-arm64.tar.gz) |
 
-Unpack and start the desktop app: **`K-LANI DirectorySize.app`** on macOS (drag it to *Applications* if you like), **`k-dirsize-gui`** on Windows and Linux. **`k-dirsize`** is the terminal version. No installer.
-The macOS app is signed and notarized by Apple. The Windows build is not code-signed yet: click *More info → Run anyway* the first time.
-[All releases & checksums](https://github.com/MarvKalani/k-lani-directorysize/releases)
+Unpack and start **`K-LANI DirectorySize.app`** (macOS) or **`k-dirsize-gui`** (Windows, Linux). `k-dirsize` is the terminal version. No installer.
+Windows is not code-signed yet: on first start click *More info → Run anyway*. The macOS app is notarized by Apple. · [All releases & checksums](https://github.com/MarvKalani/k-lani-directorysize/releases)
 
 **With npm** (all systems): `npm i -g @k-lani/k-dirsize`
 
 <details>
 <summary><b>macOS</b>: terminal command, Full Disk Access, keys</summary>
 
-- **Terminal command:** the zip also contains `k-dirsize`. Copy it to a folder in your `PATH`, e.g. `sudo mkdir -p /usr/local/bin && sudo cp k-dirsize /usr/local/bin/`, or install it with npm. `k-dirsize -g ~` then opens the app, also after you moved it to *Applications*.
-- **Full Disk Access:** macOS privacy protection blocks some folders (Mail, Messages, Safari, other apps' containers in `~/Library`) until you allow it. They show up as *no access* after a scan, and each one costs time. Either give the app *Full Disk Access* (System Settings → Privacy & Security → Full Disk Access, add `K-LANI DirectorySize.app`; for the terminal UI add your terminal app) and then use *Check again* on the *Excluded folders* page, or skip them once via *Exclude folders without access* in the scan error list.
-- **Keys:** in the desktop app `Cmd` works wherever `Ctrl` is mentioned (`Cmd+Z`, `Cmd+F`, `Cmd+S` in the editor); the terminal UI keeps `Ctrl`. On a MacBook keyboard press `fn` with `F3`, `F8`, `F9` …, or turn on *Use F1, F2, etc. keys as standard function keys* (System Settings → Keyboard → Keyboard Shortcuts → Function Keys).
-- **Zoom:** `Cmd +` / `Cmd -` / `Cmd 0`, or the percentage at the top right.
-- **Trash:** `F8` moves items to your Trash (`~/.Trash`); undo them in k-dirsize with `Cmd+Z`.
-- **Whole disk:** scanning `/` counts your files once. macOS shows the Data volume under `/` as well as under `/System/Volumes/Data`; that second copy is skipped.
+- **Terminal command:** copy `k-dirsize` from the zip into your `PATH` (e.g. `/usr/local/bin`) or install it with npm.
+- **Full Disk Access:** macOS blocks Mail, Messages, Safari and other apps' data until you allow it; those folders show as *no access*. Add `K-LANI DirectorySize.app` (or your terminal app) under System Settings → Privacy & Security → Full Disk Access, or skip them with *Exclude folders without access* in the error list.
+- **Keys:** use `Cmd` wherever `Ctrl` is mentioned (the terminal UI keeps `Ctrl`). On a MacBook hold `fn` for `F3`, `F8`, `F9`. Zoom with `Cmd +` / `Cmd -` / `Cmd 0`.
+- **Whole disk:** scanning `/` counts each file once, even though macOS shows the Data volume twice.
 
 </details>
 
@@ -75,9 +72,9 @@ k-dirsize sync ~/Photos /mnt/backup/Photos --dry-run   # only show what would ha
 k-dirsize sync ~/Pictures /Volumes/Backup/Pictures     # macOS: external drives are under /Volumes
 ```
 
-It always shows a preview first and asks before changing anything. Files are written to a temporary file and renamed when complete, and `--mirror` moves extra files in the target to the trash instead of deleting them. Every run is recorded in `k-dirsize log`.
+It shows a preview and asks before changing anything. Files are written under a temporary name first, so an interrupted copy never looks complete. `--mirror` moves extra files to the trash, never deletes them. Every run is listed in `k-dirsize log`.
 
-> **No warranty.** k-dirsize copies carefully, but it cannot detect failing drives, bad cables, memory errors or a file system that loses data. It does not guarantee that files arrive intact on the other side. Check important backups yourself, and keep more than one copy of data you cannot lose. The software is provided "as is", without warranty of any kind (see [LICENSE-MIT](LICENSE-MIT) / [LICENSE-APACHE](LICENSE-APACHE)).
+> **No warranty.** k-dirsize cannot detect failing drives, bad cables or memory errors. Check important backups and keep more than one copy. Provided "as is" (see the licenses below).
 
 ## For AI agents (MCP)
 
@@ -91,4 +88,4 @@ Your agent can then answer *"why is my disk full?"*: drives and free space, bigg
 
 Free and open source. If it saved you some space: **[ko-fi.com/mkalani](https://ko-fi.com/mkalani)** · More projects: **[k-lani.com](https://k-lani.com)**
 
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE); every download also contains `THIRD-PARTY-LICENSES.txt` (licenses of the bundled crates and fonts) and `RUST-STD-COPYRIGHT.html` · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Build from source](docs/BUILD.md)
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE); third-party licenses are in every download (`THIRD-PARTY-LICENSES.txt`) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Build from source](docs/BUILD.md)
