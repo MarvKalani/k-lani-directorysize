@@ -4,7 +4,7 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
-## [0.1.2612081] – erstes öffentliches Release
+## [0.1.2612082] – erstes öffentliches Release
 
 ### Hinzugefügt
 - Rust-Scanner (Linux `statx`/`io_uring`, portabel für macOS/Windows), ~7,5× schneller als `du`, byte-genaue Parität
