@@ -1,9 +1,9 @@
 {
   "name": "@k-lani/k-dirsize-darwin-arm64",
-  "version": "0.1.2612083",
+  "version": "0.1.2612084",
   "description": "macOS Apple Silicon (arm64) native binaries (CLI/TUI + GUI) for @k-lani/k-dirsize",
   "license": "MIT OR Apache-2.0",
-  "author": "K-LANI",
+  "author": "Marvin Kalani (K-LANI, https://k-lani.com)",
   "os": [
     "darwin"
   ],
@@ -20,7 +20,7 @@
     "url": "git+https://github.com/MarvKalani/k-lani-directorysize.git",
     "directory": "npm/platforms/darwin-arm64"
   },
-  "homepage": "https://github.com/MarvKalani/k-lani-directorysize#readme",
+  "homepage": "https://k-lani.com",
   "bugs": {
     "url": "https://github.com/MarvKalani/k-lani-directorysize/issues"
   }

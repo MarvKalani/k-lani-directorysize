@@ -9,10 +9,11 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.2612083"
+version = "0.1.2612084"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-authors = ["K-LANI"]
+authors = ["Marvin Kalani (K-LANI, https://k-lani.com)"]
+homepage = "https://k-lani.com"
 repository = "https://github.com/MarvKalani/k-lani-directorysize"
 # Verteilung über GitHub Releases + npm, nicht über crates.io
 publish = false

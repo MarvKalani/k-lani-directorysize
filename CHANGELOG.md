@@ -4,6 +4,15 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+## [0.1.2612084] – Apple Developer ID Signierung & Notarisierung, TUI-Dateinamen-Fußzeile, ClamAV & Gitleaks
+
+### Verbessert
+- **TUI-Fußzeile:** Zeigt immer zuerst fett den vollen Dateinamen des markierten Eintrags (auch im Dual-Pane) und kürzt lange Pfade im Tab „Top-Dateien“ links statt rechts am Dateinamen
+- **macOS:** Vollständig mit Apple Developer ID signiert (`codesign --options runtime --timestamp`) und über Apple `notarytool` notarisiert – startet ohne Gatekeeper-Warnung
+- **Windows:** Eingebettete PE-Versionsmetadaten (`K-LANI DirectorySize`, Beschreibung, Version) und statisch gelinkte CRT (`+crt-static`, keine externe VC++-Runtime nötig)
+- **Sicherheit & CI:** Automatischer Gitleaks-Secret-Scan (Git-History), ClamAV-Malware-Scan aller Release-Binaries vor dem Publish und passwortloses npm OIDC Trusted Publishing
+- **Lizenz & Metadaten:** `https://k-lani.com` als Homepage in `Cargo.toml`, npm-Paketen und `LICENSE-MIT`
+
 ## [0.1.2612083] – erstes öffentliches Release
 
 ### Hinzugefügt
