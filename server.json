@@ -1,0 +1,28 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.MarvKalani/k-lani-directorysize",
+  "title": "K-LANI DirectorySize",
+  "description": "Analyze local disk usage, find large files and folders, and summarize space by file type.",
+  "repository": {
+    "url": "https://github.com/MarvKalani/k-lani-directorysize",
+    "source": "github"
+  },
+  "version": "0.1.2612086",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@k-lani/k-dirsize",
+      "version": "0.1.2612086",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}

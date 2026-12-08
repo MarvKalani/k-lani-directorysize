@@ -31,9 +31,9 @@ pub use arena::{
     ExtensionTable, MemoryStats, Node, NodeId, RefreshDelta, StringSlab, TreeStore,
 };
 pub use audit::{
-    audit_log_enabled_from_config, expand_tilde_path, home_dir, save_shared_settings_patch,
-    settings_conf_path, ActionKind, ActionLog, ActionLogEntry, McFeatures, MoveTarget,
-    SharedSettingsPatch,
+    app_trash_directory, audit_log_enabled_from_config, expand_tilde_path, home_dir,
+    save_shared_settings_patch, set_app_storage_directory, settings_conf_path, ActionKind,
+    ActionLog, ActionLogEntry, McFeatures, MoveTarget, SharedSettingsPatch,
 };
 pub use delete::{
     copy_path_to_dir, move_path_to_dir, undo_action, validate_safe_delete_path, DeleteMode,

@@ -13,9 +13,17 @@ description = "Moderne, schlanke Desktop-GUI (eframe/egui Glow, 60+ FPS virtuell
 name = "k-dirsize-gui"
 path = "src/main.rs"
 
+[features]
+mac-app-store = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dirsize-core/mac-app-store"]
+
 [dependencies]
 dirsize-core = { path = "../core" }
 dirsize-scanner = { path = "../scanner" }
 dirsize-viewmodel = { path = "../viewmodel" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "clipboard"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6.5", optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSWorkspace"], optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSPathUtilities", "NSString", "NSURL"], optional = true }

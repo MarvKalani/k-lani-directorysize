@@ -9,5 +9,9 @@ publish.workspace = true
 authors.workspace = true
 description = "Zero-dependency arena tree, hardlink deduplication, delta engine, and safe deletion for K-LANI DirectorySize"
 
-[dependencies]
-# Strikt 0 externe Abhängigkeiten (100 % Rust std)
+[features]
+mac-app-store = ["dep:zstd"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The system tar needs an external zstd binary on macOS, so the Store app embeds the codec.
+zstd = { version = "0.13.3", default-features = false, optional = true }

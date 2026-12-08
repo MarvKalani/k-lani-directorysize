@@ -1,10 +1,49 @@
-pub use dirsize_scanner::{discover_mounts as discover_quick_mounts, MountInfo as QuickMount};
+pub use dirsize_scanner::MountInfo as QuickMount;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(target_os = "linux")]
 use std::process::Stdio;
 
+pub const MAC_APP_STORE: bool = cfg!(all(target_os = "macos", feature = "mac-app-store"));
+
+pub fn discover_quick_mounts() -> Vec<QuickMount> {
+    if MAC_APP_STORE {
+        Vec::new()
+    } else {
+        dirsize_scanner::discover_mounts()
+    }
+}
+
+pub fn require_scan_access(_path: &Path) -> Result<(), String> {
+    #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
+    if !super::mac_app_store::can_scan(_path) {
+        return Err(
+            "Ordner zuerst im Auswahldialog freigeben. Select the folder with the folder picker first."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub fn require_destination_access(path: &Path) -> Result<(), String> {
+    if !MAC_APP_STORE {
+        return Ok(());
+    }
+    if path
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err("Choose a destination without parent directory references.".into());
+    }
+    let parent = path
+        .ancestors()
+        .find(|ancestor| ancestor.symlink_metadata().is_ok())
+        .ok_or("Destination directory could not be found.")?;
+    require_scan_access(parent)
+}
+
 /// Verhindert Argument-Injection, falls ein relativer Pfad mit `-` beginnt (z. B. `-h.mp3` -> `./-h.mp3`).
+#[cfg(not(all(target_os = "macos", feature = "mac-app-store")))]
 fn safe_cli_path(path: &Path) -> PathBuf {
     #[cfg(unix)]
     {
@@ -23,6 +62,15 @@ fn safe_cli_path(path: &Path) -> PathBuf {
 /// Metazeichen (`&`, `|`, `^`, `%`) im Dateinamen interpretieren würde (Command-Injection
 /// über präparierte Dateinamen). `explorer.exe <pfad>` öffnet die Datei mit der verknüpften App.
 pub fn open_path_externally(path: &Path) -> Result<(), String> {
+    #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
+    return super::mac_app_store::open_file(path);
+
+    #[cfg(not(all(target_os = "macos", feature = "mac-app-store")))]
+    open_path_with_system_command(path)
+}
+
+#[cfg(not(all(target_os = "macos", feature = "mac-app-store")))]
+fn open_path_with_system_command(path: &Path) -> Result<(), String> {
     let safe_path = safe_cli_path(path);
     #[cfg(target_os = "linux")]
     let res = Command::new("xdg-open")
@@ -32,7 +80,7 @@ pub fn open_path_externally(path: &Path) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn();
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(feature = "mac-app-store")))]
     let res = Command::new("open").arg(&safe_path).spawn();
 
     #[cfg(target_os = "windows")]
@@ -131,7 +179,12 @@ pub fn open_in_file_manager(path: &Path) -> Result<(), String> {
             .map_err(|e| format!("Dateimanager konnte nicht gestartet werden: {e}"))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
+    {
+        super::mac_app_store::reveal_file(path)
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "mac-app-store")))]
     {
         let res = if path.is_dir() {
             Command::new("open").arg(path).spawn()
@@ -250,7 +303,7 @@ mod tests {
     }
 }
 
-/// Optionaler Zero-Dep nativer Ordner-Auswahldialog (zenity / kdialog unter Linux, osascript unter macOS).
+/// Native folder picker for the active desktop platform.
 pub fn pick_folder_dialog(initial: Option<&Path>) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
@@ -295,7 +348,12 @@ pub fn pick_folder_dialog(initial: Option<&Path>) -> Option<PathBuf> {
         None
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
+    {
+        super::mac_app_store::pick_folder(initial)
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "mac-app-store")))]
     {
         // Sicherheit: Pfad als argv-Parameter statt String-Interpolation übergeben (schützt vor
         // Zeilenumbrüchen/Anführungszeichen in APFS-Dateinamen).

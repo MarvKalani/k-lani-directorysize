@@ -163,6 +163,9 @@ fn move_to_trash(path: &Path) -> Result<DeleteReport, CoreError> {
     // gesetzt ist (z. B. für isolierte Verify-/Sandbox-Tests).
     #[cfg(target_os = "macos")]
     {
+        if let Some(trash) = crate::audit::app_trash_directory() {
+            return move_to_app_trash(&abs_path, &trash);
+        }
         let explicit_xdg = std::env::var("XDG_DATA_HOME")
             .ok()
             .filter(|s| !s.is_empty())
@@ -237,6 +240,37 @@ fn move_to_trash(path: &Path) -> Result<DeleteReport, CoreError> {
         Err(err) => {
             let _ = fs::remove_file(&dest_info);
             Err(CoreError::Io(err.to_string()))
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn move_to_app_trash(path: &Path, trash: &Path) -> Result<DeleteReport, CoreError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fs::create_dir_all(trash).map_err(|error| CoreError::Io(error.to_string()))?;
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    loop {
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let slot = trash.join(format!("{timestamp}-{}-{sequence}", std::process::id()));
+        match fs::create_dir(&slot) {
+            Ok(()) => {
+                return match move_path_to_dir(path, &slot) {
+                    Ok(destination) => Ok(DeleteReport {
+                        trash_destination: Some(destination),
+                    }),
+                    Err(error) => {
+                        let _ = fs::remove_dir(&slot);
+                        Err(error)
+                    }
+                };
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(CoreError::Io(error.to_string())),
         }
     }
 }
@@ -560,6 +594,15 @@ pub fn undo_action(
 
     // Bei Wiederherstellung aus dem FreeDesktop-Papierkorb auch die zugehörige `.trashinfo` entfernen
     if kind == ActionKind::Trash {
+        #[cfg(target_os = "macos")]
+        if let (Some(trash), Some(slot)) = (
+            crate::audit::app_trash_directory(),
+            current_destination.parent(),
+        ) {
+            if slot.parent() == Some(trash.as_path()) {
+                let _ = fs::remove_dir(slot);
+            }
+        }
         if let (Some(fname), Some(files_dir)) = (
             current_destination.file_name(),
             current_destination.parent(),
@@ -633,7 +676,7 @@ fn is_cross_device_err(err: &std::io::Error) -> bool {
     }
 }
 
-fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     let meta = fs::symlink_metadata(src)?;
     if meta.file_type().is_symlink() {
         #[cfg(unix)]

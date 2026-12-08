@@ -3,6 +3,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[cfg(all(target_os = "macos", feature = "mac-app-store"))]
+#[path = "sandbox_archive.rs"]
+mod sandbox_archive;
+
 /// Case-insensitiver Zero-Dependency Wildcard-Matcher (`*` = beliebig viele Zeichen, `?` = 1 Zeichen).
 pub fn wildcard_match(pattern: &str, text: &str) -> bool {
     let pat: Vec<char> = pattern.to_lowercase().chars().collect();
@@ -260,6 +264,14 @@ fn tar_cmd() -> Command {
 
 /// Entpackt ein Archiv (`.zip` / `.tar*`) über System-`unzip` / `tar` in `dest_dir`.
 pub fn extract_archive(archive: &Path, dest_dir: &Path) -> Result<(), String> {
+    #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
+    if let Some(directory) = crate::audit::app_storage_directory() {
+        return sandbox_archive::extract(directory, archive, dest_dir);
+    }
+    extract_archive_direct(archive, dest_dir)
+}
+
+fn extract_archive_direct(archive: &Path, dest_dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dest_dir).map_err(|e| format!("Zielordner nicht anlegbar: {e}"))?;
     let safe_archive = safe_local_archive_path(archive);
     let low = archive
@@ -361,7 +373,19 @@ pub fn create_archive(
         return Err("Keine Einträge zum Packen ausgewählt.".into());
     }
     let rel_names = sanitize_archive_members(rel_names)?;
-    let rel_names = rel_names.as_slice();
+    #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
+    if let Some(directory) = crate::audit::app_storage_directory() {
+        return sandbox_archive::create(directory, base_dir, &rel_names, dest_archive);
+    }
+    create_archive_direct(base_dir, &rel_names, dest_archive, false)
+}
+
+fn create_archive_direct(
+    base_dir: &Path,
+    rel_names: &[String],
+    dest_archive: &Path,
+    preserve_symlinks: bool,
+) -> Result<(), String> {
     if let Some(par) = dest_archive.parent() {
         fs::create_dir_all(par).map_err(|e| format!("Zielordner nicht anlegbar: {e}"))?;
     }
@@ -386,6 +410,9 @@ pub fn create_archive(
                 .map_err(|e| format!("'tar' nicht verfügbar: {e}"))?
         } else {
             let mut cmd = Command::new("zip");
+            if preserve_symlinks {
+                cmd.arg("-y");
+            }
             cmd.arg("-r")
                 .arg("-q")
                 .arg(&safe_dest)

@@ -39,5 +39,10 @@ If you downloaded a release instead, use the full path to `k-dirsize` (`k-dirsiz
 - Paths must be absolute; `~` is expanded.
 - Sizes come as bytes plus a human-readable string. Every result says how old its scan is; pass `rescan: true` after files changed.
 - Stays on one file system unless `cross_filesystems: true`, like `du -x`.
+- On macOS, a scan of `/` or the startup disk includes the Data volume's visible folders through macOS firmlinks. The scanner skips their duplicate tree under `/System/Volumes/Data` when encountered inside a scan. Start at `/System/Volumes/Data` to scan only that volume. Check `scan.skipped_unreadable` for access errors, and use `disk_overview` to measure the change in free space after cleanup.
 - Actions are logged like in the app. If the action log is set to *this session only*, the log lives in the memory of this MCP server process.
 - Protocol versions 2025-06-18, 2025-03-26 and 2024-11-05. No extra dependencies: the JSON handling is built in.
+
+## MCP Registry release
+
+`server.json` describes the read-only stdio launch. Keep its two version fields in sync with `npm/dirsize/package.json` and keep its name in sync with that package's `mcpName`. Publish the matching npm release before submitting the descriptor so the Registry can verify the package. Authenticate with the GitHub identity that controls the descriptor's namespace. The [Registry quickstart](https://github.com/modelcontextprotocol/registry/blob/main/docs/modelcontextprotocol-io/quickstart.mdx) documents validation and publication.

@@ -38,6 +38,10 @@ impl DirectorySizeApp {
 
     /// `record = false` für Zurück/Vor selbst (sonst würde der Schritt den Verlauf überschreiben).
     pub(super) fn start_scan_with(&mut self, path: PathBuf, record: bool) {
+        if let Err(error) = platform::require_scan_access(&path) {
+            self.status_toast = Some((error, true));
+            return;
+        }
         if record {
             if let Some(cur) = self.current_location() {
                 self.history.visit(cur, &NavPoint::at(&path, path.clone()));
@@ -576,14 +580,18 @@ impl DirectorySizeApp {
 
         if ok_count > 0 {
             let freed = self.fmt_size(total_freed);
+            let size_label = if platform::MAC_APP_STORE {
+                String::new()
+            } else {
+                format!(" {}", tr.toast_freed)
+            };
             let prefix = if ok_count > 1 {
                 format!("{} ({ok_count}×)", tr.toast_trashed)
             } else {
                 tr.toast_trashed.to_string()
             };
             let mut msg = format!(
-                "{prefix}: {freed} {} ({total_removed} {}) • OS {:.1} ms, {} {:.1} µs",
-                tr.toast_freed,
+                "{prefix}: {freed}{size_label} ({total_removed} {}) • OS {:.1} ms, {} {:.1} µs",
                 tr.toast_entries,
                 total_os.as_secs_f64() * 1000.0,
                 tr.toast_tree_delta,
@@ -850,6 +858,10 @@ impl DirectorySizeApp {
             self.status_toast = Some((tr.move_no_target.into(), true));
             return;
         };
+        if let Err(error) = platform::require_scan_access(&mt.path) {
+            self.status_toast = Some((error, true));
+            return;
+        }
         if let Some(i) = slot_idx {
             if i < self.settings.move_targets.len() && self.settings.active_move_target != i {
                 self.settings.active_move_target = i;
@@ -1006,6 +1018,10 @@ impl DirectorySizeApp {
             self.status_toast = Some((tr.move_no_target.into(), true));
             return;
         };
+        if let Err(error) = platform::require_scan_access(&mt.path) {
+            self.status_toast = Some((error, true));
+            return;
+        }
         if let Some(i) = slot_idx {
             if i < self.settings.move_targets.len() && self.settings.active_move_target != i {
                 self.settings.active_move_target = i;
@@ -1276,6 +1292,10 @@ impl DirectorySizeApp {
         if self.block_while_live_scan() {
             return;
         }
+        if let Err(error) = platform::require_scan_access(&target_dir) {
+            self.status_toast = Some((error, true));
+            return;
+        }
         let tr = self.settings.lang.strings();
         let deduped = match self.vm.store() {
             Some(store) => store.dedup_selection(&ids),
@@ -1336,6 +1356,10 @@ impl DirectorySizeApp {
 
     pub(super) fn trigger_copy_to_dir(&mut self, ids: Vec<NodeId>, target_dir: PathBuf) {
         if self.block_while_live_scan() {
+            return;
+        }
+        if let Err(error) = platform::require_scan_access(&target_dir) {
+            self.status_toast = Some((error, true));
             return;
         }
         let tr = self.settings.lang.strings();
@@ -2073,10 +2097,14 @@ impl DirectorySizeApp {
                 self.status_toast = Some(if ok > 0 {
                     (
                         format!(
-                            "{} ({ok}×): {} {}",
+                            "{} ({ok}×): {}{}",
                             tr.toast_trashed,
                             format_size_locale(freed, unit_style, lang),
-                            tr.toast_freed
+                            if platform::MAC_APP_STORE {
+                                String::new()
+                            } else {
+                                format!(" {}", tr.toast_freed)
+                            }
                         ),
                         false,
                     )

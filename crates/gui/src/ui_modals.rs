@@ -627,7 +627,9 @@ impl DirectorySizeApp {
                         arc.parent().map(|par| par.join(&p)).unwrap_or(p)
                     }
                 };
-                match extract_archive(&arc, &dst) {
+                match platform::require_destination_access(&dst)
+                    .and_then(|_| extract_archive(&arc, &dst))
+                {
                     Ok(()) => {
                         self.refresh_main_for_paths(std::slice::from_ref(&dst));
                         self.refresh_secondary_if_open();
@@ -645,7 +647,9 @@ impl DirectorySizeApp {
                 } else {
                     base_dir.join(&raw)
                 };
-                match create_archive(&base_dir, &rel_names, &dst) {
+                match platform::require_destination_access(&dst)
+                    .and_then(|_| create_archive(&base_dir, &rel_names, &dst))
+                {
                     Ok(()) => {
                         if let Some(par) = dst.parent() {
                             self.refresh_main_for_paths(&[par.to_path_buf()]);

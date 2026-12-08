@@ -26,11 +26,16 @@ impl DirectorySizeApp {
                     ui.add_space(6.0);
 
                     let path_id = path_field_id();
+                    let path_hint = if platform::MAC_APP_STORE {
+                        tr.browse_folder
+                    } else {
+                        tr.path_hint
+                    };
                     let path_resp = ui.add(
                         TextEdit::singleline(&mut self.path_input)
                             .id(path_id)
                             .desired_width((ui.available_width() - 475.0).max(140.0))
-                            .hint_text(tr.path_hint),
+                            .hint_text(path_hint),
                     );
                     path_resp.clone().on_hover_text(tr.path_tip);
                     if path_resp.changed() {
@@ -237,23 +242,24 @@ impl DirectorySizeApp {
                         settings_changed = true;
                     }
 
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Ko-fi")
-                                    .size(12.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
+                    if !platform::MAC_APP_STORE
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Ko-fi")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(Color32::from_rgb(41, 171, 224))
+                                .corner_radius(CornerRadius::same(6)),
                             )
-                            .fill(Color32::from_rgb(41, 171, 224))
-                            .corner_radius(CornerRadius::same(6)),
-                        )
-                        .on_hover_text(if self.settings.lang == Lang::De {
-                            format!("k-dirsize unterstützen: {}", dirsize_core::KO_FI_URL)
-                        } else {
-                            format!("Support k-dirsize: {}", dirsize_core::KO_FI_URL)
-                        })
-                        .clicked()
+                            .on_hover_text(if self.settings.lang == Lang::De {
+                                format!("k-dirsize unterstützen: {}", dirsize_core::KO_FI_URL)
+                            } else {
+                                format!("Support k-dirsize: {}", dirsize_core::KO_FI_URL)
+                            })
+                            .clicked()
                     {
                         if let Err(e) = platform::open_url(dirsize_core::KO_FI_URL) {
                             self.status_toast = Some((e, true));
@@ -1888,7 +1894,8 @@ impl DirectorySizeApp {
                             self.compare_with_secondary_pane();
                         }
                     }
-                    if mc.shell_tools
+                    if !platform::MAC_APP_STORE
+                        && mc.shell_tools
                         && ui
                             .small_button(if is_de {
                                 "Terminal hier"

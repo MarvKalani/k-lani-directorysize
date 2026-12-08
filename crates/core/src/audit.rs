@@ -1,8 +1,8 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `true`: Aktionen landen in `actions.log` (Standard). `false`: nur im Speicher dieses
@@ -11,6 +11,21 @@ static PERSIST: AtomicBool = AtomicBool::new(true);
 /// Sitzungs-Protokoll (älteste zuerst), nur aktiv wenn `PERSIST == false`.
 static SESSION_LOG: Mutex<Vec<ActionLogEntry>> = Mutex::new(Vec::new());
 const SESSION_LOG_CAP: usize = 1000;
+static APP_STORAGE_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+
+/// Sets the application-container directory before reading settings or writing the action log.
+pub fn set_app_storage_directory(directory: PathBuf) {
+    let _ = APP_STORAGE_DIRECTORY.set(directory);
+}
+
+pub(crate) fn app_storage_directory() -> Option<&'static Path> {
+    APP_STORAGE_DIRECTORY.get().map(PathBuf::as_path)
+}
+
+/// Recoverable trash inside the application container, when one is configured.
+pub fn app_trash_directory() -> Option<PathBuf> {
+    app_storage_directory().map(|directory| directory.join("Trash"))
+}
 
 /// Art der protokollierten Dateisystem-Aktion.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -107,6 +122,9 @@ pub fn audit_log_enabled_from_config() -> bool {
 
 /// Liefert den gemeinsamen Konfigurationspfad (`~/.config/k-dirsize/settings.conf`).
 pub fn settings_conf_path() -> Option<PathBuf> {
+    if let Some(directory) = APP_STORAGE_DIRECTORY.get() {
+        return Some(directory.join("settings.conf"));
+    }
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         if !xdg.is_empty() {
             return Some(PathBuf::from(xdg).join("k-dirsize/settings.conf"));
@@ -407,6 +425,9 @@ pub struct ActionLog;
 
 impl ActionLog {
     pub fn default_path() -> Option<PathBuf> {
+        if let Some(directory) = APP_STORAGE_DIRECTORY.get() {
+            return Some(directory.join("actions.log"));
+        }
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
             if !xdg.is_empty() {
                 return Some(PathBuf::from(xdg).join("k-dirsize/actions.log"));

@@ -202,22 +202,7 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn config_path() -> Option<PathBuf> {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-            if !xdg.is_empty() {
-                return Some(PathBuf::from(xdg).join("k-dirsize/settings.conf"));
-            }
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            if !home.is_empty() {
-                return Some(PathBuf::from(home).join(".config/k-dirsize/settings.conf"));
-            }
-        }
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            if !appdata.is_empty() {
-                return Some(PathBuf::from(appdata).join("k-dirsize/settings.conf"));
-            }
-        }
-        None
+        dirsize_core::settings_conf_path()
     }
 
     pub fn load() -> Self {

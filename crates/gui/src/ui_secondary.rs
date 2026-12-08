@@ -84,6 +84,7 @@ impl SecondaryPane {
         opts: &ScanOptions,
         setup: PaneSetup,
     ) -> Result<Self, String> {
+        platform::require_scan_access(&path)?;
         let mut vm = ViewModel::default();
         let _ = vm.dispatch(Command::SetSizeMode(setup.size_mode));
         let _ = vm.dispatch(setup.sort.command(setup.size_mode));

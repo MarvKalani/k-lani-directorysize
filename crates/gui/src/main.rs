@@ -6,6 +6,8 @@ mod fm_integration;
 mod i18n;
 mod icons;
 mod live;
+#[cfg(all(target_os = "macos", feature = "mac-app-store"))]
+mod mac_app_store;
 mod open_with;
 mod path_complete;
 mod platform;
@@ -253,7 +255,11 @@ impl DirectorySizeApp {
         let mut app = Self {
             vm,
             settings,
-            path_input: default_path.to_string_lossy().into_owned(),
+            path_input: if platform::MAC_APP_STORE {
+                String::new()
+            } else {
+                default_path.to_string_lossy().into_owned()
+            },
             filter_input: String::new(),
             mounts,
             main_view: MainView::Details,
@@ -1146,10 +1152,17 @@ impl eframe::App for DirectorySizeApp {
 }
 
 fn main() -> eframe::Result<()> {
-    let initial_path = std::env::args().nth(1).map(PathBuf::from);
+    #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
+    mac_app_store::configure_storage();
+
+    let initial_path = if platform::MAC_APP_STORE {
+        None
+    } else {
+        std::env::args_os().nth(1).map(PathBuf::from)
+    };
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_drag_and_drop(true)
+            .with_drag_and_drop(!platform::MAC_APP_STORE)
             .with_title("K-LANI DirectorySize (k-dirsize)")
             .with_app_id("k-dirsize")
             .with_icon(theme::build_window_icon())
