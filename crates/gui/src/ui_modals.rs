@@ -10,6 +10,7 @@ impl DirectorySizeApp {
         let headline = pending.headline.clone();
         let total_count = pending.ids.len();
         let preview_paths = pending.preview_paths.clone();
+        let warnings = pending.warnings.clone();
         let _total_size = &pending.total_size_label;
 
         let mut do_confirm = false;
@@ -44,6 +45,12 @@ impl DirectorySizeApp {
                         .size(11.5)
                         .color(pal.text_muted),
                     );
+                }
+                if !warnings.is_empty() {
+                    ui.add_space(8.0);
+                    for w in &warnings {
+                        ui.label(RichText::new(w.as_str()).color(pal.danger).size(12.0));
+                    }
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {

@@ -1,4 +1,5 @@
 use crate::i18n::Lang;
+use dirsize_core::cleanup::CustomRule;
 use dirsize_core::{McFeatures, MoveTarget};
 use dirsize_scanner::BackendKind;
 use dirsize_viewmodel::{DefaultSort, SizeMode};
@@ -44,6 +45,8 @@ pub enum StartView {
     TopFiles,
     /// Dateitypen
     FileTypes,
+    /// Aufräumen (Funde)
+    Cleanup,
 }
 
 impl StartView {
@@ -52,6 +55,7 @@ impl StartView {
             Self::Folders => "folders",
             Self::TopFiles => "top-files",
             Self::FileTypes => "file-types",
+            Self::Cleanup => "cleanup",
         }
     }
 
@@ -60,6 +64,7 @@ impl StartView {
             "folders" | "details" => Some(Self::Folders),
             "top-files" | "top_files" | "top" => Some(Self::TopFiles),
             "file-types" | "file_types" | "extensions" => Some(Self::FileTypes),
+            "cleanup" => Some(Self::Cleanup),
             _ => None,
         }
     }
@@ -165,6 +170,10 @@ pub struct AppSettings {
     /// Beim Start direkt die Split-Ansicht (F9) öffnen.
     pub start_split: bool,
     pub start_view: StartView,
+    /// Abgeschaltete eingebaute Aufräum-Regeln (Kennungen).
+    pub cleanup_disabled: Vec<String>,
+    /// Eigene Aufräum-Regeln.
+    pub cleanup_rules: Vec<CustomRule>,
     /// Schnellzugriff (angeheftete Ordner = `bookmarks`) in der Seitenleiste zeigen.
     pub show_quick_access: bool,
     /// Geöffneten Ordner auf Änderungen von außen beobachten und automatisch aktualisieren.
@@ -222,6 +231,8 @@ impl Default for AppSettings {
             default_sort: DefaultSort::Size,
             start_split: false,
             start_view: StartView::Folders,
+            cleanup_disabled: Vec::new(),
+            cleanup_rules: Vec::new(),
             show_quick_access: true,
             live_refresh: true,
             mc_features: McFeatures::all(),
@@ -336,6 +347,18 @@ impl AppSettings {
                     }
                 }
                 "start_split" => s.start_split = parse_bool(v, s.start_split),
+                "cleanup_off" => {
+                    s.cleanup_disabled = v
+                        .split(',')
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                        .collect();
+                }
+                "cleanup_rule" => {
+                    if let Some(r) = CustomRule::from_config_value(v) {
+                        s.cleanup_rules.push(r);
+                    }
+                }
                 "start_view" => {
                     if let Some(sv) = StartView::parse(v) {
                         s.start_view = sv;
@@ -468,6 +491,15 @@ impl AppSettings {
         );
         body.push_str(&format!("live_refresh={}\n", self.live_refresh));
         body.push_str(&format!("start_view={}\n", self.start_view.as_str()));
+        if !self.cleanup_disabled.is_empty() {
+            body.push_str(&format!(
+                "cleanup_off={}\n",
+                self.cleanup_disabled.join(",")
+            ));
+        }
+        for r in &self.cleanup_rules {
+            body.push_str(&format!("cleanup_rule={}\n", r.to_config_value()));
+        }
         if let Some(w) = self.name_col_width {
             body.push_str(&format!("name_col_width={:.0}\n", w));
         }

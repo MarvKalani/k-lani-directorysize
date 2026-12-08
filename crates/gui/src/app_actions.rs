@@ -645,12 +645,14 @@ impl DirectorySizeApp {
             .take(8)
             .map(|&id| store.full_path(id).to_string_lossy().into_owned())
             .collect();
+        let warnings = ui_cleanup::delete_warnings(store, &deduped, &self.settings);
         self.pending_perm_delete = Some(PendingPermanentDelete {
             ids: deduped,
             right: false,
             headline,
             preview_paths,
             total_size_label,
+            warnings,
         });
     }
 
@@ -698,12 +700,14 @@ impl DirectorySizeApp {
             .take(8)
             .map(|&id| store.full_path(id).to_string_lossy().into_owned())
             .collect();
+        let warnings = ui_cleanup::delete_warnings(store, &deduped, &self.settings);
         self.pending_perm_delete = Some(PendingPermanentDelete {
             ids: deduped,
             right: true,
             headline,
             preview_paths,
             total_size_label,
+            warnings,
         });
     }
 

@@ -16,6 +16,7 @@ mod settings;
 mod theme;
 mod ui_basket;
 mod ui_chrome;
+mod ui_cleanup;
 mod ui_details;
 mod ui_editor;
 mod ui_modals;
@@ -65,6 +66,7 @@ enum MainView {
     Details,
     TopFiles,
     Extensions,
+    Cleanup,
     Log,
     Settings,
 }
@@ -88,6 +90,8 @@ struct PendingPermanentDelete {
     headline: String,
     preview_paths: Vec<String>,
     total_size_label: String,
+    /// Hinweise zu erkannten Ordnern (z. B. Rust-Build-Ordner), vor dem Bestätigen angezeigt.
+    warnings: Vec<String>,
 }
 
 struct ScanTelemetry {
@@ -244,6 +248,12 @@ struct DirectorySizeApp {
     basket_open: bool,
     /// (Scan-Wurzel, Baum-Generation), mit der der Korb zuletzt abgeglichen wurde.
     basket_sync_key: Option<(PathBuf, u64)>,
+    /// Aufräum-Funde des aktuellen Scans (neu berechnet, wenn sich Baum oder Regeln ändern).
+    cleanup_cache: Option<ui_cleanup::CleanupCache>,
+    /// Filter der Aufräumen-Ansicht: nur Funde, die so viele Tage unverändert sind.
+    cleanup_min_age: u32,
+    /// Eingabe für eine neue eigene Aufräum-Regel (Einstellungen).
+    cleanup_form: ui_cleanup::RuleForm,
 }
 
 impl DirectorySizeApp {
@@ -266,6 +276,7 @@ impl DirectorySizeApp {
             StartView::Folders => MainView::Details,
             StartView::TopFiles => MainView::TopFiles,
             StartView::FileTypes => MainView::Extensions,
+            StartView::Cleanup => MainView::Cleanup,
         };
 
         let mut app = Self {
@@ -324,6 +335,9 @@ impl DirectorySizeApp {
             basket: basket::Basket::default(),
             basket_open: false,
             basket_sync_key: None,
+            cleanup_cache: None,
+            cleanup_min_age: 0,
+            cleanup_form: ui_cleanup::RuleForm::default(),
         };
 
         if let Some(p) = initial_path {

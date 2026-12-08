@@ -1,5 +1,6 @@
 pub mod arena;
 pub mod audit;
+pub mod cleanup;
 pub mod delete;
 pub mod editor;
 pub mod format;

@@ -914,6 +914,7 @@ impl DirectorySizeApp {
                             (StartView::Folders, tr.tab_details),
                             (StartView::TopFiles, tr.tab_top_files),
                             (StartView::FileTypes, tr.tab_extensions),
+                            (StartView::Cleanup, tr.tab_cleanup),
                         ] {
                             if ui
                                 .radio_value(&mut self.settings.start_view, val, lbl)
@@ -951,6 +952,10 @@ impl DirectorySizeApp {
                     }
                 });
 
+                ui.add_space(10.0);
+                if self.show_cleanup_settings_card(ui) {
+                    changed = true;
+                }
                 ui.add_space(10.0);
 
                 let fm = self
