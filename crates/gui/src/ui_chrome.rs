@@ -26,11 +26,16 @@ impl DirectorySizeApp {
                     ui.add_space(6.0);
 
                     let path_id = path_field_id();
+                    let path_hint = if platform::MAC_APP_STORE {
+                        tr.browse_folder
+                    } else {
+                        tr.path_hint
+                    };
                     let path_resp = ui.add(
                         TextEdit::singleline(&mut self.path_input)
                             .id(path_id)
                             .desired_width((ui.available_width() - 475.0).max(140.0))
-                            .hint_text(tr.path_hint),
+                            .hint_text(path_hint),
                     );
                     path_resp.clone().on_hover_text(tr.path_tip);
                     if path_resp.changed() {
@@ -237,23 +242,24 @@ impl DirectorySizeApp {
                         settings_changed = true;
                     }
 
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Ko-fi")
-                                    .size(12.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
+                    if !platform::MAC_APP_STORE
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Ko-fi")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(Color32::from_rgb(41, 171, 224))
+                                .corner_radius(CornerRadius::same(6)),
                             )
-                            .fill(Color32::from_rgb(41, 171, 224))
-                            .corner_radius(CornerRadius::same(6)),
-                        )
-                        .on_hover_text(if self.settings.lang == Lang::De {
-                            format!("k-dirsize unterstützen: {}", dirsize_core::KO_FI_URL)
-                        } else {
-                            format!("Support k-dirsize: {}", dirsize_core::KO_FI_URL)
-                        })
-                        .clicked()
+                            .on_hover_text(if self.settings.lang == Lang::De {
+                                format!("k-dirsize unterstützen: {}", dirsize_core::KO_FI_URL)
+                            } else {
+                                format!("Support k-dirsize: {}", dirsize_core::KO_FI_URL)
+                            })
+                            .clicked()
                     {
                         if let Err(e) = platform::open_url(dirsize_core::KO_FI_URL) {
                             self.status_toast = Some((e, true));
@@ -1232,6 +1238,7 @@ impl DirectorySizeApp {
                     }
                     MainView::TopFiles => self.show_top_files_table(ui),
                     MainView::Extensions => self.show_extensions_table(ui),
+                    MainView::Cleanup => self.show_cleanup_view(ui),
                     MainView::Log => self.show_action_log_page(ui),
                     MainView::Settings => self.show_settings_page(ui),
                 }
@@ -1342,6 +1349,117 @@ impl DirectorySizeApp {
         ui.add_space(4.0);
 
         // Zeile 2: Tabs + Kontext-Aktions-Icons + Filter
+        // Aktions-Icons + Filter; bei schmalem Bereich in eigener Zeile unter den Tabs.
+        let narrow = ui.available_width() < 900.0;
+        let header_actions = |ui: &mut egui::Ui, this: &mut Self| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let filter_resp = ui.add(
+                    TextEdit::singleline(&mut this.filter_input)
+                        .desired_width(135.0)
+                        .hint_text(tr.filter_hint),
+                );
+                if std::mem::take(&mut this.focus_filter) {
+                    filter_resp.request_focus();
+                }
+                if filter_resp.changed() {
+                    let _ = this
+                        .vm
+                        .dispatch(Command::SetFilter(this.filter_input.clone()));
+                }
+                let (fl_rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                paint_icon(ui.painter(), fl_rect, Icon::Filter, pal.text_muted);
+
+                ui.separator();
+
+                if icon_only_button(ui, Icon::Copy, pal.text_primary, pal, true, tr.copy_tip)
+                    .clicked()
+                {
+                    ui.ctx()
+                        .copy_text(action_path.to_string_lossy().into_owned());
+                    this.status_toast = Some((tr.toast_copied.into(), false));
+                }
+
+                if icon_only_button(
+                    ui,
+                    Icon::OpenExternal,
+                    pal.text_primary,
+                    pal,
+                    true,
+                    tr.open_tip,
+                )
+                .clicked()
+                {
+                    if let Err(e) = open_in_file_manager(&action_path) {
+                        this.status_toast = Some((e, true));
+                    }
+                }
+
+                let batch_targets = this.selected_action_nodes();
+                let can_act = can_delete || !batch_targets.is_empty();
+
+                if icon_only_button(
+                    ui,
+                    Icon::DeleteForever,
+                    pal.danger,
+                    pal,
+                    can_act,
+                    tr.permanent_tip,
+                )
+                .clicked()
+                {
+                    let targets = this.selected_action_nodes();
+                    this.ask_permanent_delete_nodes(targets);
+                }
+
+                if icon_only_button(
+                    ui,
+                    Icon::Trash,
+                    pal.text_primary,
+                    pal,
+                    can_act,
+                    tr.trash_tip,
+                )
+                .clicked()
+                {
+                    let targets = this.selected_action_nodes();
+                    this.trigger_trash_nodes(targets);
+                }
+
+                let has_move_target = !this.settings.move_targets.is_empty();
+                if icon_only_button(
+                    ui,
+                    Icon::MoveTo,
+                    pal.success,
+                    pal,
+                    can_act && has_move_target,
+                    tr.move_tip,
+                )
+                .clicked()
+                {
+                    let targets = this.selected_action_nodes();
+                    this.trigger_move_nodes(targets, None);
+                }
+
+                if icon_only_button(
+                    ui,
+                    Icon::Preview,
+                    pal.text_primary,
+                    pal,
+                    can_preview,
+                    tr.preview_tip,
+                )
+                .clicked()
+                {
+                    this.open_preview(action_node);
+                }
+
+                if icon_only_button(ui, Icon::Refresh, pal.accent, pal, true, tr.refresh_tip)
+                    .clicked()
+                {
+                    this.trigger_subtree_refresh(action_node);
+                }
+            });
+        };
         ui.horizontal(|ui| {
             if ui
                 .selectable_label(self.main_view == MainView::Details, tr.tab_details)
@@ -1361,115 +1479,43 @@ impl DirectorySizeApp {
             {
                 self.main_view = MainView::Extensions;
             }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let filter_resp = ui.add(
-                    TextEdit::singleline(&mut self.filter_input)
-                        .desired_width(135.0)
-                        .hint_text(tr.filter_hint),
-                );
-                if std::mem::take(&mut self.focus_filter) {
-                    filter_resp.request_focus();
-                }
-                if filter_resp.changed() {
-                    let _ = self
-                        .vm
-                        .dispatch(Command::SetFilter(self.filter_input.clone()));
-                }
-                let (fl_rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                paint_icon(ui.painter(), fl_rect, Icon::Filter, pal.text_muted);
-
-                ui.separator();
-
-                if icon_only_button(ui, Icon::Copy, pal.text_primary, pal, true, tr.copy_tip)
-                    .clicked()
-                {
-                    ui.ctx()
-                        .copy_text(action_path.to_string_lossy().into_owned());
-                    self.status_toast = Some((tr.toast_copied.into(), false));
-                }
-
-                if icon_only_button(
-                    ui,
-                    Icon::OpenExternal,
-                    pal.text_primary,
-                    pal,
-                    true,
-                    tr.open_tip,
-                )
+            if ui
+                .selectable_label(self.main_view == MainView::Cleanup, tr.tab_cleanup)
                 .clicked()
-                {
-                    if let Err(e) = open_in_file_manager(&action_path) {
-                        self.status_toast = Some((e, true));
-                    }
-                }
-
-                let batch_targets = self.selected_action_nodes();
-                let can_act = can_delete || !batch_targets.is_empty();
-
-                if icon_only_button(
-                    ui,
-                    Icon::DeleteForever,
-                    pal.danger,
-                    pal,
-                    can_act,
-                    tr.permanent_tip,
+            {
+                self.main_view = MainView::Cleanup;
+            }
+            ui.separator();
+            let basket_lbl = format!("{} ({})", tr.tab_basket, self.basket.len());
+            let basket_tip = if self.basket.is_empty() {
+                tr.basket_hint.to_string()
+            } else {
+                format!(
+                    "{} · {}",
+                    tr.basket_title,
+                    self.fmt_size(self.basket.total_bytes())
                 )
+            };
+            let basket_txt = if self.basket.is_empty() {
+                RichText::new(basket_lbl)
+            } else {
+                RichText::new(basket_lbl).color(pal.danger)
+            };
+            if ui
+                .selectable_label(self.basket_open, basket_txt)
+                .on_hover_text(basket_tip)
                 .clicked()
-                {
-                    let targets = self.selected_action_nodes();
-                    self.ask_permanent_delete_nodes(targets);
-                }
+            {
+                self.basket_open = !self.basket_open;
+            }
 
-                if icon_only_button(
-                    ui,
-                    Icon::Trash,
-                    pal.text_primary,
-                    pal,
-                    can_act,
-                    tr.trash_tip,
-                )
-                .clicked()
-                {
-                    let targets = self.selected_action_nodes();
-                    self.trigger_trash_nodes(targets);
-                }
-
-                let has_move_target = !self.settings.move_targets.is_empty();
-                if icon_only_button(
-                    ui,
-                    Icon::MoveTo,
-                    pal.success,
-                    pal,
-                    can_act && has_move_target,
-                    tr.move_tip,
-                )
-                .clicked()
-                {
-                    let targets = self.selected_action_nodes();
-                    self.trigger_move_nodes(targets, None);
-                }
-
-                if icon_only_button(
-                    ui,
-                    Icon::Preview,
-                    pal.text_primary,
-                    pal,
-                    can_preview,
-                    tr.preview_tip,
-                )
-                .clicked()
-                {
-                    self.open_preview(action_node);
-                }
-
-                if icon_only_button(ui, Icon::Refresh, pal.accent, pal, true, tr.refresh_tip)
-                    .clicked()
-                {
-                    self.trigger_subtree_refresh(action_node);
-                }
-            });
+            if !narrow {
+                header_actions(ui, self);
+            }
         });
+        if narrow {
+            ui.horizontal(|ui| header_actions(ui, self));
+        }
 
         // Zeile 3 (Adaptiv): Mehrfachauswahl-Badge (falls >1) + Zielverzeichnis-Leiste
         let mut target_settings_changed = false;
@@ -1891,7 +1937,8 @@ impl DirectorySizeApp {
                             self.compare_with_secondary_pane();
                         }
                     }
-                    if mc.shell_tools
+                    if !platform::MAC_APP_STORE
+                        && mc.shell_tools
                         && ui
                             .small_button(if is_de {
                                 "Terminal hier"

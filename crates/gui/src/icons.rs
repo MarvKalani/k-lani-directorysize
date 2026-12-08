@@ -438,6 +438,7 @@ pub fn icon_only_button(
 }
 
 /// Moderner Icon + Text Button (z. B. Scannen, Stopp, Laufwerk-Pill, Sprache DE/EN).
+#[allow(clippy::too_many_arguments)] // reine Darstellungsparameter, ein Struct brächte nichts
 pub fn icon_text_button(
     ui: &mut egui::Ui,
     icon: Icon,

@@ -395,9 +395,7 @@ pub(super) fn draw_editor_frame(
                     break;
                 }
                 let ch = chars.get(col).copied().unwrap_or(' ');
-                let display_ch = if ch == '\t' {
-                    ' '
-                } else if ch.is_control() {
+                let display_ch = if ch == '\t' || ch.is_control() {
                     ' '
                 } else {
                     ch
@@ -882,7 +880,7 @@ pub(super) fn draw_preview_frame(
             "ZIP ({total_entries} entries, {} uncomp.)",
             fmt_size(*total_uncompressed, lang)
         ),
-        (FilePreviewKind::Binary { file_type, .. }, _) => format!("{file_type}"),
+        (FilePreviewKind::Binary { file_type, .. }, _) => file_type.to_string(),
     };
 
     let hdr = format!(

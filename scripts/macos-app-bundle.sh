@@ -5,12 +5,18 @@
 # rejected ("does not seem to be an app") even when it is signed and notarized, and its
 # notarization cannot be stapled for offline checks.
 #
-# Usage: [NOTICES_DIR=dir] scripts/macos-app-bundle.sh <k-dirsize-gui binary> <version> <output dir>
+# Usage: [NOTICES_DIR=dir] scripts/macos-app-bundle.sh <binary> <version> <output dir> [bundle id] [build number]
 set -euo pipefail
 
 bin="$1"
 version="$2"
 out="$3"
+bundle_id="${4:-com.k-lani.directorysize}"
+build_number="${5:-$version}"
+if [[ ! "$bundle_id" =~ ^[A-Za-z0-9.-]+$ || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$build_number" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+  echo "Invalid bundle identifier or version." >&2
+  exit 2
+fi
 here="$(cd "$(dirname "$0")/.." && pwd)"
 app="$out/K-LANI DirectorySize.app"
 
@@ -31,12 +37,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleName</key><string>K-LANI DirectorySize</string>
   <key>CFBundleDisplayName</key><string>K-LANI DirectorySize</string>
-  <key>CFBundleIdentifier</key><string>com.k-lani.directorysize</string>
+  <key>CFBundleIdentifier</key><string>${bundle_id}</string>
   <key>CFBundleExecutable</key><string>k-dirsize-gui</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
-  <key>CFBundleVersion</key><string>${version}</string>
+  <key>CFBundleVersion</key><string>${build_number}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>

@@ -36,14 +36,6 @@ impl DirectorySizeApp {
                     .size(14.5)
                     .color(pal.text_primary),
             );
-            if let Some(p) = ActionLog::default_path() {
-                ui.label(
-                    RichText::new(p.display().to_string())
-                        .monospace()
-                        .size(11.0)
-                        .color(pal.text_muted),
-                );
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .button(RichText::new(tr.log_clear).color(pal.danger))
@@ -63,6 +55,21 @@ impl DirectorySizeApp {
                 if ui.button(tr.log_reload).clicked() {
                     self.log_dirty = true;
                 }
+                if let Some(trash) = dirsize_core::app_trash_directory() {
+                    if trash.is_dir()
+                        && ui
+                            .button(if lang == Lang::De {
+                                "App-Papierkorb"
+                            } else {
+                                "App Trash"
+                            })
+                            .clicked()
+                    {
+                        if let Err(error) = open_in_file_manager(&trash) {
+                            self.status_toast = Some((error, true));
+                        }
+                    }
+                }
                 if ui
                     .checkbox(&mut self.settings.audit_log_enabled, tr.log_enabled_toggle)
                     .changed()
@@ -71,6 +78,14 @@ impl DirectorySizeApp {
                 }
             });
         });
+        if let Some(p) = ActionLog::default_path() {
+            ui.label(
+                RichText::new(p.display().to_string())
+                    .monospace()
+                    .size(11.0)
+                    .color(pal.text_muted),
+            );
+        }
 
         if toggle_log_changed {
             ActionLog::set_persistent(self.settings.audit_log_enabled);
@@ -125,13 +140,12 @@ impl DirectorySizeApp {
                     let can_undo = entry.can_undo();
 
                     ui.horizontal_wrapped(|ui| {
-                        if can_undo {
-                            if ui
+                        if can_undo
+                            && ui
                                 .small_button(RichText::new(tr.log_undo).color(pal.accent).strong())
                                 .clicked()
-                            {
-                                undo_entry = Some(entry.clone());
-                            }
+                        {
+                            undo_entry = Some(entry.clone());
                         }
                         ui.label(
                             RichText::new(&entry.timestamp)
@@ -592,8 +606,8 @@ impl DirectorySizeApp {
                     {
                         changed = true;
                     }
-                    if ui
-                        .checkbox(
+                    if !platform::MAC_APP_STORE
+                        && ui.checkbox(
                             &mut self.settings.mc_features.shell_tools,
                             if is_de_set {
                                 "4. Shell-Integration: Befehl ausführen (!) & Interaktive Subshell (Strg+O)"
@@ -894,6 +908,30 @@ impl DirectorySizeApp {
                         changed = true;
                     }
                     ui.add_space(4.0);
+                    ui.label(RichText::new(tr.set_start_view).strong());
+                    ui.horizontal_wrapped(|ui| {
+                        for (val, lbl) in [
+                            (StartView::Folders, tr.tab_details),
+                            (StartView::TopFiles, tr.tab_top_files),
+                            (StartView::FileTypes, tr.tab_extensions),
+                            (StartView::Cleanup, tr.tab_cleanup),
+                        ] {
+                            if ui
+                                .radio_value(&mut self.settings.start_view, val, lbl)
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+                    if self.settings.start_split && self.settings.start_view != StartView::Folders {
+                        ui.label(
+                            RichText::new(tr.set_start_view_split_note)
+                                .size(11.5)
+                                .color(pal.text_muted),
+                        );
+                    }
+                    ui.add_space(4.0);
                     if ui
                         .checkbox(&mut self.settings.start_split, tr.set_start_split)
                         .changed()
@@ -914,6 +952,10 @@ impl DirectorySizeApp {
                     }
                 });
 
+                ui.add_space(10.0);
+                if self.show_cleanup_settings_card(ui) {
+                    changed = true;
+                }
                 ui.add_space(10.0);
 
                 let fm = self

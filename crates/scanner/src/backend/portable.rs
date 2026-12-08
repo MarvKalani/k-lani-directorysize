@@ -69,6 +69,13 @@ impl WorkerScanner for PortableWorker {
                 }
             };
             let file_name = entry.file_name();
+            #[cfg(target_os = "macos")]
+            if file_name == "Data" && is_startup_volumes_directory(dir_path) {
+                // The startup namespace already exposes the Data volume through firmlinks.
+                // Both paths can report the same device ID, so the mount check cannot help.
+                // A scan started directly at the Data volume still traverses it normally.
+                continue;
+            }
             let name_bytes = os_str_bytes(&file_name);
             let child_path = entry.path();
 
@@ -125,6 +132,23 @@ impl WorkerScanner for PortableWorker {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn is_startup_volumes_directory(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let startup_volumes = Path::new("/System/Volumes");
+    if path == startup_volumes {
+        return true;
+    }
+
+    // Also recognize aliases and case variants on a case-insensitive volume.
+    let identity = |path: &Path| fs::metadata(path).map(|meta| (meta.dev(), meta.ino()));
+    match (identity(path), identity(startup_volumes)) {
+        (Ok(current), Ok(startup)) => current == startup,
+        _ => false,
+    }
+}
+
 #[cfg(unix)]
 fn meta_alloc_and_dev(meta: &fs::Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
@@ -157,4 +181,41 @@ fn os_str_bytes(s: &std::ffi::OsStr) -> Vec<u8> {
 #[cfg(not(unix))]
 fn os_str_bytes(s: &std::ffi::OsStr) -> Vec<u8> {
     s.to_string_lossy().as_bytes().to_vec()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_nested_startup_data_mount_but_can_scan_it_directly() {
+        let volumes = Path::new("/System/Volumes");
+        let data = volumes.join("Data");
+        if !data.is_dir() {
+            return;
+        }
+        let backend = PortableStdBackend;
+        let mut worker = backend.new_worker();
+        let mut batch = DirBatch::default();
+        let dev = backend.stat_root(volumes).unwrap().dev;
+
+        assert!(is_startup_volumes_directory(volumes));
+        if Path::new("/system/volumes").is_dir() {
+            assert!(is_startup_volumes_directory(Path::new("/system/volumes")));
+        }
+
+        for root_dev in [Some(dev), None] {
+            worker.scan_dir(volumes, root_dev, true, &mut batch);
+            assert!(!batch
+                .entries
+                .iter()
+                .any(|entry| batch.entry_name(entry) == b"Data"));
+        }
+
+        worker.scan_dir(&data, None, true, &mut batch);
+        assert!(batch
+            .entries
+            .iter()
+            .any(|entry| batch.entry_name(entry) == b"Users"));
+    }
 }

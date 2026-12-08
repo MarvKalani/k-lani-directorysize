@@ -1036,11 +1036,7 @@ pub(super) fn draw_bottom_chrome(
         } else {
             "Tab: Pane"
         });
-        sub_parts.push(if lang == Lang::De {
-            "W: Layout"
-        } else {
-            "W: Layout"
-        });
+        sub_parts.push("W: Layout");
         if mc_features.batch_select {
             sub_parts.push(if lang == Lang::De {
                 "=: Vergl."
@@ -1058,11 +1054,7 @@ pub(super) fn draw_bottom_chrome(
     }
     sub_parts.push("s/S: Sort");
     if mc_features.search_filter {
-        sub_parts.push(if lang == Lang::De {
-            "/: Filter"
-        } else {
-            "/: Filter"
-        });
+        sub_parts.push("/: Filter");
         sub_parts.push(if lang == Lang::De {
             "f: Suche"
         } else {
@@ -1070,11 +1062,7 @@ pub(super) fn draw_bottom_chrome(
         });
     }
     if mc_features.file_ops {
-        sub_parts.push(if lang == Lang::De {
-            "R: Rename"
-        } else {
-            "R: Rename"
-        });
+        sub_parts.push("R: Rename");
     }
     if mc_features.pro_extras {
         sub_parts.push(if lang == Lang::De {

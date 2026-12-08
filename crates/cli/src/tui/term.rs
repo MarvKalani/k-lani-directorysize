@@ -855,6 +855,8 @@ pub(super) fn clipboard_paste(internal: &str) -> String {
     internal.to_string()
 }
 
+// Die `return`s in den cfg-Blöcken sind nötig, sobald mehrere Plattform-Zweige kompiliert werden.
+#[allow(clippy::needless_return)]
 pub(super) fn open_external_detached(path: &std::path::Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {

@@ -1,4 +1,5 @@
 use crate::i18n::Lang;
+use dirsize_core::cleanup::CustomRule;
 use dirsize_core::{McFeatures, MoveTarget};
 use dirsize_scanner::BackendKind;
 use dirsize_viewmodel::{DefaultSort, SizeMode};
@@ -30,6 +31,40 @@ impl SizeUnitStyle {
             "binary_short" => Some(Self::BinaryShort),
             "binary_iec" => Some(Self::BinaryIec),
             "decimal_si" => Some(Self::DecimalSi),
+            _ => None,
+        }
+    }
+}
+
+/// Ansicht, mit der die Desktop-App startet.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum StartView {
+    /// Ordner-Ansicht (Details)
+    Folders,
+    /// Top-100 größte Dateien
+    TopFiles,
+    /// Dateitypen
+    FileTypes,
+    /// Aufräumen (Funde)
+    Cleanup,
+}
+
+impl StartView {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Folders => "folders",
+            Self::TopFiles => "top-files",
+            Self::FileTypes => "file-types",
+            Self::Cleanup => "cleanup",
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "folders" | "details" => Some(Self::Folders),
+            "top-files" | "top_files" | "top" => Some(Self::TopFiles),
+            "file-types" | "file_types" | "extensions" => Some(Self::FileTypes),
+            "cleanup" => Some(Self::Cleanup),
             _ => None,
         }
     }
@@ -134,6 +169,11 @@ pub struct AppSettings {
     pub default_sort: DefaultSort,
     /// Beim Start direkt die Split-Ansicht (F9) öffnen.
     pub start_split: bool,
+    pub start_view: StartView,
+    /// Abgeschaltete eingebaute Aufräum-Regeln (Kennungen).
+    pub cleanup_disabled: Vec<String>,
+    /// Eigene Aufräum-Regeln.
+    pub cleanup_rules: Vec<CustomRule>,
     /// Schnellzugriff (angeheftete Ordner = `bookmarks`) in der Seitenleiste zeigen.
     pub show_quick_access: bool,
     /// Geöffneten Ordner auf Änderungen von außen beobachten und automatisch aktualisieren.
@@ -190,6 +230,9 @@ impl Default for AppSettings {
             audit_log_enabled: true,
             default_sort: DefaultSort::Size,
             start_split: false,
+            start_view: StartView::Folders,
+            cleanup_disabled: Vec::new(),
+            cleanup_rules: Vec::new(),
             show_quick_access: true,
             live_refresh: true,
             mc_features: McFeatures::all(),
@@ -202,22 +245,7 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn config_path() -> Option<PathBuf> {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-            if !xdg.is_empty() {
-                return Some(PathBuf::from(xdg).join("k-dirsize/settings.conf"));
-            }
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            if !home.is_empty() {
-                return Some(PathBuf::from(home).join(".config/k-dirsize/settings.conf"));
-            }
-        }
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            if !appdata.is_empty() {
-                return Some(PathBuf::from(appdata).join("k-dirsize/settings.conf"));
-            }
-        }
-        None
+        dirsize_core::settings_conf_path()
     }
 
     pub fn load() -> Self {
@@ -307,7 +335,7 @@ impl AppSettings {
                 "editor_word_wrap" => s.editor_word_wrap = parse_bool(v, s.editor_word_wrap),
                 "name_col_width" => {
                     if let Ok(w) = v.parse::<f32>() {
-                        if w >= 120.0 && w <= 1600.0 {
+                        if (120.0..=1600.0).contains(&w) {
                             s.name_col_width = Some(w);
                         }
                     }
@@ -319,6 +347,23 @@ impl AppSettings {
                     }
                 }
                 "start_split" => s.start_split = parse_bool(v, s.start_split),
+                "cleanup_off" => {
+                    s.cleanup_disabled = v
+                        .split(',')
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                        .collect();
+                }
+                "cleanup_rule" => {
+                    if let Some(r) = CustomRule::from_config_value(v) {
+                        s.cleanup_rules.push(r);
+                    }
+                }
+                "start_view" => {
+                    if let Some(sv) = StartView::parse(v) {
+                        s.start_view = sv;
+                    }
+                }
                 "quick_access" => s.show_quick_access = parse_bool(v, s.show_quick_access),
                 "live_refresh" => s.live_refresh = parse_bool(v, s.live_refresh),
                 "feat_file_ops" => s.mc_features.file_ops = parse_bool(v, s.mc_features.file_ops),
@@ -445,6 +490,16 @@ impl AppSettings {
             self.active_move_target,
         );
         body.push_str(&format!("live_refresh={}\n", self.live_refresh));
+        body.push_str(&format!("start_view={}\n", self.start_view.as_str()));
+        if !self.cleanup_disabled.is_empty() {
+            body.push_str(&format!(
+                "cleanup_off={}\n",
+                self.cleanup_disabled.join(",")
+            ));
+        }
+        for r in &self.cleanup_rules {
+            body.push_str(&format!("cleanup_rule={}\n", r.to_config_value()));
+        }
         if let Some(w) = self.name_col_width {
             body.push_str(&format!("name_col_width={:.0}\n", w));
         }
@@ -522,7 +577,7 @@ pub fn format_int_locale(n: u64, lang: Lang) -> String {
     }
     let mut out = String::with_capacity(len + len / 3);
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
+        if i > 0 && (len - i).is_multiple_of(3) {
             out.push(sep);
         }
         out.push(ch);

@@ -722,14 +722,14 @@ pub fn run_tui(
                             }
                         }
                     }
-                    InputEvent::Char('d') | InputEvent::Delete | InputEvent::Backspace => {
-                        if bov.cursor < bookmarks.len() {
-                            bookmarks.remove(bov.cursor);
-                            let _ = save_shared_settings_patch(&SharedSettingsPatch {
-                                bookmarks: Some(&bookmarks),
-                                ..Default::default()
-                            });
-                        }
+                    InputEvent::Char('d') | InputEvent::Delete | InputEvent::Backspace
+                        if bov.cursor < bookmarks.len() =>
+                    {
+                        bookmarks.remove(bov.cursor);
+                        let _ = save_shared_settings_patch(&SharedSettingsPatch {
+                            bookmarks: Some(&bookmarks),
+                            ..Default::default()
+                        });
                     }
                     _ => {}
                 }

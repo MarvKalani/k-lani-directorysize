@@ -23,7 +23,7 @@ use render_overlays::{
 use render_panes::{draw_dual_frame, draw_frame};
 use std::collections::HashSet;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::Duration;
 use term::{
@@ -527,7 +527,7 @@ fn fmt_int(n: u64, lang: Lang) -> String {
     }
     let mut out = String::with_capacity(len + len / 3);
     for (i, ch) in d.chars().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
+        if i > 0 && (len - i).is_multiple_of(3) {
             out.push(sep);
         }
         out.push(ch);
@@ -834,7 +834,7 @@ fn current_dir_path_for_cursor(
     tab: Tab,
     cursor: usize,
     top_files: &[NodeId],
-    fallback: &PathBuf,
+    fallback: &Path,
 ) -> PathBuf {
     let cur_id = match tab {
         Tab::Details => vm.visible_rows().get(cursor).map(|r| r.id),
@@ -852,7 +852,7 @@ fn current_dir_path_for_cursor(
             }
         }
     }
-    fallback.clone()
+    fallback.to_path_buf()
 }
 
 fn expand_tilde_path(raw: &str) -> PathBuf {

@@ -242,7 +242,8 @@ pub fn build_window_icon() -> egui::IconData {
     };
 
     // Facetten des kristallinen "M" (identisch zu `assets/favicon.svg`)
-    let facets: &[((f32, f32), (f32, f32), (f32, f32), [u8; 4])] = &[
+    type Point = (f32, f32);
+    let facets: &[(Point, Point, Point, [u8; 4])] = &[
         ((6.0, 46.0), (11.2, 35.0), (16.4, 46.0), [125, 28, 52, 255]),
         ((11.2, 35.0), (16.4, 46.0), (21.6, 35.0), [184, 50, 94, 255]),
         (

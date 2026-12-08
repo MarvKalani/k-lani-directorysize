@@ -2,16 +2,21 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app_actions;
+mod basket;
 mod fm_integration;
 mod i18n;
 mod icons;
 mod live;
+#[cfg(all(target_os = "macos", feature = "mac-app-store"))]
+mod mac_app_store;
 mod open_with;
 mod path_complete;
 mod platform;
 mod settings;
 mod theme;
+mod ui_basket;
 mod ui_chrome;
+mod ui_cleanup;
 mod ui_details;
 mod ui_editor;
 mod ui_modals;
@@ -43,7 +48,7 @@ use platform::{
 };
 use settings::{
     format_date_locale, format_int_locale, format_percent_locale, format_size_locale, AppSettings,
-    HeatmapPreset, LaunchMode, SizeUnitStyle,
+    HeatmapPreset, LaunchMode, SizeUnitStyle, StartView,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -61,9 +66,13 @@ enum MainView {
     Details,
     TopFiles,
     Extensions,
+    Cleanup,
     Log,
     Settings,
 }
+
+/// Dekodierte Bildvorschau: Textur plus Pixelgröße, oder die Fehlermeldung beim Laden.
+type PreviewImageResult = Result<(egui::TextureHandle, [u32; 2]), String>;
 
 #[derive(Default)]
 struct ListsCache {
@@ -81,6 +90,8 @@ struct PendingPermanentDelete {
     headline: String,
     preview_paths: Vec<String>,
     total_size_label: String,
+    /// Hinweise zu erkannten Ordnern (z. B. Rust-Build-Ordner), vor dem Bestätigen angezeigt.
+    warnings: Vec<String>,
 }
 
 struct ScanTelemetry {
@@ -199,7 +210,7 @@ struct DirectorySizeApp {
     show_errors_modal: bool,
     preview_modal: Option<(FilePreview, Option<NodeId>)>,
     /// Bildvorschau (Leertaste/F3 auf PNG/JPEG/GIF/WebP/BMP), einmal pro Datei dekodiert.
-    preview_image: Option<(PathBuf, Result<(egui::TextureHandle, [u32; 2]), String>)>,
+    preview_image: Option<(PathBuf, PreviewImageResult)>,
     editor_modal: Option<GuiEditorModal>,
     dual_pane: bool,
     secondary_pane: Option<SecondaryPane>,
@@ -233,6 +244,18 @@ struct DirectorySizeApp {
     pending_start_split: bool,
     /// Schnellzugriff: Index des gerade gezogenen Eintrags (Umsortieren per Drag).
     qa_drag: Option<usize>,
+    /// Zum Löschen vorgemerkte Einträge (Pfade, überleben Neu-Scans und Tab-Wechsel).
+    basket: basket::Basket,
+    /// Korb-Leiste rechts eingeblendet.
+    basket_open: bool,
+    /// (Scan-Wurzel, Baum-Generation), mit der der Korb zuletzt abgeglichen wurde.
+    basket_sync_key: Option<(PathBuf, u64)>,
+    /// Aufräum-Funde des aktuellen Scans (neu berechnet, wenn sich Baum oder Regeln ändern).
+    cleanup_cache: Option<ui_cleanup::CleanupCache>,
+    /// Filter der Aufräumen-Ansicht: nur Funde, die so viele Tage unverändert sind.
+    cleanup_min_age: u32,
+    /// Eingabe für eine neue eigene Aufräum-Regel (Einstellungen).
+    cleanup_form: ui_cleanup::RuleForm,
 }
 
 impl DirectorySizeApp {
@@ -251,16 +274,26 @@ impl DirectorySizeApp {
         let _ = vm.dispatch(Command::SetSizeMode(settings.percent_mode));
         let _ = vm.dispatch(settings.default_sort.command(settings.percent_mode));
         let pending_start_split = settings.start_split;
+        let start_view = match settings.start_view {
+            StartView::Folders => MainView::Details,
+            StartView::TopFiles => MainView::TopFiles,
+            StartView::FileTypes => MainView::Extensions,
+            StartView::Cleanup => MainView::Cleanup,
+        };
 
         let mut app = Self {
             vm,
             settings,
-            path_input: default_path.to_string_lossy().into_owned(),
+            path_input: if platform::MAC_APP_STORE {
+                String::new()
+            } else {
+                default_path.to_string_lossy().into_owned()
+            },
             filter_input: String::new(),
             focus_filter: false,
             mounts,
-            main_view: MainView::Details,
-            prev_view: MainView::Details,
+            main_view: start_view,
+            prev_view: start_view,
             fm_status: None,
             nav_dir: NodeId::ROOT,
             nav_dir_path: None,
@@ -302,6 +335,12 @@ impl DirectorySizeApp {
             iouring_supported: io_uring_available(),
             pending_start_split,
             qa_drag: None,
+            basket: basket::Basket::default(),
+            basket_open: false,
+            basket_sync_key: None,
+            cleanup_cache: None,
+            cleanup_min_age: 0,
+            cleanup_form: ui_cleanup::RuleForm::default(),
         };
 
         if let Some(p) = initial_path {
@@ -852,6 +891,16 @@ impl DirectorySizeApp {
             return;
         }
 
+        // B: Auswahl zum Löschen vormerken / Vormerkung aufheben.
+        let key_b = ctx.input(|i| {
+            i.key_pressed(Key::B) && !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.alt
+        });
+        if key_b && self.main_view == MainView::Details && self.vm.store().is_some() {
+            let ids = self.selected_action_nodes();
+            self.toggle_basket_nodes(&ids);
+            return;
+        }
+
         let insert_key = ctx.input(|i| i.key_pressed(Key::Insert));
         // Volle Explorer-Tastaturnavigation & Mehrfachauswahl (Shift+Pfeile, Ctrl+A, Einfg) in Details
         if self.main_view == MainView::Details && self.vm.store().is_some() {
@@ -1132,11 +1181,13 @@ impl eframe::App for DirectorySizeApp {
         self.handle_mouse_history(&ctx);
         self.handle_dropped_files(&ctx);
         self.update_live();
+        self.sync_basket();
 
         self.show_top_bar(ui);
         self.show_status_bar(ui);
         self.show_mc_bar(ui);
         self.show_left_navbar(ui);
+        self.show_basket_panel(ui);
         self.show_right_main_panel(ui);
         self.show_permanent_delete_modal(&ctx);
         self.show_scan_errors_modal(&ctx);
@@ -1149,10 +1200,17 @@ impl eframe::App for DirectorySizeApp {
 }
 
 fn main() -> eframe::Result<()> {
-    let initial_path = std::env::args().nth(1).map(PathBuf::from);
+    #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
+    mac_app_store::configure_storage();
+
+    let initial_path = if platform::MAC_APP_STORE {
+        None
+    } else {
+        std::env::args_os().nth(1).map(PathBuf::from)
+    };
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_drag_and_drop(true)
+            .with_drag_and_drop(!platform::MAC_APP_STORE)
             .with_title("K-LANI DirectorySize (k-dirsize)")
             .with_app_id("k-dirsize")
             .with_icon(theme::build_window_icon())
