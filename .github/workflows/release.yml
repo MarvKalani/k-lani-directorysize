@@ -97,6 +97,24 @@ jobs:
             cp "target/${{ matrix.target }}/release/$b${{ matrix.ext }}" "$out/"
           done
           ls -la "$out"
+      - name: Microsoft Store package (MSIX)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.version-check.outputs.version }}
+          # Repository variables (not secrets): set them from Partner Center → Product identity.
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY: ${{ vars.MSIX_PUBLISHER_DISPLAY }}
+          MSIX_DISPLAY_NAME: ${{ vars.MSIX_DISPLAY_NAME }}
+        run: |
+          $a = @{ BinDir = "dist/${{ matrix.npm }}"; Version = $env:VERSION; OutDir = "dist-msix" }
+          if ($env:MSIX_IDENTITY_NAME) { $a.IdentityName = $env:MSIX_IDENTITY_NAME }
+          if ($env:MSIX_PUBLISHER) { $a.Publisher = $env:MSIX_PUBLISHER }
+          if ($env:MSIX_PUBLISHER_DISPLAY) { $a.PublisherDisplay = $env:MSIX_PUBLISHER_DISPLAY }
+          if ($env:MSIX_DISPLAY_NAME) { $a.DisplayName = $env:MSIX_DISPLAY_NAME }
+          if (-not $env:MSIX_PUBLISHER) { Write-Host "::warning::MSIX_PUBLISHER not set: placeholder identity, the Store will reject this package" }
+          ./scripts/msix-pack.ps1 @a
       - name: macOS app bundle
         if: runner.os == 'macOS'
         env:
@@ -189,6 +207,13 @@ jobs:
           name: bin-${{ matrix.npm }}
           path: dist/${{ matrix.npm }}
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows'
+        with:
+          name: msix-${{ matrix.npm }}
+          path: dist-msix
+          if-no-files-found: error
+          retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'macOS'
         with:

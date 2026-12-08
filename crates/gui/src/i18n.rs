@@ -181,6 +181,8 @@ pub struct Strings {
     pub fm_menu_label: &'static str,
     pub toast_fm_on: &'static str,
     pub toast_fm_off: &'static str,
+    pub toast_fm_regfile: &'static str,
+    pub set_fm_store_hint: &'static str,
     pub set_sec_config: &'static str,
     pub set_config_path: &'static str,
     pub set_reset: &'static str,
@@ -392,6 +394,9 @@ static DE: Strings = Strings {
     fm_menu_label: "Mit k-dirsize öffnen",
     toast_fm_on: "Eintrag im Dateimanager hinzugefügt",
     toast_fm_off: "Eintrag im Dateimanager entfernt",
+    toast_fm_regfile: "Zum Übernehmen die Registry-Datei doppelklicken:",
+    set_fm_store_hint: "Store-Version: Windows lässt Store-Apps das Explorer-Menü nicht selbst eintragen. \
+                        Das Häkchen speichert deshalb eine .reg-Datei in Downloads; ein Doppelklick darauf übernimmt sie.",
     set_sec_config: "Konfigurationsdatei",
     set_config_path: "Speicherort",
     set_reset: "Auf Standard zurücksetzen",
@@ -603,6 +608,9 @@ static EN: Strings = Strings {
     fm_menu_label: "Open with k-dirsize",
     toast_fm_on: "Added to the file manager",
     toast_fm_off: "Removed from the file manager",
+    toast_fm_regfile: "Double-click the registry file to apply it:",
+    set_fm_store_hint: "Store version: Windows does not let Store apps add the Explorer menu themselves. \
+                        So the checkbox saves a .reg file to Downloads; double-click it to apply.",
     set_sec_config: "Configuration file",
     set_config_path: "Location",
     set_reset: "Reset to defaults",

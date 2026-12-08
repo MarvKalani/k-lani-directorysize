@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+PackageIdentifier: KLANI.DirectorySize
+PackageVersion: 0.1.2612085
+PackageLocale: en-US
+Publisher: K-LANI
+PublisherUrl: https://k-lani.com
+PublisherSupportUrl: https://github.com/MarvKalani/k-lani-directorysize/issues
+Author: Marvin Kalani
+PackageName: K-LANI DirectorySize
+PackageUrl: https://github.com/MarvKalani/k-lani-directorysize
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/MarvKalani/k-lani-directorysize/blob/main/LICENSE-MIT
+ShortDescription: Find what fills your disk - fast folder sizes, live tree, cleanup and two-pane file tools.
+Description: |-
+  K-LANI DirectorySize shows which folders and files take up the space on a drive.
+  It comes as a desktop app (k-dirsize-gui) and a command line and terminal tool (k-dirsize).
+  Scans run in parallel and show a live tree that can be paused or stopped; run as administrator
+  on a whole NTFS drive, it reads the file table directly.
+Moniker: k-dirsize
+Tags:
+- disk-usage
+- disk-space
+- folder-size
+- cleanup
+- tui
+- cli
+ReleaseNotesUrl: https://github.com/MarvKalani/k-lani-directorysize/releases/tag/v0.1.2612085
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

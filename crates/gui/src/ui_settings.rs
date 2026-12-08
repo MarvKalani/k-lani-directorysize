@@ -931,6 +931,13 @@ impl DirectorySizeApp {
                         fm_action = Some(on);
                     }
                     ui.label(RichText::new(tr.set_fm_hint).size(11.5).color(pal.text_muted));
+                    if fm_integration::is_packaged() {
+                        ui.label(
+                            RichText::new(tr.set_fm_store_hint)
+                                .size(11.5)
+                                .color(pal.text_muted),
+                        );
+                    }
                     let current = fm_integration::current_gui_exe();
                     if let (true, Some(reg), Some(cur)) =
                         (fm.installed, fm.registered_exe.as_ref(), current.as_ref())
@@ -949,9 +956,16 @@ impl DirectorySizeApp {
                 });
                 if let Some(enable) = fm_action {
                     match fm_integration::set_enabled(enable, tr.fm_menu_label) {
-                        Ok(()) => {
+                        Ok(fm_integration::Applied::Done) => {
                             let msg = if enable { tr.toast_fm_on } else { tr.toast_fm_off };
                             self.status_toast = Some((msg.into(), false));
+                        }
+                        Ok(fm_integration::Applied::RegFile(path)) => {
+                            let _ = crate::platform::open_in_file_manager(&path);
+                            self.status_toast = Some((
+                                format!("{} {}", tr.toast_fm_regfile, path.display()),
+                                false,
+                            ));
                         }
                         Err(e) => self.status_toast = Some((e, true)),
                     }

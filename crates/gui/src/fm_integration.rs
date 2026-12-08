@@ -24,8 +24,36 @@ pub struct FmStatus {
     pub registered_exe: Option<PathBuf>,
 }
 
+/// What [`set_enabled`] did.
+#[derive(Debug)]
+pub enum Applied {
+    Done,
+    /// Microsoft Store (MSIX) build: registry writes of a packaged app land in its private copy,
+    /// which Explorer never sees. So, like other Store apps, it saves a `.reg` file that the user
+    /// imports with a double-click.
+    RegFile(PathBuf),
+}
+
+/// The program the menu entries should start. In the Store build that is the stable execution
+/// alias, because the real install folder changes with every update.
 pub fn current_gui_exe() -> Option<PathBuf> {
+    #[cfg(windows)]
+    if imp::is_packaged() {
+        return imp::alias_exe();
+    }
     std::env::current_exe().ok()
+}
+
+/// True when running as an installed Microsoft Store (MSIX) package.
+pub fn is_packaged() -> bool {
+    #[cfg(windows)]
+    {
+        imp::is_packaged()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 pub fn status() -> FmStatus {
@@ -34,13 +62,63 @@ pub fn status() -> FmStatus {
 
 /// Installs (or refreshes, e.g. after the program moved) or removes the menu entries.
 /// `label` is the menu text where the platform has no per-language entries (Windows).
-pub fn set_enabled(enable: bool, label: &str) -> Result<(), String> {
+pub fn set_enabled(enable: bool, label: &str) -> Result<Applied, String> {
+    #[cfg(windows)]
+    if imp::is_packaged() {
+        return imp::write_reg_file(enable, label).map(Applied::RegFile);
+    }
     if enable {
         let exe = current_gui_exe().ok_or("cannot determine the program path")?;
-        imp::install(&exe, label)
+        imp::install(&exe, label).map(|()| Applied::Done)
     } else {
-        imp::uninstall()
+        imp::uninstall().map(|()| Applied::Done)
     }
+}
+
+/// (sub key below `Software\Classes`, placeholder for the clicked item)
+#[cfg(any(windows, test))]
+const WIN_ENTRIES: [(&str, &str); 3] = [
+    (r"Directory\shell\k-dirsize", "%1"),
+    (r"Directory\Background\shell\k-dirsize", "%V"),
+    (r"Drive\shell\k-dirsize", "%1"),
+];
+
+/// Text of a `.reg` file that adds (`exe` given) or removes (`None`) the Explorer entries.
+#[cfg(any(windows, test))]
+fn reg_file_text(exe: Option<&str>, label: &str) -> String {
+    fn esc(s: &str) -> String {
+        s.chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    }
+    let root = r"HKEY_CURRENT_USER\Software\Classes";
+    let mut s = String::from("Windows Registry Editor Version 5.00\r\n\r\n");
+    for (sub, placeholder) in WIN_ENTRIES {
+        match exe {
+            Some(exe) => {
+                let cmd = format!("\"{exe}\" \"{placeholder}\"");
+                s += &format!(
+                    "[{root}\\{sub}]\r\n@=\"{}\"\r\n\r\n[{root}\\{sub}\\command]\r\n@=\"{}\"\r\n\r\n",
+                    esc(label),
+                    esc(&cmd)
+                );
+            }
+            None => s += &format!("[-{root}\\{sub}]\r\n\r\n"),
+        }
+    }
+    s
+}
+
+/// UTF-16LE with BOM, the encoding regedit expects for version 5.00 files.
+#[cfg(any(windows, test))]
+fn reg_file_bytes(text: &str) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xFE];
+    for u in text.encode_utf16() {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+    out
 }
 
 // ------------------------------------------------------------------ Linux
@@ -315,12 +393,56 @@ mod imp {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// (sub key below the classes root, placeholder for the clicked item)
-    const ENTRIES: [(&str, &str); 3] = [
-        (r"Directory\shell\k-dirsize", "%1"),
-        (r"Directory\Background\shell\k-dirsize", "%V"),
-        (r"Drive\shell\k-dirsize", "%1"),
-    ];
+    use super::WIN_ENTRIES as ENTRIES;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentPackageFullName(len: *mut u32, name: *mut u16) -> i32;
+    }
+
+    /// `GetCurrentPackageFullName` answers APPMODEL_ERROR_NO_PACKAGE (15700) outside a package
+    /// and ERROR_INSUFFICIENT_BUFFER (122) for our zero-length buffer inside one.
+    pub fn is_packaged() -> bool {
+        static PACKAGED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *PACKAGED.get_or_init(|| {
+            let mut len = 0u32;
+            let rc = unsafe { GetCurrentPackageFullName(&mut len, std::ptr::null_mut()) };
+            rc != 15700
+        })
+    }
+
+    /// The Store build's execution alias (declared in AppxManifest.xml); stable across updates.
+    pub fn alias_exe() -> Option<PathBuf> {
+        let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
+        Some(PathBuf::from(base).join(r"Microsoft\WindowsApps\k-dirsize-gui.exe"))
+    }
+
+    /// Saves the add/remove `.reg` file into Downloads (not redirected for packaged apps, unlike
+    /// AppData) and returns its path.
+    pub fn write_reg_file(enable: bool, label: &str) -> Result<PathBuf, String> {
+        let exe = if enable {
+            Some(alias_exe().ok_or("LOCALAPPDATA is not set")?)
+        } else {
+            None
+        };
+        let home = std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .ok_or("USERPROFILE is not set")?;
+        let downloads = home.join("Downloads");
+        let dir = if downloads.is_dir() { downloads } else { home };
+        let name = if enable {
+            "k-dirsize-explorer-menu-add.reg"
+        } else {
+            "k-dirsize-explorer-menu-remove.reg"
+        };
+        let path = dir.join(name);
+        let exe_s = exe.as_ref().map(|p| p.to_string_lossy().into_owned());
+        let text = super::reg_file_text(exe_s.as_deref(), label);
+        std::fs::write(&path, super::reg_file_bytes(&text))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(path)
+    }
 
     fn set_default(path: &str, value: &str, extra: &[(&str, &str)]) -> Result<(), String> {
         let mut key: isize = 0;
@@ -561,6 +683,32 @@ mod tests {
         assert!(!status_at(classes).installed);
         uninstall_at(classes).unwrap(); // idempotent
         delete_tree(r"Software\k-dirsize-test");
+    }
+
+    #[test]
+    fn store_reg_file_adds_and_removes_the_same_keys() {
+        let exe = r#"C:\Users\a "b"\AppData\Local\Microsoft\WindowsApps\k-dirsize-gui.exe"#;
+        let add = super::reg_file_text(Some(exe), "Open with k-dirsize\n[evil]");
+        assert!(add.starts_with("Windows Registry Editor Version 5.00\r\n\r\n"));
+        assert!(add.contains("[HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\k-dirsize\\command]\r\n"));
+        assert!(add.contains(
+            r#"@="\"C:\\Users\\a \"b\"\\AppData\\Local\\Microsoft\\WindowsApps\\k-dirsize-gui.exe\" \"%V\"""#
+        ));
+        assert!(
+            add.contains(r#"@="Open with k-dirsize[evil]""#),
+            "control chars stripped"
+        );
+        assert_eq!(add.matches("\\command]").count(), 3);
+        let remove = super::reg_file_text(None, "x");
+        assert_eq!(
+            remove
+                .matches("[-HKEY_CURRENT_USER\\Software\\Classes\\")
+                .count(),
+            3
+        );
+        assert!(!remove.contains("command"));
+        let bytes = super::reg_file_bytes("W");
+        assert_eq!(bytes, [0xFF, 0xFE, b'W', 0]);
     }
 
     #[test]

@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+PackageIdentifier: KLANI.DirectorySize
+PackageVersion: 0.1.2612085
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: k-dirsize-v0.1.2612085-windows-x64\k-dirsize.exe
+  PortableCommandAlias: k-dirsize
+- RelativeFilePath: k-dirsize-v0.1.2612085-windows-x64\k-dirsize-gui.exe
+  PortableCommandAlias: k-dirsize-gui
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/MarvKalani/k-lani-directorysize/releases/download/v0.1.2612085/k-dirsize-windows-x64.zip
+  InstallerSha256: 3AF6A2070F2458183AC39E231184ECDF6DEBB5353B89EAD7084A22989BC6E42D
+ManifestType: installer
+ManifestVersion: 1.10.0
