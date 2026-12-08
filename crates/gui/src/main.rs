@@ -171,6 +171,8 @@ struct DirectorySizeApp {
     settings: AppSettings,
     path_input: String,
     filter_input: String,
+    /// Kopfzeilen-Menü „Im Ordner filtern…“: Filterfeld im nächsten Frame fokussieren.
+    focus_filter: bool,
     mounts: Vec<QuickMount>,
     main_view: MainView,
     prev_view: MainView,
@@ -255,6 +257,7 @@ impl DirectorySizeApp {
             settings,
             path_input: default_path.to_string_lossy().into_owned(),
             filter_input: String::new(),
+            focus_filter: false,
             mounts,
             main_view: MainView::Details,
             prev_view: MainView::Details,

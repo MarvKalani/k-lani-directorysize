@@ -1368,6 +1368,9 @@ impl DirectorySizeApp {
                         .desired_width(135.0)
                         .hint_text(tr.filter_hint),
                 );
+                if std::mem::take(&mut self.focus_filter) {
+                    filter_resp.request_focus();
+                }
                 if filter_resp.changed() {
                     let _ = self
                         .vm

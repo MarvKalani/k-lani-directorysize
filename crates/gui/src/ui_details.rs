@@ -67,50 +67,63 @@ impl DirectorySizeApp {
         let mut hdr_ui = ui.new_child(egui::UiBuilder::new().max_rect(hdr_content));
         hdr_ui.set_clip_rect(hdr_rect.intersect(ui.clip_rect()));
         hdr_ui.spacing_mut().item_spacing.x = 0.0;
+        let menu_ctx = HdrMenuCtx {
+            tr,
+            cur_sort,
+            cur_desc,
+            unit_style,
+            percent_mode,
+            filter_active: !self.filter_input.is_empty(),
+            search_ok: self.settings.mc_features.search_filter && self.vm.store().is_some(),
+            name_w_custom: self.settings.name_col_width.is_some(),
+            visible: HdrCol::ALL.map(|c| col_visible(&self.settings, c)),
+        };
+        let mut hdr_action: Option<HdrAction> = None;
         hdr_ui.horizontal(|ui| {
-            let header_btn =
-                |ui: &mut egui::Ui, width: f32, label: &str, sort_dir: Option<bool>| -> bool {
-                    let active = sort_dir.is_some();
-                    let (rect, resp) =
-                        ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click());
-                    let col = if active {
-                        pal.accent
-                    } else if resp.hovered() {
-                        pal.text_primary
-                    } else {
-                        pal.text_secondary
-                    };
-                    let p = ui.painter_at(rect);
-                    let galley =
-                        p.layout_no_wrap(label.to_string(), FontId::proportional(11.8), col);
-                    let arrow_gap = if active { 11.0 } else { 0.0 };
-                    let total_w = galley.size().x + arrow_gap;
-                    let start_x = (rect.center().x - total_w * 0.5).max(rect.left() + 4.0);
-                    let text_pos = Pos2::new(start_x, rect.center().y - galley.size().y * 0.5);
-                    let text_right = start_x + galley.size().x;
-                    p.galley(text_pos, galley, col);
-
-                    if let Some(desc) = sort_dir {
-                        // Gestochen scharfes Vektor-Sortierdreieck (kein fehlendes Font-Glyph!)
-                        let cx = (text_right + 6.5).min(rect.right() - 5.0);
-                        let cy = rect.center().y + 0.5;
-                        let tri = if desc {
-                            vec![
-                                Pos2::new(cx - 3.6, cy - 2.2),
-                                Pos2::new(cx + 3.6, cy - 2.2),
-                                Pos2::new(cx, cy + 2.8),
-                            ]
-                        } else {
-                            vec![
-                                Pos2::new(cx - 3.6, cy + 2.4),
-                                Pos2::new(cx + 3.6, cy + 2.4),
-                                Pos2::new(cx, cy - 2.6),
-                            ]
-                        };
-                        p.add(egui::Shape::convex_polygon(tri, col, Stroke::NONE));
-                    }
-                    resp.clicked()
+            let header_btn = |ui: &mut egui::Ui,
+                              width: f32,
+                              label: &str,
+                              sort_dir: Option<bool>|
+             -> egui::Response {
+                let active = sort_dir.is_some();
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click());
+                let col = if active {
+                    pal.accent
+                } else if resp.hovered() {
+                    pal.text_primary
+                } else {
+                    pal.text_secondary
                 };
+                let p = ui.painter_at(rect);
+                let galley = p.layout_no_wrap(label.to_string(), FontId::proportional(11.8), col);
+                let arrow_gap = if active { 11.0 } else { 0.0 };
+                let total_w = galley.size().x + arrow_gap;
+                let start_x = (rect.center().x - total_w * 0.5).max(rect.left() + 4.0);
+                let text_pos = Pos2::new(start_x, rect.center().y - galley.size().y * 0.5);
+                let text_right = start_x + galley.size().x;
+                p.galley(text_pos, galley, col);
+
+                if let Some(desc) = sort_dir {
+                    // Gestochen scharfes Vektor-Sortierdreieck (kein fehlendes Font-Glyph!)
+                    let cx = (text_right + 6.5).min(rect.right() - 5.0);
+                    let cy = rect.center().y + 0.5;
+                    let tri = if desc {
+                        vec![
+                            Pos2::new(cx - 3.6, cy - 2.2),
+                            Pos2::new(cx + 3.6, cy - 2.2),
+                            Pos2::new(cx, cy + 2.8),
+                        ]
+                    } else {
+                        vec![
+                            Pos2::new(cx - 3.6, cy + 2.4),
+                            Pos2::new(cx + 3.6, cy + 2.4),
+                            Pos2::new(cx, cy - 2.6),
+                        ]
+                    };
+                    p.add(egui::Shape::convex_polygon(tri, col, Stroke::NONE));
+                }
+                resp
+            };
 
             let dir_for = |key: SortKey| -> Option<bool> {
                 if cur_sort == key {
@@ -119,82 +132,49 @@ impl DirectorySizeApp {
                     None
                 }
             };
+            let pct_key = match percent_mode {
+                SizeMode::Allocated => SortKey::Allocated,
+                SizeMode::Logical => SortKey::Logical,
+            };
 
-            if header_btn(ui, w_name, tr.col_name, dir_for(SortKey::Name)) {
-                new_sort = Some((
-                    SortKey::Name,
-                    if cur_sort == SortKey::Name {
-                        !cur_desc
-                    } else {
-                        false
-                    },
-                ));
-            }
-            if w_logical > 0.0 && header_btn(ui, w_logical, tr.col_size, dir_for(SortKey::Logical))
-            {
-                new_sort = Some((
-                    SortKey::Logical,
-                    if cur_sort == SortKey::Logical {
-                        !cur_desc
-                    } else {
-                        true
-                    },
-                ));
-            }
-            if w_alloc > 0.0
-                && header_btn(ui, w_alloc, tr.col_allocated, dir_for(SortKey::Allocated))
-            {
-                new_sort = Some((
-                    SortKey::Allocated,
-                    if cur_sort == SortKey::Allocated {
-                        !cur_desc
-                    } else {
-                        true
-                    },
-                ));
-            }
-            if w_files > 0.0 && header_btn(ui, w_files, tr.col_files, dir_for(SortKey::Files)) {
-                new_sort = Some((
-                    SortKey::Files,
-                    if cur_sort == SortKey::Files {
-                        !cur_desc
-                    } else {
-                        true
-                    },
-                ));
-            }
-            if w_dirs > 0.0 && header_btn(ui, w_dirs, tr.col_dirs, dir_for(SortKey::Dirs)) {
-                new_sort = Some((
-                    SortKey::Dirs,
-                    if cur_sort == SortKey::Dirs {
-                        !cur_desc
-                    } else {
-                        true
-                    },
-                ));
-            }
-            if w_pct > 0.0 {
-                let pct_title = match percent_mode {
-                    SizeMode::Allocated => tr.col_percent_alloc,
-                    SizeMode::Logical => tr.col_percent_logical,
+            for col in HdrCol::ALL {
+                let width = match col {
+                    HdrCol::Name => w_name,
+                    HdrCol::Logical => w_logical,
+                    HdrCol::Allocated => w_alloc,
+                    HdrCol::Files => w_files,
+                    HdrCol::Dirs => w_dirs,
+                    HdrCol::Percent => w_pct,
+                    HdrCol::Mtime => w_mtime,
                 };
-                let pct_key = match percent_mode {
-                    SizeMode::Allocated => SortKey::Allocated,
-                    SizeMode::Logical => SortKey::Logical,
-                };
-                if header_btn(ui, w_pct, pct_title, None) {
-                    new_sort = Some((pct_key, if cur_sort == pct_key { !cur_desc } else { true }));
+                if width <= 0.0 {
+                    continue;
                 }
-            }
-            if w_mtime > 0.0 && header_btn(ui, w_mtime, tr.col_mtime, dir_for(SortKey::Modified)) {
-                new_sort = Some((
-                    SortKey::Modified,
-                    if cur_sort == SortKey::Modified {
-                        !cur_desc
-                    } else {
-                        true
-                    },
-                ));
+                let key = col.sort_key(pct_key);
+                // Prozent-Spalte sortiert über die Größen-Spalte und zeigt daher keinen Pfeil.
+                let arrow = if col == HdrCol::Percent {
+                    None
+                } else {
+                    dir_for(key)
+                };
+                let resp = header_btn(ui, width, col.title(tr, percent_mode), arrow);
+                if resp.clicked() {
+                    // Name startet A–Z, Zahlen/Datum starten mit dem größten/neuesten Wert.
+                    let first_desc = col != HdrCol::Name;
+                    new_sort = Some((
+                        key,
+                        if cur_sort == key {
+                            !cur_desc
+                        } else {
+                            first_desc
+                        },
+                    ));
+                }
+                resp.context_menu(|ui| {
+                    if let Some(a) = header_menu(ui, col, key, &menu_ctx) {
+                        hdr_action = Some(a);
+                    }
+                });
             }
         });
 
@@ -249,6 +229,10 @@ impl DirectorySizeApp {
                 key,
                 descending: desc,
             });
+        }
+        if let Some(a) = hdr_action {
+            let ctx = ui.ctx().clone();
+            self.apply_header_action(&ctx, a);
         }
 
         let rows = self.vm.children_rows(self.nav_dir);
@@ -1149,5 +1133,399 @@ impl DirectorySizeApp {
                 }
             });
         });
+    }
+}
+
+/// Spalten der Detailtabelle in Anzeigereihenfolge (für das Kopfzeilen-Kontextmenü).
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(super) enum HdrCol {
+    Name,
+    Logical,
+    Allocated,
+    Files,
+    Dirs,
+    Percent,
+    Mtime,
+}
+
+impl HdrCol {
+    pub(super) const ALL: [HdrCol; 7] = [
+        HdrCol::Name,
+        HdrCol::Logical,
+        HdrCol::Allocated,
+        HdrCol::Files,
+        HdrCol::Dirs,
+        HdrCol::Percent,
+        HdrCol::Mtime,
+    ];
+
+    fn sort_key(self, pct_key: SortKey) -> SortKey {
+        match self {
+            HdrCol::Name => SortKey::Name,
+            HdrCol::Logical => SortKey::Logical,
+            HdrCol::Allocated => SortKey::Allocated,
+            HdrCol::Files => SortKey::Files,
+            HdrCol::Dirs => SortKey::Dirs,
+            HdrCol::Percent => pct_key,
+            HdrCol::Mtime => SortKey::Modified,
+        }
+    }
+
+    fn title(self, tr: &'static i18n::Strings, percent_mode: SizeMode) -> &'static str {
+        match self {
+            HdrCol::Name => tr.col_name,
+            HdrCol::Logical => tr.col_size,
+            HdrCol::Allocated => tr.col_allocated,
+            HdrCol::Files => tr.col_files,
+            HdrCol::Dirs => tr.col_dirs,
+            HdrCol::Percent => match percent_mode {
+                SizeMode::Allocated => tr.col_percent_alloc,
+                SizeMode::Logical => tr.col_percent_logical,
+            },
+            HdrCol::Mtime => tr.col_mtime,
+        }
+    }
+}
+
+/// Sichtbarkeits-Schalter einer Spalte; die Name-Spalte ist immer sichtbar (`None`).
+pub(super) fn col_visible_mut(s: &mut AppSettings, col: HdrCol) -> Option<&mut bool> {
+    match col {
+        HdrCol::Name => None,
+        HdrCol::Logical => Some(&mut s.show_col_logical),
+        HdrCol::Allocated => Some(&mut s.show_col_allocated),
+        HdrCol::Files => Some(&mut s.show_col_files),
+        HdrCol::Dirs => Some(&mut s.show_col_dirs),
+        HdrCol::Percent => Some(&mut s.show_col_percent),
+        HdrCol::Mtime => Some(&mut s.show_col_mtime),
+    }
+}
+
+pub(super) fn col_visible(s: &AppSettings, col: HdrCol) -> bool {
+    match col {
+        HdrCol::Name => true,
+        HdrCol::Logical => s.show_col_logical,
+        HdrCol::Allocated => s.show_col_allocated,
+        HdrCol::Files => s.show_col_files,
+        HdrCol::Dirs => s.show_col_dirs,
+        HdrCol::Percent => s.show_col_percent,
+        HdrCol::Mtime => s.show_col_mtime,
+    }
+}
+
+/// Was im Kopfzeilen-Kontextmenü gewählt wurde; wird nach dem Zeichnen der Kopfzeile angewandt.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub(super) enum HdrAction {
+    Sort(SortKey, bool),
+    DefaultSort,
+    Hide(HdrCol),
+    Toggle(HdrCol),
+    ShowAll,
+    FocusFilter,
+    ClearFilter,
+    OpenSearch,
+    AutoNameWidth,
+    Units(SizeUnitStyle),
+    PercentBasis(SizeMode),
+    CopyList,
+}
+
+struct HdrMenuCtx {
+    tr: &'static i18n::Strings,
+    cur_sort: SortKey,
+    cur_desc: bool,
+    unit_style: SizeUnitStyle,
+    percent_mode: SizeMode,
+    filter_active: bool,
+    search_ok: bool,
+    name_w_custom: bool,
+    visible: [bool; 7],
+}
+
+fn header_menu(ui: &mut egui::Ui, col: HdrCol, key: SortKey, c: &HdrMenuCtx) -> Option<HdrAction> {
+    let tr = c.tr;
+    let mut out = None;
+    fn pick(ui: &mut egui::Ui, resp: egui::Response, a: HdrAction, out: &mut Option<HdrAction>) {
+        if resp.clicked() {
+            *out = Some(a);
+            ui.close();
+        }
+    }
+
+    ui.label(RichText::new(col.title(tr, c.percent_mode)).strong());
+    ui.separator();
+
+    let sorted_here = c.cur_sort == key;
+    let r = ui.radio(sorted_here && !c.cur_desc, tr.hdr_sort_asc);
+    pick(ui, r, HdrAction::Sort(key, false), &mut out);
+    let r = ui.radio(sorted_here && c.cur_desc, tr.hdr_sort_desc);
+    pick(ui, r, HdrAction::Sort(key, true), &mut out);
+    let r = ui.button(tr.hdr_sort_default);
+    pick(ui, r, HdrAction::DefaultSort, &mut out);
+
+    match col {
+        HdrCol::Name => {
+            ui.separator();
+            let r = ui.button(tr.hdr_filter);
+            pick(ui, r, HdrAction::FocusFilter, &mut out);
+            if c.filter_active {
+                let r = ui.button(tr.hdr_filter_clear);
+                pick(ui, r, HdrAction::ClearFilter, &mut out);
+            }
+            if c.search_ok {
+                let r = ui.add(egui::Button::new(tr.hdr_search).shortcut_text(
+                    if cfg!(target_os = "macos") {
+                        "Cmd+F"
+                    } else {
+                        tr.hdr_search_key
+                    },
+                ));
+                pick(ui, r, HdrAction::OpenSearch, &mut out);
+            }
+            if c.name_w_custom {
+                let r = ui.button(tr.hdr_auto_width);
+                pick(ui, r, HdrAction::AutoNameWidth, &mut out);
+            }
+        }
+        HdrCol::Logical | HdrCol::Allocated => {
+            ui.separator();
+            ui.menu_button(tr.hdr_units, |ui| {
+                for (style, label) in [
+                    (SizeUnitStyle::BinaryShort, tr.set_units_short),
+                    (SizeUnitStyle::BinaryIec, tr.set_units_iec),
+                    (SizeUnitStyle::DecimalSi, tr.set_units_si),
+                ] {
+                    let r = ui.radio(c.unit_style == style, label);
+                    pick(ui, r, HdrAction::Units(style), &mut out);
+                }
+            });
+        }
+        HdrCol::Percent => {
+            ui.separator();
+            ui.menu_button(tr.hdr_percent_basis, |ui| {
+                for (mode, label) in [
+                    (SizeMode::Allocated, tr.allocated),
+                    (SizeMode::Logical, tr.logical),
+                ] {
+                    let r = ui.radio(c.percent_mode == mode, label);
+                    pick(ui, r, HdrAction::PercentBasis(mode), &mut out);
+                }
+            });
+        }
+        HdrCol::Files | HdrCol::Dirs | HdrCol::Mtime => {}
+    }
+
+    ui.separator();
+    if col != HdrCol::Name {
+        let r = ui.button(tr.hdr_hide);
+        pick(ui, r, HdrAction::Hide(col), &mut out);
+    }
+    ui.menu_button(tr.hdr_columns, |ui| {
+        for (i, other) in HdrCol::ALL.into_iter().enumerate() {
+            if other == HdrCol::Name {
+                continue;
+            }
+            let mut on = c.visible[i];
+            // Bleibt offen, damit mehrere Spalten nacheinander umgeschaltet werden können.
+            if ui
+                .checkbox(&mut on, other.title(tr, c.percent_mode))
+                .clicked()
+            {
+                out = Some(HdrAction::Toggle(other));
+            }
+        }
+    });
+    if c.visible.iter().any(|v| !v) {
+        let r = ui.button(tr.hdr_show_all);
+        pick(ui, r, HdrAction::ShowAll, &mut out);
+    }
+
+    ui.separator();
+    let r = ui.button(tr.hdr_copy_list);
+    pick(ui, r, HdrAction::CopyList, &mut out);
+    out
+}
+
+/// Sichtbare Zeilen als Tabulator-getrennter Text (eine Kopfzeile, dann eine Zeile je Eintrag).
+pub(super) fn details_list_tsv(
+    store: &dirsize_core::TreeStore,
+    rows: &[dirsize_viewmodel::VisibleRow],
+    s: &AppSettings,
+) -> String {
+    let tr = s.lang.strings();
+    let cols: Vec<HdrCol> = HdrCol::ALL
+        .into_iter()
+        .filter(|&c| col_visible(s, c))
+        .collect();
+    let clean = |t: &str| t.replace(['\t', '\n', '\r'], " ");
+    let mut out = cols
+        .iter()
+        .map(|c| c.title(tr, s.percent_mode))
+        .collect::<Vec<_>>()
+        .join("\t");
+    out.push('\n');
+    for row in rows {
+        let cells: Vec<String> = cols
+            .iter()
+            .map(|c| match c {
+                HdrCol::Name => clean(&store.name_lossy(row.id)),
+                HdrCol::Logical => format_size_locale(row.logical_size, s.size_unit_style, s.lang),
+                HdrCol::Allocated => {
+                    format_size_locale(row.allocated_size, s.size_unit_style, s.lang)
+                }
+                HdrCol::Files => {
+                    format_int_locale(if row.is_dir { row.file_count as u64 } else { 1 }, s.lang)
+                }
+                HdrCol::Dirs => {
+                    format_int_locale(if row.is_dir { row.dir_count as u64 } else { 0 }, s.lang)
+                }
+                HdrCol::Percent => {
+                    format_percent_locale(row.percent_of_parent.clamp(0.0, 1.0), s.lang)
+                }
+                HdrCol::Mtime => format_date_locale(row.mtime_secs, s.lang),
+            })
+            .collect();
+        out.push_str(&cells.join("\t"));
+        out.push('\n');
+    }
+    out
+}
+
+impl DirectorySizeApp {
+    pub(super) fn apply_header_action(&mut self, ctx: &egui::Context, a: HdrAction) {
+        match a {
+            HdrAction::Sort(key, descending) => {
+                let _ = self.vm.dispatch(Command::SetSort { key, descending });
+            }
+            HdrAction::DefaultSort => {
+                let cmd = self
+                    .settings
+                    .default_sort
+                    .command(self.settings.percent_mode);
+                let _ = self.vm.dispatch(cmd);
+            }
+            HdrAction::Hide(col) => {
+                if let Some(v) = col_visible_mut(&mut self.settings, col) {
+                    *v = false;
+                    self.save_settings();
+                }
+            }
+            HdrAction::Toggle(col) => {
+                if let Some(v) = col_visible_mut(&mut self.settings, col) {
+                    *v = !*v;
+                    self.save_settings();
+                }
+            }
+            HdrAction::ShowAll => {
+                for col in HdrCol::ALL {
+                    if let Some(v) = col_visible_mut(&mut self.settings, col) {
+                        *v = true;
+                    }
+                }
+                self.save_settings();
+            }
+            HdrAction::FocusFilter => self.focus_filter = true,
+            HdrAction::ClearFilter => {
+                self.filter_input.clear();
+                let _ = self.vm.dispatch(Command::SetFilter(String::new()));
+            }
+            HdrAction::OpenSearch => {
+                self.search_modal = Some(GuiSearchModal {
+                    query: String::new(),
+                    results: Vec::new(),
+                });
+            }
+            HdrAction::AutoNameWidth => {
+                self.settings.name_col_width = None;
+                self.save_settings();
+            }
+            HdrAction::Units(style) => {
+                self.settings.size_unit_style = style;
+                self.save_settings();
+            }
+            HdrAction::PercentBasis(mode) => {
+                self.settings.percent_mode = mode;
+                let _ = self.vm.dispatch(Command::SetSizeMode(mode));
+                self.save_settings();
+            }
+            HdrAction::CopyList => {
+                let text = match self.vm.store() {
+                    Some(store) => {
+                        let rows = self.vm.children_rows(self.nav_dir);
+                        details_list_tsv(store, &rows, &self.settings)
+                    }
+                    None => return,
+                };
+                ctx.copy_text(text);
+                self.status_toast =
+                    Some((self.settings.lang.strings().toast_list_copied.into(), false));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod header_menu_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn name_column_cannot_be_hidden_and_others_toggle() {
+        let mut s = AppSettings::default();
+        assert!(col_visible_mut(&mut s, HdrCol::Name).is_none());
+        assert!(col_visible(&s, HdrCol::Name));
+        for col in HdrCol::ALL.into_iter().skip(1) {
+            *col_visible_mut(&mut s, col).unwrap() = false;
+            assert!(!col_visible(&s, col), "{col:?}");
+        }
+    }
+
+    #[test]
+    fn percent_column_sorts_by_the_percent_basis() {
+        assert_eq!(HdrCol::Percent.sort_key(SortKey::Logical), SortKey::Logical);
+        assert_eq!(
+            HdrCol::Percent.sort_key(SortKey::Allocated),
+            SortKey::Allocated
+        );
+        assert_eq!(
+            HdrCol::Mtime.sort_key(SortKey::Allocated),
+            SortKey::Modified
+        );
+    }
+
+    #[test]
+    fn copied_list_has_one_line_per_row_and_only_visible_columns() {
+        let base = std::env::temp_dir().join(format!("k-dirsize-hdr-tsv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("sub")).unwrap();
+        fs::write(base.join("a.txt"), b"hello").unwrap();
+        fs::write(base.join("sub").join("b.bin"), vec![0u8; 4096]).unwrap();
+
+        let mut vm = ViewModel::default();
+        vm.set_audit_log_enabled(false);
+        vm.dispatch(Command::ScanSync {
+            path: base.clone(),
+            options: dirsize_scanner::ScanOptions::default(),
+        })
+        .unwrap();
+        let store = vm.store().unwrap();
+        let rows = vm.children_rows(NodeId::ROOT);
+
+        let s = AppSettings {
+            show_col_dirs: false,
+            show_col_percent: false,
+            ..Default::default()
+        };
+        let tsv = details_list_tsv(store, &rows, &s);
+        let lines: Vec<&str> = tsv.lines().collect();
+        assert_eq!(lines.len(), rows.len() + 1);
+        let tr = s.lang.strings();
+        let header: Vec<&str> = lines[0].split('\t').collect();
+        assert_eq!(header[0], tr.col_name);
+        assert!(!header.contains(&tr.col_dirs));
+        assert_eq!(header.len(), 5);
+        assert!(lines[1..].iter().all(|l| l.split('\t').count() == 5));
+        assert!(lines.iter().any(|l| l.starts_with("a.txt\t")));
+        assert!(lines.iter().any(|l| l.starts_with("sub\t")));
+        let _ = fs::remove_dir_all(&base);
     }
 }
