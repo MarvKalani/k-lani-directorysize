@@ -200,21 +200,17 @@ impl SecondaryPane {
             s.find_node_by_path(&target.dir)
                 .filter(|&id| s.get(id).is_some_and(|n| n.is_dir() && !n.is_deleted()))
         });
-        match in_tree {
-            Some(id) => {
-                // Den Ordner auswählen, aus dem man kam (wie im Explorer), sonst den ersten Eintrag.
-                let came_from = self.vm.store().and_then(|s| {
-                    s.find_node_by_path(&cur)
-                        .filter(|&c| s.get(c).is_some_and(|n| n.parent == id))
-                });
-                self.nav_dir = id;
-                self.selected =
-                    came_from.or_else(|| self.vm.children_rows(id).first().map(|r| r.id));
-                self.marked.clear();
-                self.scroll_to_sel = true;
-                self.path_input = self.current_dir_path().to_string_lossy().into_owned();
-            }
-            None => {}
+        if let Some(id) = in_tree {
+            // Den Ordner auswählen, aus dem man kam (wie im Explorer), sonst den ersten Eintrag.
+            let came_from = self.vm.store().and_then(|s| {
+                s.find_node_by_path(&cur)
+                    .filter(|&c| s.get(c).is_some_and(|n| n.parent == id))
+            });
+            self.nav_dir = id;
+            self.selected = came_from.or_else(|| self.vm.children_rows(id).first().map(|r| r.id));
+            self.marked.clear();
+            self.scroll_to_sel = true;
+            self.path_input = self.current_dir_path().to_string_lossy().into_owned();
         }
         Ok(())
     }

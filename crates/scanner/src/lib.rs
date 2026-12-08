@@ -165,6 +165,8 @@ impl FilesystemSpace {
 
 /// Liefert unter Unix Gesamt-, Frei- und Belegt-Bytes eines Mountpoints via `statvfs` (0 Extra-Crates).
 #[cfg(unix)]
+// Die statvfs-Feldtypen unterscheiden sich je Plattform (u32/u64); die Casts sind nur auf manchen überflüssig.
+#[allow(clippy::unnecessary_cast)]
 pub fn filesystem_space(path: &Path) -> Option<FilesystemSpace> {
     use std::ffi::CString;
     use std::mem::MaybeUninit;

@@ -206,13 +206,11 @@ impl DirectorySizeApp {
                                 "Ctrl+V for system clipboard"
                             })
                             .clicked()
-                        {
-                            if !ed.internal_clipboard.is_empty() {
+                            && !ed.internal_clipboard.is_empty() {
                                 let clip = ed.internal_clipboard.clone();
                                 ed.doc.insert_str(&clip);
                                 ed.scroll_to_cursor = true;
                             }
-                        }
                         let ln_btn_lbl = match (is_de, show_line_numbers) {
                             (true, true) => "Zeilen-Nr.: An",
                             (true, false) => "Zeilen-Nr.: Aus",

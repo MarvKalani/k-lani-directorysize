@@ -218,91 +218,6 @@ pub fn open_in_file_manager(path: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn reveal_file_linux(path: &Path) {
-    let quiet = |cmd: &mut Command| -> bool {
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    };
-
-    // 1. XDG-Standard: org.freedesktop.FileManager1.ShowItems (markiert die Datei)
-    let uri = path_to_file_uri(path);
-    if quiet(
-        Command::new("dbus-send")
-            .args([
-                "--session",
-                "--print-reply",
-                "--reply-timeout=3000",
-                "--dest=org.freedesktop.FileManager1",
-                "/org/freedesktop/FileManager1",
-                "org.freedesktop.FileManager1.ShowItems",
-            ])
-            .arg(format!("array:string:{uri}"))
-            .arg("string:"),
-    ) {
-        return;
-    }
-    if quiet(
-        Command::new("gdbus")
-            .args([
-                "call",
-                "--session",
-                "--timeout=3",
-                "--dest",
-                "org.freedesktop.FileManager1",
-                "--object-path",
-                "/org/freedesktop/FileManager1",
-                "--method",
-                "org.freedesktop.FileManager1.ShowItems",
-            ])
-            .arg(format!("['{uri}']"))
-            .arg(""),
-    ) {
-        return;
-    }
-
-    // 2. Dateimanager mit eigener Markier-Option (spawn, nicht warten – laufen dauerhaft)
-    let spawn_quiet = |prog: &str, args: &[&std::ffi::OsStr]| -> bool {
-        Command::new(prog)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok()
-    };
-    let p = path.as_os_str();
-    let sel = std::ffi::OsStr::new("--select");
-    // (Nemo, Caja, Thunar & Co. implementieren bereits FileManager1 aus Schritt 1.)
-    for prog in ["nautilus", "dolphin"] {
-        if spawn_quiet(prog, &[sel, p]) {
-            return;
-        }
-    }
-
-    // 3. Fallback: Elternordner öffnen
-    let parent = path.parent().unwrap_or(path);
-    let _ = spawn_quiet("xdg-open", &[parent.as_os_str()]);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn file_uri_is_percent_encoded() {
-        let uri = path_to_file_uri(Path::new("/home/a b/Lied, Teil 1 (ä).mp3"));
-        assert_eq!(
-            uri,
-            "file:///home/a%20b/Lied%2C%20Teil%201%20%28%C3%A4%29.mp3"
-        );
-    }
-}
-
 /// Native folder picker for the active desktop platform.
 pub fn pick_folder_dialog(initial: Option<&Path>) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
@@ -419,5 +334,90 @@ pub fn pick_folder_dialog(initial: Option<&Path>) -> Option<PathBuf> {
     {
         let _ = initial;
         None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn reveal_file_linux(path: &Path) {
+    let quiet = |cmd: &mut Command| -> bool {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+
+    // 1. XDG-Standard: org.freedesktop.FileManager1.ShowItems (markiert die Datei)
+    let uri = path_to_file_uri(path);
+    if quiet(
+        Command::new("dbus-send")
+            .args([
+                "--session",
+                "--print-reply",
+                "--reply-timeout=3000",
+                "--dest=org.freedesktop.FileManager1",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+            ])
+            .arg(format!("array:string:{uri}"))
+            .arg("string:"),
+    ) {
+        return;
+    }
+    if quiet(
+        Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--timeout=3",
+                "--dest",
+                "org.freedesktop.FileManager1",
+                "--object-path",
+                "/org/freedesktop/FileManager1",
+                "--method",
+                "org.freedesktop.FileManager1.ShowItems",
+            ])
+            .arg(format!("['{uri}']"))
+            .arg(""),
+    ) {
+        return;
+    }
+
+    // 2. Dateimanager mit eigener Markier-Option (spawn, nicht warten – laufen dauerhaft)
+    let spawn_quiet = |prog: &str, args: &[&std::ffi::OsStr]| -> bool {
+        Command::new(prog)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    };
+    let p = path.as_os_str();
+    let sel = std::ffi::OsStr::new("--select");
+    // (Nemo, Caja, Thunar & Co. implementieren bereits FileManager1 aus Schritt 1.)
+    for prog in ["nautilus", "dolphin"] {
+        if spawn_quiet(prog, &[sel, p]) {
+            return;
+        }
+    }
+
+    // 3. Fallback: Elternordner öffnen
+    let parent = path.parent().unwrap_or(path);
+    let _ = spawn_quiet("xdg-open", &[parent.as_os_str()]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_uri_is_percent_encoded() {
+        let uri = path_to_file_uri(Path::new("/home/a b/Lied, Teil 1 (ä).mp3"));
+        assert_eq!(
+            uri,
+            "file:///home/a%20b/Lied%2C%20Teil%201%20%28%C3%A4%29.mp3"
+        );
     }
 }

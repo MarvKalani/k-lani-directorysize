@@ -342,7 +342,7 @@ impl MoveTarget {
         Self { label, path }
     }
 
-    pub fn default_label_for(path: &PathBuf) -> String {
+    pub fn default_label_for(path: &Path) -> String {
         path.file_name()
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())

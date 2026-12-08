@@ -140,13 +140,12 @@ impl DirectorySizeApp {
                     let can_undo = entry.can_undo();
 
                     ui.horizontal_wrapped(|ui| {
-                        if can_undo {
-                            if ui
+                        if can_undo
+                            && ui
                                 .small_button(RichText::new(tr.log_undo).color(pal.accent).strong())
                                 .clicked()
-                            {
-                                undo_entry = Some(entry.clone());
-                            }
+                        {
+                            undo_entry = Some(entry.clone());
                         }
                         ui.label(
                             RichText::new(&entry.timestamp)

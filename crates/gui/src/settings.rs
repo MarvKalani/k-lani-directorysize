@@ -292,7 +292,7 @@ impl AppSettings {
                 "editor_word_wrap" => s.editor_word_wrap = parse_bool(v, s.editor_word_wrap),
                 "name_col_width" => {
                     if let Ok(w) = v.parse::<f32>() {
-                        if w >= 120.0 && w <= 1600.0 {
+                        if (120.0..=1600.0).contains(&w) {
                             s.name_col_width = Some(w);
                         }
                     }
@@ -507,7 +507,7 @@ pub fn format_int_locale(n: u64, lang: Lang) -> String {
     }
     let mut out = String::with_capacity(len + len / 3);
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
+        if i > 0 && (len - i).is_multiple_of(3) {
             out.push(sep);
         }
         out.push(ch);

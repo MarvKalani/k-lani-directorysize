@@ -67,6 +67,9 @@ enum MainView {
     Settings,
 }
 
+/// Dekodierte Bildvorschau: Textur plus Pixelgröße, oder die Fehlermeldung beim Laden.
+type PreviewImageResult = Result<(egui::TextureHandle, [u32; 2]), String>;
+
 #[derive(Default)]
 struct ListsCache {
     generation: u64,
@@ -199,7 +202,7 @@ struct DirectorySizeApp {
     show_errors_modal: bool,
     preview_modal: Option<(FilePreview, Option<NodeId>)>,
     /// Bildvorschau (Leertaste/F3 auf PNG/JPEG/GIF/WebP/BMP), einmal pro Datei dekodiert.
-    preview_image: Option<(PathBuf, Result<(egui::TextureHandle, [u32; 2]), String>)>,
+    preview_image: Option<(PathBuf, PreviewImageResult)>,
     editor_modal: Option<GuiEditorModal>,
     dual_pane: bool,
     secondary_pane: Option<SecondaryPane>,

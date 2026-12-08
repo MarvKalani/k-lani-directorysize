@@ -31,7 +31,7 @@ pub fn complete(input: &str) -> Completion {
         (input.to_string(), String::new())
     } else {
         let cut = input
-            .rfind(|c| c == '/' || c == MAIN_SEPARATOR)
+            .rfind(['/', MAIN_SEPARATOR])
             .map(|i| i + 1)
             .unwrap_or(0);
         (input[..cut].to_string(), input[cut..].to_string())
@@ -106,7 +106,7 @@ fn common_prefix(names: &[String]) -> String {
 /// Text for a folder chosen from the suggestion list.
 pub fn pick(input: &str, name: &str) -> String {
     let cut = input
-        .rfind(|c| c == '/' || c == MAIN_SEPARATOR)
+        .rfind(['/', MAIN_SEPARATOR])
         .map(|i| i + 1)
         .unwrap_or(0);
     format!("{}{name}{MAIN_SEPARATOR}", &input[..cut])

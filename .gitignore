@@ -11,3 +11,14 @@ node_modules
 /docs/internal/
 # Demo-Medien (GIFs + MP4s) bleiben lokal und werden per GitHub Release (`media`) ausgeliefert
 /assets/demo/
+# Signier-Material und Store-Builds nie einchecken (Apple-Zertifikate, API-Keys, Profile, Pakete)
+*.p12
+*.p8
+*.cer
+*.pem
+*.mobileprovision
+*.provisionprofile
+*.pkg
+*.app/
+.env
+.env.*

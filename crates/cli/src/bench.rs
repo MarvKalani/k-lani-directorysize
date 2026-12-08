@@ -38,6 +38,8 @@ pub fn read_proc_memory_kib() -> Option<(u64, u64)> {
 }
 
 /// Führt `du` als Referenz-Baseline aus (`-s -B1` für allocated, `-sb` für apparent/logical).
+// Die `return`s in den cfg-Blöcken sind nötig, sobald mehrere Plattform-Zweige kompiliert werden.
+#[allow(clippy::needless_return)]
 pub fn run_du_bytes(path: &Path, apparent: bool) -> Option<(u64, Duration)> {
     // macOS / BSD `du` unterstützt kein GNU `-B1` (ignoriert/interpretiert anders -> 512B-Blöcke):
     // direkt `du -s -x` * 512 nutzen!

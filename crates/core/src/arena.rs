@@ -74,6 +74,7 @@ const _: () = assert!(std::mem::size_of::<Node>() == 56);
 
 impl Node {
     #[inline]
+    #[allow(clippy::too_many_arguments)] // spiegelt die gepackten Node-Felder 1:1
     pub fn new(
         parent: NodeId,
         name_offset: u32,
@@ -283,7 +284,7 @@ impl ExtensionTable {
                 )
             })
             .collect();
-        items.sort_by(|a, b| b.1.allocated_size.cmp(&a.1.allocated_size));
+        items.sort_by_key(|item| std::cmp::Reverse(item.1.allocated_size));
         items.truncate(limit);
         items
     }

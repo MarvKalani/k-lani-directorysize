@@ -680,16 +680,10 @@ pub(crate) fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     let meta = fs::symlink_metadata(src)?;
     if meta.file_type().is_symlink() {
         #[cfg(unix)]
-        {
-            let target = fs::read_link(src)?;
-            std::os::unix::fs::symlink(target, dst)?;
-            return Ok(());
-        }
+        std::os::unix::fs::symlink(fs::read_link(src)?, dst)?;
         #[cfg(not(unix))]
-        {
-            fs::copy(src, dst)?;
-            return Ok(());
-        }
+        fs::copy(src, dst)?;
+        Ok(())
     } else if meta.is_dir() {
         fs::create_dir_all(dst)?;
         for entry in fs::read_dir(src)? {

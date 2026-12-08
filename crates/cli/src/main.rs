@@ -542,13 +542,12 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
     );
     println!("{}", "-".repeat(96));
     println!(
-        "{:>11} {:>11} {:>6}  {:<12} {:>8}  {}",
+        "{:>11} {:>11} {:>6}  {:<12} {:>8}  Name",
         t("Belegt", "Allocated"),
         t("Logisch", "Logical"),
         t("Anteil", "Share"),
         t("Balken", "Bar"),
-        t("Dateien", "Files"),
-        "Name"
+        t("Dateien", "Files")
     );
     println!("{}", "-".repeat(96));
 
