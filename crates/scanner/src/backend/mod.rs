@@ -2,6 +2,8 @@
 pub mod linux_iouring;
 #[cfg(target_os = "linux")]
 pub mod linux_posix;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod portable;
 #[cfg(windows)]
 pub mod windows;
@@ -39,11 +41,17 @@ pub struct BatchEntry {
     pub nlink: u64,
 }
 
+/// Kennzeichnet in [`DirBatch::dir_slots`] einen Unterordner, der noch nicht eingereiht ist.
+pub const NO_SLOT: u32 = u32::MAX;
+
 /// Wiederverwendbarer, allokationsfreier Puffer pro Worker-Thread für ein Verzeichnis.
 #[derive(Default, Debug)]
 pub struct DirBatch {
     pub names: Vec<u8>,
     pub entries: Vec<BatchEntry>,
+    /// Parallel zu `entries`: Warteschlangen-Platz eines schon beim Lesen eingereihten
+    /// Unterordners, sonst [`NO_SLOT`] (dann reiht der Scanner ihn nach dem Ordner ein).
+    pub dir_slots: Vec<u32>,
     pub errors: u64,
     pub error_samples: Vec<ScanErrorEntry>,
 }
@@ -53,6 +61,7 @@ impl DirBatch {
         Self {
             names: Vec::with_capacity(entries * 24),
             entries: Vec::with_capacity(entries),
+            dir_slots: Vec::with_capacity(entries),
             errors: 0,
             error_samples: Vec::new(),
         }
@@ -62,6 +71,7 @@ impl DirBatch {
     pub fn clear(&mut self) {
         self.names.clear();
         self.entries.clear();
+        self.dir_slots.clear();
         self.errors = 0;
         self.error_samples.clear();
     }
@@ -81,6 +91,16 @@ impl DirBatch {
         entry.name_len = len as u16;
         self.names.extend_from_slice(&name[..len]);
         self.entries.push(entry);
+        self.dir_slots.push(NO_SLOT);
+    }
+
+    /// Merkt sich für den zuletzt per [`push`](Self::push) angefügten Unterordner seinen
+    /// Warteschlangen-Platz.
+    #[inline]
+    pub fn set_last_dir_slot(&mut self, slot: u32) {
+        if let Some(last) = self.dir_slots.last_mut() {
+            *last = slot;
+        }
     }
 
     #[inline]
@@ -91,6 +111,10 @@ impl DirBatch {
     }
 }
 
+/// Reiht einen gerade gefundenen Unterordner (Name relativ zum gelesenen Ordner) sofort ein und
+/// liefert seinen Warteschlangen-Platz.
+pub type SubdirSink<'a> = dyn FnMut(&[u8]) -> u32 + 'a;
+
 /// Thread-lokale Worker-Instanz eines `FsBackend` (hält z. B. `getdents64`-Puffer & `io_uring`-Ring).
 pub trait WorkerScanner: Send {
     fn scan_dir(
@@ -100,6 +124,22 @@ pub trait WorkerScanner: Send {
         skip_pseudo_fs: bool,
         out: &mut DirBatch,
     );
+
+    /// Wie [`scan_dir`](Self::scan_dir), reicht aber jeden Unterordner schon beim Lesen über
+    /// `sink` weiter, damit andere Worker sofort darin weitermachen können. Das zählt, wenn der
+    /// Scan auf das Laufwerk wartet (macOS): je mehr Anfragen gleichzeitig laufen, desto
+    /// schneller. Backends ohne eigene Umsetzung lesen erst den ganzen Ordner.
+    fn scan_dir_eager(
+        &mut self,
+        dir_path: &Path,
+        root_dev: Option<u64>,
+        skip_pseudo_fs: bool,
+        out: &mut DirBatch,
+        sink: &mut SubdirSink<'_>,
+    ) {
+        let _ = sink;
+        self.scan_dir(dir_path, root_dev, skip_pseudo_fs, out);
+    }
 }
 
 /// Austauschbares Dateisystem-Backend-Trait (Ports & Adapters).

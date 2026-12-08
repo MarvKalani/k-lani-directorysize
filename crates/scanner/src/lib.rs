@@ -2,12 +2,12 @@ pub mod backend;
 pub mod ntfs;
 
 pub use backend::ScanErrorEntry;
-use backend::{DirBatch, FsBackend};
+use backend::{DirBatch, FsBackend, NO_SLOT};
 use dirsize_core::{EntrySpec, NodeId, TreeStore};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,7 @@ pub struct ScanOptions {
     pub one_file_system: bool,
     /// Standard: `true` (überspringt `/proc`, `/sys`, `/dev`, `/run`).
     pub skip_pseudo_fs: bool,
-    /// Anzahl Worker-Threads (`0` = automatisch `min(available_parallelism, 8)`).
+    /// Anzahl Worker-Threads (`0` = automatisch, siehe [`auto_threads`]).
     pub threads: usize,
     /// Gewünschtes Backend (`Auto` nutzt unter Linux `posix` – im Benchmark schneller als
     /// `io_uring` bei warmem Cache; `io_uring` nur explizit per `--backend io-uring`).
@@ -290,7 +290,14 @@ pub fn resolve_backend(kind: BackendKind) -> Arc<dyn FsBackend> {
         _ => Arc::new(backend::windows::WindowsFindBackend),
     }
 
-    #[cfg(not(any(target_os = "linux", windows)))]
+    // macOS: `open` + `readdir` + `fstatat` direkt; `portable` bleibt wählbar.
+    #[cfg(target_os = "macos")]
+    match kind {
+        BackendKind::Portable => Arc::new(backend::portable::PortableStdBackend),
+        _ => Arc::new(backend::macos::MacosPosixBackend),
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = kind;
         Arc::new(backend::portable::PortableStdBackend)
@@ -309,10 +316,78 @@ pub fn io_uring_available() -> bool {
     }
 }
 
+/// Höchste erlaubte Worker-Zahl.
+///
+/// Linux/Windows: CPU-Threads minus einer (der Scan ist dort bei warmem Cache CPU-gebunden, der
+/// Desktop soll flüssig bleiben). macOS: bis 128, denn dort wartet der Scan fast nur auf die SSD
+/// (siehe [`auto_threads`]); wartende Threads kosten keine Rechenzeit.
+pub fn max_threads() -> usize {
+    if cfg!(target_os = "macos") {
+        128
+    } else {
+        cpu_safe_threads()
+    }
+}
+
+/// Worker-Zahl bei „automatisch“ (`threads = 0`).
+///
+/// macOS hält nur wenige Hunderttausend Dateieinträge im Kernel-Cache (`kern.maxvnodes`, z. B.
+/// ~252 000 bei 16 GB RAM). Ein Scan von `/` mit Millionen Einträgen liest die Metadaten deshalb
+/// jedes Mal neu von der SSD; mehr gleichzeitige Anfragen verkürzen ihn deutlich (gemessen auf
+/// einem M-Mac, 2,1 Mio. Einträge: 8 Threads 22,8 s, 32 Threads 17,7 s, 48 Threads 16,8 s).
+pub fn auto_threads() -> usize {
+    if cfg!(target_os = "macos") {
+        48
+    } else {
+        cpu_safe_threads().min(8)
+    }
+}
+
+/// CPU-Threads minus einer (mindestens 1), damit OS und Desktop Luft behalten.
+fn cpu_safe_threads() -> usize {
+    let avail = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    ((avail as f64) * 0.95)
+        .floor()
+        .min(avail.saturating_sub(1) as f64)
+        .max(1.0) as usize
+}
+
+/// Warteschlange der noch zu lesenden Ordner: (Platz, Pfad). Der Platz verweist in
+/// [`SlotTable`] auf den Baumknoten, sobald der Elternordner eingetragen ist.
 struct WorkQueueState {
-    queue: VecDeque<(NodeId, PathBuf)>,
+    queue: VecDeque<(u32, PathBuf)>,
     in_flight: usize,
     done: bool,
+}
+
+/// Verknüpft Warteschlangen-Plätze mit Baumknoten.
+///
+/// Unterordner werden schon beim Lesen eingereiht, also bevor ihr Elternordner im Baum steht.
+/// Ist ein Unterordner fertig gelesen, bevor sein Knoten existiert, wartet sein Ergebnis in
+/// `pending` und wird eingetragen, sobald der Elternordner eingetragen ist.
+#[derive(Default)]
+struct SlotTable {
+    nodes: Vec<NodeId>,
+    pending: HashMap<u32, (PathBuf, DirBatch)>,
+}
+
+impl SlotTable {
+    fn node(&self, slot: u32) -> NodeId {
+        self.nodes
+            .get(slot as usize)
+            .copied()
+            .unwrap_or(NodeId::NONE)
+    }
+
+    fn set(&mut self, slot: u32, id: NodeId) {
+        let i = slot as usize;
+        if i >= self.nodes.len() {
+            self.nodes.resize(i + 1, NodeId::NONE);
+        }
+        self.nodes[i] = id;
+    }
 }
 
 /// Führt einen parallelen Dateisystem-Scan durch und liefert den fertigen `TreeStore`.
@@ -372,18 +447,10 @@ pub fn scan_path_with_progress(
         None
     };
 
-    let avail = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-    // System-Schutz: maximal ~95 % der CPU-Threads (mindestens 1 Thread für OS/Desktop frei lassen!)
-    let safe_max = ((avail as f64) * 0.95)
-        .floor()
-        .min(avail.saturating_sub(1) as f64)
-        .max(1.0) as usize;
     let threads = if options.threads > 0 {
-        options.threads.clamp(1, safe_max)
+        options.threads.clamp(1, max_threads())
     } else {
-        safe_max.min(8)
+        auto_threads()
     };
 
     let store = Arc::new(Mutex::new(TreeStore::with_capacity(
@@ -395,7 +462,10 @@ pub fn scan_path_with_progress(
     let error_samples = Arc::new(Mutex::new(Vec::<ScanErrorEntry>::new()));
 
     let mut init_queue = VecDeque::with_capacity(256);
-    init_queue.push_back((NodeId::ROOT, path.to_path_buf()));
+    init_queue.push_back((0u32, path.to_path_buf()));
+    let next_slot = Arc::new(AtomicU32::new(1));
+    let slots = Arc::new(Mutex::new(SlotTable::default()));
+    slots.lock().unwrap().set(0, NodeId::ROOT);
 
     let work = Arc::new((
         Mutex::new(WorkQueueState {
@@ -457,6 +527,8 @@ pub fn scan_path_with_progress(
             let store_ref = Arc::clone(&store);
             let progress_ref = Arc::clone(&progress);
             let errors_ref = Arc::clone(&error_samples);
+            let slots_ref = Arc::clone(&slots);
+            let next_slot_ref = Arc::clone(&next_slot);
 
             handles.push(std::thread::spawn(move || {
                 // Linux: Scanner-Worker sanft auf nice +5 setzen, damit Desktop/UI/Audio nie ruckeln
@@ -466,7 +538,7 @@ pub fn scan_path_with_progress(
                 }
                 let mut worker = backend_ref.new_worker();
                 let mut batch = DirBatch::with_capacity(256);
-                let mut child_dirs: Vec<(NodeId, PathBuf)> = Vec::with_capacity(64);
+                let mut child_dirs: Vec<(u32, PathBuf)> = Vec::with_capacity(64);
 
                 loop {
                     if !progress_ref.wait_while_paused() {
@@ -475,7 +547,7 @@ pub fn scan_path_with_progress(
                         cvar.notify_all();
                         return;
                     }
-                    let (dir_id, dir_path) = {
+                    let (slot, dir_path) = {
                         let (lock, cvar) = &*work_ref;
                         let mut wq = lock.lock().unwrap();
                         loop {
@@ -497,8 +569,26 @@ pub fn scan_path_with_progress(
                         }
                     };
 
-                    // 100 % lock-freier paralleler I/O-Scan dieses Verzeichnisses
-                    worker.scan_dir(&dir_path, root_dev, skip_pseudo, &mut batch);
+                    // Ordner lesen; Backends mit `scan_dir_eager` reichen Unterordner sofort
+                    // weiter, damit andere Worker nicht warten, bis dieser Ordner fertig ist.
+                    {
+                        let mut sink = |name: &[u8]| -> u32 {
+                            let s = next_slot_ref.fetch_add(1, Ordering::Relaxed);
+                            let child = dir_path.join(bytes_to_os_str(name));
+                            let (lock, cvar) = &*work_ref;
+                            lock.lock().unwrap().queue.push_back((s, child));
+                            cvar.notify_one();
+                            progress_ref.dirs_discovered.fetch_add(1, Ordering::Relaxed);
+                            s
+                        };
+                        worker.scan_dir_eager(
+                            &dir_path,
+                            root_dev,
+                            skip_pseudo,
+                            &mut batch,
+                            &mut sink,
+                        );
+                    }
 
                     if !batch.error_samples.is_empty() {
                         let mut errs = errors_ref.lock().unwrap();
@@ -513,12 +603,15 @@ pub fn scan_path_with_progress(
                     child_dirs.clear();
                     {
                         let mut st = store_ref.lock().unwrap();
-                        commit_batch_vec(
+                        let mut tbl = slots_ref.lock().unwrap();
+                        commit_slot(
                             &mut st,
-                            dir_id,
-                            &dir_path,
-                            &batch,
+                            &mut tbl,
+                            slot,
+                            dir_path,
+                            &mut batch,
                             &progress_ref,
+                            &next_slot_ref,
                             &mut child_dirs,
                         );
                         progress_ref.maybe_snapshot(&st);
@@ -540,10 +633,11 @@ pub fn scan_path_with_progress(
                         }
                         wq.in_flight -= 1;
                         if pushed > 0 {
-                            if pushed == 1 {
+                            // Nur so viele Worker wecken, wie neue Arbeit da ist – `notify_all`
+                            // weckte bei 48 Threads für jeden Ordner alle, die dann um die
+                            // Warteschlange stritten.
+                            for _ in 0..pushed.min(threads) {
                                 cvar.notify_one();
-                            } else {
-                                cvar.notify_all();
                             }
                         } else if wq.queue.is_empty() && wq.in_flight == 0 {
                             wq.done = true;
@@ -580,20 +674,21 @@ pub fn scan_path_with_progress(
     })
 }
 
-fn commit_batch(
+/// Trägt die Einträge eines gelesenen Ordners unter `dir_id` ein, mit einem einzigen
+/// Ahnen-Durchlauf für die Summen. `on_dir(index, knoten)` meldet jeden eingetragenen Unterordner.
+fn insert_batch(
     store: &mut TreeStore,
     dir_id: NodeId,
-    dir_path: &Path,
     batch: &DirBatch,
     progress: &ScanProgress,
-    out_dirs: &mut VecDeque<(NodeId, PathBuf)>,
+    mut on_dir: impl FnMut(usize, NodeId),
 ) {
     let mut sum_logical = 0u64;
     let mut sum_allocated = 0u64;
     let mut sum_files = 0u32;
     let mut sum_dirs = 0u32;
 
-    for e in &batch.entries {
+    for (i, e) in batch.entries.iter().enumerate() {
         let name = batch.entry_name(e);
         let added = store.add_entry_unpropagated(
             dir_id,
@@ -616,11 +711,10 @@ fn commit_batch(
         sum_dirs += added.counted_dirs;
 
         if e.is_dir {
-            out_dirs.push_back((added.id, dir_path.join(bytes_to_os_str(name))));
+            on_dir(i, added.id);
         }
     }
 
-    // Nur 1 einziger Ancestor-Walk pro ganzem Verzeichnis!
     store.propagate_delta(
         dir_id,
         sum_logical as i64,
@@ -652,75 +746,83 @@ fn commit_batch(
     }
 }
 
-fn commit_batch_vec(
+/// 1-Thread-Pfad: Ordner eintragen und seine Unterordner danach einreihen.
+fn commit_batch(
     store: &mut TreeStore,
     dir_id: NodeId,
     dir_path: &Path,
     batch: &DirBatch,
     progress: &ScanProgress,
-    out_dirs: &mut Vec<(NodeId, PathBuf)>,
+    out_dirs: &mut VecDeque<(NodeId, PathBuf)>,
 ) {
-    let mut sum_logical = 0u64;
-    let mut sum_allocated = 0u64;
-    let mut sum_files = 0u32;
-    let mut sum_dirs = 0u32;
+    insert_batch(store, dir_id, batch, progress, |i, id| {
+        let name = batch.entry_name(&batch.entries[i]);
+        out_dirs.push_back((id, dir_path.join(bytes_to_os_str(name))));
+    });
+}
 
-    for e in &batch.entries {
-        let name = batch.entry_name(e);
-        let added = store.add_entry_unpropagated(
-            dir_id,
-            EntrySpec {
-                name,
-                is_dir: e.is_dir,
-                is_symlink: e.is_symlink,
-                has_error: e.has_error,
-                logical_size: e.logical_size,
-                allocated_size: e.allocated_size,
-                mtime_secs: e.mtime_secs,
-                dev: e.dev,
-                ino: e.ino,
-                nlink: e.nlink,
-            },
-        );
-        sum_logical = sum_logical.saturating_add(added.counted_logical);
-        sum_allocated = sum_allocated.saturating_add(added.counted_allocated);
-        sum_files += added.counted_files;
-        sum_dirs += added.counted_dirs;
-
-        if e.is_dir {
-            out_dirs.push((added.id, dir_path.join(bytes_to_os_str(name))));
-        }
+/// Mehr-Thread-Pfad: trägt den Ordner auf Platz `slot` ein, sobald sein Knoten existiert.
+///
+/// Steht der Elternordner noch nicht im Baum, wird das Ergebnis geparkt. Nach dem Eintragen
+/// bekommen die Unterordner ihre Knoten; schon geparkte Unterordner werden gleich mit
+/// eingetragen. Unterordner, die das Backend nicht selbst eingereiht hat, landen in `late`.
+#[allow(clippy::too_many_arguments)]
+fn commit_slot(
+    store: &mut TreeStore,
+    tbl: &mut SlotTable,
+    slot: u32,
+    dir_path: PathBuf,
+    batch: &mut DirBatch,
+    progress: &ScanProgress,
+    next_slot: &AtomicU32,
+    late: &mut Vec<(u32, PathBuf)>,
+) {
+    let dir_id = tbl.node(slot);
+    if !dir_id.is_some() {
+        tbl.pending.insert(slot, (dir_path, std::mem::take(batch)));
+        return;
     }
-
-    store.propagate_delta(
-        dir_id,
-        sum_logical as i64,
-        sum_allocated as i64,
-        sum_files as i64,
-        sum_dirs as i64,
+    let mut ready: Vec<u32> = Vec::new();
+    commit_ready(
+        store, tbl, dir_id, &dir_path, batch, progress, next_slot, late, &mut ready,
     );
+    while let Some(s) = ready.pop() {
+        let Some((p, b)) = tbl.pending.remove(&s) else {
+            continue;
+        };
+        let id = tbl.node(s);
+        commit_ready(
+            store, tbl, id, &p, &b, progress, next_slot, late, &mut ready,
+        );
+    }
+}
 
-    if sum_files > 0 {
-        progress
-            .files
-            .fetch_add(sum_files as u64, Ordering::Relaxed);
-    }
-    if sum_dirs > 0 {
-        progress.dirs.fetch_add(sum_dirs as u64, Ordering::Relaxed);
-    }
-    if sum_logical > 0 {
-        progress
-            .logical_bytes
-            .fetch_add(sum_logical, Ordering::Relaxed);
-    }
-    if sum_allocated > 0 {
-        progress
-            .allocated_bytes
-            .fetch_add(sum_allocated, Ordering::Relaxed);
-    }
-    if batch.errors > 0 {
-        progress.errors.fetch_add(batch.errors, Ordering::Relaxed);
-    }
+#[allow(clippy::too_many_arguments)]
+fn commit_ready(
+    store: &mut TreeStore,
+    tbl: &mut SlotTable,
+    dir_id: NodeId,
+    dir_path: &Path,
+    batch: &DirBatch,
+    progress: &ScanProgress,
+    next_slot: &AtomicU32,
+    late: &mut Vec<(u32, PathBuf)>,
+    ready: &mut Vec<u32>,
+) {
+    insert_batch(store, dir_id, batch, progress, |i, id| {
+        let slot = batch.dir_slots[i];
+        if slot == NO_SLOT {
+            let s = next_slot.fetch_add(1, Ordering::Relaxed);
+            tbl.set(s, id);
+            let name = batch.entry_name(&batch.entries[i]);
+            late.push((s, dir_path.join(bytes_to_os_str(name))));
+        } else {
+            tbl.set(slot, id);
+            if tbl.pending.contains_key(&slot) {
+                ready.push(slot);
+            }
+        }
+    });
 }
 
 #[cfg(unix)]
@@ -747,6 +849,150 @@ mod tests {
             std::fs::write(dir.join("f.bin"), vec![1u8; 1000]).unwrap();
         }
         base
+    }
+
+    /// Pfad → (Ordner?, logisch, belegt, Dateien, Ordner) für jeden Knoten.
+    fn tree_summary(store: &TreeStore) -> Vec<(PathBuf, bool, u64, u64, u32, u32)> {
+        let mut out = Vec::new();
+        let mut stack = vec![NodeId::ROOT];
+        while let Some(id) = stack.pop() {
+            let n = store.get(id).unwrap();
+            out.push((
+                store.full_path(id),
+                n.is_dir(),
+                n.logical_size,
+                n.allocated_size,
+                n.file_count,
+                n.dir_count,
+            ));
+            stack.extend(store.children(id));
+        }
+        out.sort();
+        out
+    }
+
+    /// Paralleles Einlesen (Unterordner werden schon beim Lesen eingereiht) liefert denselben
+    /// Baum wie der einfache 1-Thread-Scan – auch bei tiefen, breiten Bäumen.
+    #[test]
+    fn parallel_scan_builds_same_tree_as_single_thread() {
+        let base = std::env::temp_dir().join(format!("dirsize-par-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for a in 0..12 {
+            for b in 0..6 {
+                let mut dir = base.join(format!("a{a}")).join(format!("b{b}"));
+                for c in 0..(a % 4) {
+                    dir = dir.join(format!("deep{c}"));
+                }
+                std::fs::create_dir_all(&dir).unwrap();
+                for f in 0..(a + b) {
+                    std::fs::write(dir.join(format!("f{f}.dat")), vec![0u8; 100 * (f + 1)])
+                        .unwrap();
+                }
+            }
+            std::fs::write(base.join(format!("top{a}.txt")), b"x").unwrap();
+        }
+        let single = scan_path(
+            &base,
+            &ScanOptions {
+                threads: 1,
+                ..ScanOptions::default()
+            },
+        )
+        .unwrap();
+        let expected = tree_summary(&single.store);
+        for _ in 0..5 {
+            let multi = scan_path(
+                &base,
+                &ScanOptions {
+                    threads: 8,
+                    ..ScanOptions::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(tree_summary(&multi.store), expected);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Ein Unterordner, der vor seinem Elternordner fertig gelesen ist, wird geparkt und mit dem
+    /// Elternordner eingetragen.
+    #[test]
+    fn child_finished_before_parent_is_parked_then_inserted() {
+        use backend::BatchEntry;
+        let entry = |is_dir: bool, size: u64| BatchEntry {
+            name_offset: 0,
+            name_len: 0,
+            is_dir,
+            is_symlink: false,
+            has_error: false,
+            logical_size: size,
+            allocated_size: size,
+            mtime_secs: 0,
+            dev: 1,
+            ino: 0,
+            nlink: 1,
+        };
+        let mut store = TreeStore::with_capacity(PathBuf::from("/r"), 0, 0, 16);
+        let mut tbl = SlotTable::default();
+        tbl.set(0, NodeId::ROOT);
+        let progress = ScanProgress::default();
+        let next = AtomicU32::new(10);
+        let mut late = Vec::new();
+
+        // Enkel (Platz 2) und Kind (Platz 1) kommen vor dem Elternordner (Platz 0).
+        let mut grandchild = DirBatch::default();
+        grandchild.push(b"g.bin", entry(false, 7));
+        commit_slot(
+            &mut store,
+            &mut tbl,
+            2,
+            PathBuf::from("/r/sub/deep"),
+            &mut grandchild,
+            &progress,
+            &next,
+            &mut late,
+        );
+        let mut child = DirBatch::default();
+        child.push(b"b.bin", entry(false, 30));
+        child.push(b"deep", entry(true, 0));
+        child.set_last_dir_slot(2);
+        commit_slot(
+            &mut store,
+            &mut tbl,
+            1,
+            PathBuf::from("/r/sub"),
+            &mut child,
+            &progress,
+            &next,
+            &mut late,
+        );
+        assert_eq!(tbl.pending.len(), 2);
+        assert_eq!(store.live_nodes(), 1);
+
+        let mut parent = DirBatch::default();
+        parent.push(b"a.bin", entry(false, 5));
+        parent.push(b"sub", entry(true, 0));
+        parent.set_last_dir_slot(1);
+        parent.push(b"later", entry(true, 0)); // vom Backend nicht eingereiht
+        commit_slot(
+            &mut store,
+            &mut tbl,
+            0,
+            PathBuf::from("/r"),
+            &mut parent,
+            &progress,
+            &next,
+            &mut late,
+        );
+        assert!(tbl.pending.is_empty());
+        assert_eq!(store.live_nodes(), 7);
+        let root = store.get(NodeId::ROOT).unwrap();
+        assert_eq!(root.logical_size, 42);
+        assert_eq!(root.file_count, 3);
+        assert_eq!(late, vec![(10, PathBuf::from("/r/later"))]);
+        let deep = tbl.node(2);
+        assert_eq!(store.full_path(deep), PathBuf::from("/r/sub/deep"));
+        assert_eq!(store.get(deep).unwrap().logical_size, 7);
     }
 
     #[test]

@@ -15,6 +15,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 - **Explorer-Menü in der Store-Version:** Store-Apps dürfen das Rechtsklickmenü nicht selbst eintragen; das Häkchen speichert dann wie bei TreeSize eine `.reg`-Datei in „Downloads“, die per Doppelklick übernommen wird. Sie zeigt auf den festen App-Alias und übersteht so Updates
 - **Kontextmenü der Spaltenköpfe (Detailansicht):** Rechtsklick auf einen Spaltenkopf: aufsteigend/absteigend sortieren, Standardsortierung, Spalte ausblenden, Spalten einzeln ein-/ausblenden, alle einblenden, Liste als tabulatorgetrennten Text kopieren (fügt sich in Tabellen ein). Je Spalte zusätzlich: Name – im Ordner filtern, Filter aufheben, im ganzen Scan suchen, automatische Breite; Größe/Belegt – Einheit (KB/KiB/kB); % Anteil – bezogen auf Belegt oder Größe
 
+### Verbessert
+- **Scan unter macOS ~40 % schneller** (`/` mit 2,1 Mio. Einträgen auf einem 16-GB-Mac: 22,8 s → 13,5 s). macOS hält nur rund 250 000 Dateieinträge im Kernel-Cache, ein großer Scan liest die Metadaten daher jedes Mal neu von der SSD. Neues Backend `macos-posix` (`open` + `readdir` + `fstatat`) reicht gefundene Unterordner sofort an andere Worker weiter statt erst nach dem ganzen Ordner, und „automatisch“ nutzt auf dem Mac 48 statt 8 Threads (wartende Threads kosten keine Rechenzeit; einstellbar bis 64). Der Baum bleibt identisch, die Live-Ansicht bleibt erhalten. `getattrlistbulk` wurde gemessen und war auf APFS langsamer
+
 ## [0.1.2612085] – Schneller Windows-Scan, NTFS-MFT-Modus, Live-Baum mit Pause/Stopp, macOS-App
 
 ### Verbessert

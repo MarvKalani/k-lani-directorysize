@@ -133,7 +133,7 @@ impl WorkerScanner for PortableWorker {
 }
 
 #[cfg(target_os = "macos")]
-fn is_startup_volumes_directory(path: &Path) -> bool {
+pub(crate) fn is_startup_volumes_directory(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
 
     let startup_volumes = Path::new("/System/Volumes");

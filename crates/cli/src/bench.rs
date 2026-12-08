@@ -203,6 +203,11 @@ fn run_bench_on_path(
             ("linux-io-uring", BackendKind::LinuxIoUring),
             ("portable-std", BackendKind::Portable),
         ]
+    } else if cfg!(target_os = "macos") {
+        vec![
+            ("macos-posix", BackendKind::Auto),
+            ("portable-std", BackendKind::Portable),
+        ]
     } else {
         vec![("portable-std", BackendKind::Portable)]
     };
@@ -429,6 +434,8 @@ fn verify_kpi1(root: &Path) -> Result<String, String> {
             BackendKind::LinuxIoUring,
             BackendKind::Portable,
         ]
+    } else if cfg!(target_os = "macos") {
+        vec![BackendKind::Auto, BackendKind::Portable]
     } else {
         vec![BackendKind::Portable]
     };

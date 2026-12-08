@@ -866,7 +866,7 @@ impl DirectorySizeApp {
                             format!("{t}")
                         };
                         if ui
-                            .add(egui::Slider::new(&mut t, 0..=16).text(lbl))
+                            .add(egui::Slider::new(&mut t, 0..=dirsize_scanner::max_threads().min(64)).text(lbl))
                             .changed()
                         {
                             self.settings.threads = t;

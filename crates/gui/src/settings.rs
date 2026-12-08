@@ -314,7 +314,7 @@ impl AppSettings {
                 }
                 "threads" => {
                     if let Ok(n) = v.parse::<usize>() {
-                        s.threads = n.min(32);
+                        s.threads = n.min(128);
                     }
                 }
                 "one_file_system" => s.one_file_system = parse_bool(v, s.one_file_system),
