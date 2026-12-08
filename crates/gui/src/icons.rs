@@ -35,6 +35,17 @@ pub enum Icon {
     ArrowRight,
     ArrowUp,
     History,
+    Save,
+    Undo,
+    Redo,
+    Search,
+    Paste,
+    Edit,
+    LineNumbers,
+    Wrap,
+    Close,
+    Plus,
+    Minus,
 }
 
 /// Zeichnet ein Icon im 24×24-Koordinatensystem gestochen scharf in `rect`.
@@ -377,6 +388,121 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 stroke,
             ));
         }
+        Icon::Save => {
+            // Diskette: Körper mit abgeschrägter Ecke, Schieber oben, Etikett unten
+            painter.add(Shape::closed_line(
+                vec![
+                    pt(4.5, 4.5),
+                    pt(16.5, 4.5),
+                    pt(19.5, 7.5),
+                    pt(19.5, 19.5),
+                    pt(4.5, 19.5),
+                ],
+                stroke,
+            ));
+            painter.add(Shape::line(
+                vec![pt(8.0, 4.5), pt(8.0, 9.0), pt(15.0, 9.0), pt(15.0, 4.5)],
+                stroke,
+            ));
+            painter.add(Shape::line(
+                vec![pt(7.5, 19.5), pt(7.5, 13.5), pt(16.5, 13.5), pt(16.5, 19.5)],
+                stroke,
+            ));
+        }
+        Icon::Undo | Icon::Redo => {
+            // Bogenpfeil; Redo ist gespiegelt
+            let flip = icon == Icon::Redo;
+            let fx = |x: f32| if flip { 24.0 - x } else { x };
+            let p = |x: f32, y: f32| pt(fx(x), y);
+            let mut body = vec![p(5.0, 9.5), p(14.0, 9.5)];
+            for i in 0..=12 {
+                let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 12.0;
+                body.push(p(14.0 + 4.75 * a.cos(), 14.25 + 4.75 * a.sin()));
+            }
+            body.push(p(8.0, 19.0));
+            painter.add(Shape::line(body, stroke));
+            painter.add(Shape::line(
+                vec![p(9.0, 5.5), p(5.0, 9.5), p(9.0, 13.5)],
+                stroke,
+            ));
+        }
+        Icon::Search => {
+            painter.circle_stroke(pt(10.5, 10.5), 5.8 * s, stroke);
+            painter.line_segment([pt(14.8, 14.8), pt(19.5, 19.5)], stroke);
+        }
+        Icon::Paste => {
+            painter.add(Shape::line(
+                vec![
+                    pt(9.0, 5.5),
+                    pt(5.5, 5.5),
+                    pt(5.5, 20.5),
+                    pt(18.5, 20.5),
+                    pt(18.5, 5.5),
+                    pt(15.0, 5.5),
+                ],
+                stroke,
+            ));
+            painter.rect_stroke(
+                Rect::from_min_max(pt(9.0, 3.5), pt(15.0, 7.5)),
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            painter.line_segment([pt(9.0, 12.0), pt(15.0, 12.0)], stroke);
+            painter.line_segment([pt(9.0, 16.0), pt(13.5, 16.0)], stroke);
+        }
+        Icon::Edit => {
+            // Stift schräg
+            painter.add(Shape::closed_line(
+                vec![
+                    pt(15.5, 4.5),
+                    pt(19.5, 8.5),
+                    pt(9.0, 19.0),
+                    pt(4.5, 19.5),
+                    pt(5.0, 15.0),
+                ],
+                stroke,
+            ));
+            painter.line_segment([pt(13.0, 7.0), pt(17.0, 11.0)], stroke);
+        }
+        Icon::LineNumbers => {
+            for (i, y) in [6.5f32, 12.0, 17.5].into_iter().enumerate() {
+                painter.text(
+                    pt(5.5, y),
+                    Align2::CENTER_CENTER,
+                    format!("{}", i + 1),
+                    FontId::monospace(6.2 * s),
+                    color,
+                );
+                painter.line_segment([pt(10.0, y), pt(20.0, y)], stroke);
+            }
+        }
+        Icon::Wrap => {
+            painter.line_segment([pt(4.0, 6.5), pt(20.0, 6.5)], stroke);
+            let mut mid = vec![pt(4.0, 12.0), pt(16.5, 12.0)];
+            for i in 0..=8 {
+                let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 8.0;
+                mid.push(pt(16.5 + 2.75 * a.cos(), 14.75 + 2.75 * a.sin()));
+            }
+            mid.push(pt(12.0, 17.5));
+            painter.add(Shape::line(mid, stroke));
+            painter.add(Shape::line(
+                vec![pt(14.0, 15.5), pt(12.0, 17.5), pt(14.0, 19.5)],
+                stroke,
+            ));
+            painter.line_segment([pt(4.0, 17.5), pt(8.0, 17.5)], stroke);
+        }
+        Icon::Close => {
+            painter.line_segment([pt(6.5, 6.5), pt(17.5, 17.5)], stroke);
+            painter.line_segment([pt(17.5, 6.5), pt(6.5, 17.5)], stroke);
+        }
+        Icon::Plus => {
+            painter.line_segment([pt(5.5, 12.0), pt(18.5, 12.0)], stroke);
+            painter.line_segment([pt(12.0, 5.5), pt(12.0, 18.5)], stroke);
+        }
+        Icon::Minus => {
+            painter.line_segment([pt(5.5, 12.0), pt(18.5, 12.0)], stroke);
+        }
     }
 }
 
@@ -434,6 +560,46 @@ pub fn icon_only_button(
     let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(15.0));
     paint_icon(painter, icon_rect, icon, draw_tint);
 
+    resp.on_hover_text(tooltip)
+}
+
+/// Icon-Umschalter (z. B. Zeilennummern, Umbruch): eingeschaltet hinterlegt und in Akzentfarbe.
+pub fn icon_toggle_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    on: bool,
+    pal: Palette,
+    tooltip: &str,
+) -> Response {
+    let size = Vec2::new(28.0, 24.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let bg = if resp.is_pointer_button_down_on() || on {
+        pal.bg_row_selected
+    } else if resp.hovered() {
+        pal.bg_row_hover
+    } else {
+        pal.bg_elevated
+    };
+    let border = if on || resp.hovered() {
+        pal.accent
+    } else {
+        pal.border
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(6), bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(15.0));
+    paint_icon(
+        painter,
+        icon_rect,
+        icon,
+        if on { pal.accent } else { pal.text_secondary },
+    );
     resp.on_hover_text(tooltip)
 }
 

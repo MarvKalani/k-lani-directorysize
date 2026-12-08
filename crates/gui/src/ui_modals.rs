@@ -219,57 +219,79 @@ impl DirectorySizeApp {
         let mut open_in_editor = false;
         let mut toggle_ln = ctx.input(|i| i.key_pressed(Key::F2));
         let show_line_numbers = self.settings.editor_line_numbers;
+        // Feste Fenster-ID: Größe und Lage bleiben über Dateien hinweg erhalten, statt bei jedem
+        // Titel neu zu starten. Startgröße richtet sich nach dem Fenster (bisher fix 740×480).
+        let screen = ctx.content_rect();
+        let size = Vec2::new(
+            (screen.width() * 0.8).clamp(480.0, 1400.0),
+            (screen.height() * 0.8).clamp(320.0, 1000.0),
+        );
         egui::Window::new(title)
+            .id(egui::Id::unique("file_preview_window"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([740.0, 480.0])
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .constrain(true)
+            .default_rect(Rect::from_center_size(screen.center(), size))
+            .min_size([360.0, 220.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(prev.path.display().to_string())
-                            .monospace()
-                            .size(11.0)
-                            .color(pal.text_muted),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .button(if is_de {
-                                "Extern öffnen"
+                    if is_text {
+                        if icon_only_button(
+                            ui,
+                            Icon::Edit,
+                            pal.accent,
+                            pal,
+                            true,
+                            if is_de {
+                                "Bearbeiten (F4)"
                             } else {
-                                "Open externally"
-                            })
+                                "Edit (F4)"
+                            },
+                        )
+                        .clicked()
+                        {
+                            open_in_editor = true;
+                        }
+                        let ln_tip = match (is_de, show_line_numbers) {
+                            (true, true) => "Zeilennummern: an (F2)",
+                            (true, false) => "Zeilennummern: aus (F2)",
+                            (false, true) => "Line numbers: on (F2)",
+                            (false, false) => "Line numbers: off (F2)",
+                        };
+                        if icon_toggle_button(ui, Icon::LineNumbers, show_line_numbers, pal, ln_tip)
                             .clicked()
                         {
-                            open_external = true;
+                            toggle_ln = true;
                         }
-                        if is_text {
-                            if ui
-                                .button(
-                                    RichText::new(if is_de {
-                                        "Bearbeiten (F4)"
-                                    } else {
-                                        "Edit (F4)"
-                                    })
-                                    .color(pal.accent)
-                                    .strong(),
-                                )
-                                .clicked()
-                            {
-                                open_in_editor = true;
-                            }
-                            let ln_lbl = match (is_de, show_line_numbers) {
-                                (true, true) => "Zeilen-Nr.: An (F2)",
-                                (true, false) => "Zeilen-Nr.: Aus (F2)",
-                                (false, true) => "Line #: On (F2)",
-                                (false, false) => "Line #: Off (F2)",
-                            };
-                            if ui.button(ln_lbl).clicked() {
-                                toggle_ln = true;
-                            }
-                        }
-                    });
+                    }
+                    if icon_only_button(
+                        ui,
+                        Icon::OpenExternal,
+                        pal.text_primary,
+                        pal,
+                        true,
+                        if is_de {
+                            "Mit Standard-App öffnen"
+                        } else {
+                            "Open with default app"
+                        },
+                    )
+                    .clicked()
+                    {
+                        open_external = true;
+                    }
+                    ui.add_space(6.0);
+                    // Gekürzt statt umbrochen: ein langer Pfad darf das Fenster nicht verbreitern.
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(prev.path.display().to_string())
+                                .monospace()
+                                .size(11.0)
+                                .color(pal.text_muted),
+                        )
+                        .truncate(),
+                    );
                 });
                 ui.separator();
 

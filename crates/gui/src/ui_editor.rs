@@ -112,31 +112,38 @@ impl DirectorySizeApp {
             let mut win_open = true;
             let mut find_has_focus = false;
 
+            // Ohne Anker und mit fester Startgröße relativ zum Fenster: verschiebbar, und die
+            // Größe bleibt, wie der Nutzer sie zieht.
+            let screen = ctx.content_rect();
+            let size = Vec2::new(
+                (screen.width() * 0.8).clamp(480.0, 1400.0),
+                (screen.height() * 0.85).clamp(320.0, 1100.0),
+            );
             egui::Window::new(title)
                 .id(egui::Id::unique("gui_notepad_editor_window"))
                 .open(&mut win_open)
                 .collapsible(false)
                 .resizable(true)
-                .default_size([860.0, 580.0])
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .constrain(true)
+                .default_rect(Rect::from_center_size(screen.center(), size))
+                .min_size([420.0, 260.0])
                 .show(ctx, |ui| {
-                    // Toolbar
+                    // Toolbar: Symbole, Beschriftung samt Kürzel im Tooltip.
                     ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .button(
-                                RichText::new(if is_de {
-                                    "Speichern (Strg+S)"
-                                } else {
-                                    "Save (Ctrl+S)"
-                                })
-                                .strong()
-                                .color(if ed.doc.dirty {
-                                    pal.success
-                                } else {
-                                    pal.text_primary
-                                }),
-                            )
-                            .clicked()
+                        let save_tip = if is_de {
+                            "Speichern (Strg+S)"
+                        } else {
+                            "Save (Ctrl+S)"
+                        };
+                        if icon_only_button(
+                            ui,
+                            Icon::Save,
+                            pal.success,
+                            pal,
+                            ed.doc.dirty,
+                            save_tip,
+                        )
+                        .clicked()
                         {
                             match ed.doc.save() {
                                 Ok(()) => {
@@ -158,32 +165,49 @@ impl DirectorySizeApp {
                                 }
                             }
                         }
-                        if ui
-                            .button(if is_de {
-                                "Suchen (Strg+F)"
-                            } else {
-                                "Find (Ctrl+F)"
-                            })
-                            .clicked()
-                        {
-                            ed.show_find = !ed.show_find;
-                        }
-                        if ui
-                            .button(if is_de { "Rückgängig" } else { "Undo" })
-                            .clicked()
+                        let undo_tip = if is_de {
+                            "Rückgängig (Strg+Z)"
+                        } else {
+                            "Undo (Ctrl+Z)"
+                        };
+                        if icon_only_button(
+                            ui,
+                            Icon::Undo,
+                            pal.text_primary,
+                            pal,
+                            ed.doc.can_undo(),
+                            undo_tip,
+                        )
+                        .clicked()
                         {
                             ed.doc.undo();
                             ed.scroll_to_cursor = true;
                         }
-                        if ui
-                            .button(if is_de { "Wiederholen" } else { "Redo" })
-                            .clicked()
+                        let redo_tip = if is_de {
+                            "Wiederholen (Strg+Y)"
+                        } else {
+                            "Redo (Ctrl+Y)"
+                        };
+                        if icon_only_button(
+                            ui,
+                            Icon::Redo,
+                            pal.text_primary,
+                            pal,
+                            ed.doc.can_redo(),
+                            redo_tip,
+                        )
+                        .clicked()
                         {
                             ed.doc.redo();
                             ed.scroll_to_cursor = true;
                         }
-                        if ui
-                            .button(if is_de { "Kopieren" } else { "Copy" })
+                        ui.separator();
+                        let copy_tip = if is_de {
+                            "Kopieren (Strg+C)"
+                        } else {
+                            "Copy (Ctrl+C)"
+                        };
+                        if icon_only_button(ui, Icon::Copy, pal.text_primary, pal, true, copy_tip)
                             .clicked()
                         {
                             let txt = ed.doc.copy_text();
@@ -198,35 +222,60 @@ impl DirectorySizeApp {
                                 false,
                             ));
                         }
-                        if ui
-                            .button(if is_de { "Einfügen" } else { "Paste" })
-                            .on_hover_text(if is_de {
-                                "Strg+V für System-Zwischenablage"
-                            } else {
-                                "Ctrl+V for system clipboard"
-                            })
-                            .clicked()
-                            && !ed.internal_clipboard.is_empty() {
-                                let clip = ed.internal_clipboard.clone();
-                                ed.doc.insert_str(&clip);
-                                ed.scroll_to_cursor = true;
-                            }
-                        let ln_btn_lbl = match (is_de, show_line_numbers) {
-                            (true, true) => "Zeilen-Nr.: An",
-                            (true, false) => "Zeilen-Nr.: Aus",
-                            (false, true) => "Line #: On",
-                            (false, false) => "Line #: Off",
+                        let paste_tip = if is_de {
+                            "Einfügen (Strg+V für die System-Zwischenablage)"
+                        } else {
+                            "Paste (Ctrl+V for the system clipboard)"
                         };
-                        if ui.button(ln_btn_lbl).clicked() {
+                        if icon_only_button(
+                            ui,
+                            Icon::Paste,
+                            pal.text_primary,
+                            pal,
+                            !ed.internal_clipboard.is_empty(),
+                            paste_tip,
+                        )
+                        .clicked()
+                        {
+                            let clip = ed.internal_clipboard.clone();
+                            ed.doc.insert_str(&clip);
+                            ed.scroll_to_cursor = true;
+                        }
+                        let find_tip = if is_de {
+                            "Suchen (Strg+F)"
+                        } else {
+                            "Find (Ctrl+F)"
+                        };
+                        if icon_toggle_button(ui, Icon::Search, ed.show_find, pal, find_tip)
+                            .clicked()
+                        {
+                            ed.show_find = !ed.show_find;
+                        }
+                        ui.separator();
+                        let ln_tip = match (is_de, show_line_numbers) {
+                            (true, true) => "Zeilennummern: an",
+                            (true, false) => "Zeilennummern: aus",
+                            (false, true) => "Line numbers: on",
+                            (false, false) => "Line numbers: off",
+                        };
+                        if icon_toggle_button(
+                            ui,
+                            Icon::LineNumbers,
+                            show_line_numbers,
+                            pal,
+                            ln_tip,
+                        )
+                        .clicked()
+                        {
                             toggle_line_numbers = true;
                         }
-                        let wrap_btn_lbl = match (is_de, word_wrap) {
-                            (true, true) => "Umbruch: An (Alt+Z)",
-                            (true, false) => "Umbruch: Aus (Alt+Z)",
-                            (false, true) => "Wrap: On (Alt+Z)",
-                            (false, false) => "Wrap: Off (Alt+Z)",
+                        let wrap_tip = match (is_de, word_wrap) {
+                            (true, true) => "Zeilenumbruch: an (Alt+Z)",
+                            (true, false) => "Zeilenumbruch: aus (Alt+Z)",
+                            (false, true) => "Word wrap: on (Alt+Z)",
+                            (false, false) => "Word wrap: off (Alt+Z)",
                         };
-                        if ui.button(wrap_btn_lbl).clicked() {
+                        if icon_toggle_button(ui, Icon::Wrap, word_wrap, pal, wrap_tip).clicked() {
                             toggle_wrap = true;
                         }
 
@@ -270,9 +319,19 @@ impl DirectorySizeApp {
                             let enter_pressed =
                                 resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                             if enter_pressed
-                                || ui
-                                    .button(if is_de { "Weiter" } else { "Next" })
-                                    .clicked()
+                                || icon_only_button(
+                                    ui,
+                                    Icon::ArrowRight,
+                                    pal.text_primary,
+                                    pal,
+                                    true,
+                                    if is_de {
+                                        "Weitersuchen (Enter)"
+                                    } else {
+                                        "Find next (Enter)"
+                                    },
+                                )
+                                .clicked()
                             {
                                 if ed.doc.find_next(&ed.find_query) {
                                     ed.scroll_to_cursor = true;
@@ -288,7 +347,20 @@ impl DirectorySizeApp {
                                     ));
                                 }
                             }
-                            if ui.button("×").clicked() {
+                            if icon_only_button(
+                                ui,
+                                Icon::Close,
+                                pal.text_primary,
+                                pal,
+                                true,
+                                if is_de {
+                                    "Suche schließen (Esc)"
+                                } else {
+                                    "Close search (Esc)"
+                                },
+                            )
+                            .clicked()
+                            {
                                 ed.show_find = false;
                             }
                         });
@@ -313,13 +385,21 @@ impl DirectorySizeApp {
                                         .strong()
                                         .color(pal.danger),
                                     );
-                                    if ui
-                                        .button(if is_de {
-                                            "Speichern & Schließen"
+                                    if icon_text_button(
+                                        ui,
+                                        Icon::Save,
+                                        if is_de {
+                                            "Speichern & schließen"
                                         } else {
-                                            "Save & Close"
-                                        })
-                                        .clicked()
+                                            "Save & close"
+                                        },
+                                        pal.success,
+                                        pal.text_primary,
+                                        pal.bg_elevated,
+                                        pal.border,
+                                        None,
+                                    )
+                                    .clicked()
                                     {
                                         match ed.doc.save() {
                                             Ok(()) => {
@@ -337,26 +417,39 @@ impl DirectorySizeApp {
                                             }
                                         }
                                     }
-                                    if ui
-                                        .button(
-                                            RichText::new(if is_de {
-                                                "Verwerfen"
-                                            } else {
-                                                "Discard"
-                                            })
-                                            .color(pal.danger),
-                                        )
-                                        .clicked()
+                                    if icon_text_button(
+                                        ui,
+                                        Icon::Close,
+                                        if is_de {
+                                            "Änderungen verwerfen"
+                                        } else {
+                                            "Discard changes"
+                                        },
+                                        pal.danger,
+                                        pal.danger,
+                                        pal.bg_elevated,
+                                        pal.border,
+                                        None,
+                                    )
+                                    .clicked()
                                     {
                                         close_now = true;
                                     }
-                                    if ui
-                                        .button(if is_de {
-                                            "Abbrechen"
+                                    if icon_text_button(
+                                        ui,
+                                        Icon::Undo,
+                                        if is_de {
+                                            "Weiter bearbeiten"
                                         } else {
-                                            "Cancel"
-                                        })
-                                        .clicked()
+                                            "Keep editing"
+                                        },
+                                        pal.text_primary,
+                                        pal.text_primary,
+                                        pal.bg_elevated,
+                                        pal.border,
+                                        Some("Esc"),
+                                    )
+                                    .clicked()
                                     {
                                         ed.confirm_close = false;
                                     }
@@ -611,7 +704,12 @@ impl DirectorySizeApp {
                     } else {
                         ((max_cols as f32 + 12.0) * char_w + gutter_w).max(ui.available_width())
                     };
-                    let editor_h = (ui.available_height() - 28.0).max(160.0);
+                    // Platz für Trennlinie + Statuszeile darunter. War der Vorbehalt zu klein, wuchs
+                    // das Fenster jeden Frame ein Stück nach unten.
+                    let status_reserve = ui.spacing().interact_size.y.max(20.0)
+                        + ui.spacing().item_spacing.y * 3.0
+                        + 10.0;
+                    let editor_h = (ui.available_height() - status_reserve).max(160.0);
 
                     let active_rows = ed.doc.active_rows();
                     let is_multi = ed.doc.is_multi_cursor();

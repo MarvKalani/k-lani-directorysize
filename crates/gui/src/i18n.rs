@@ -272,6 +272,11 @@ pub struct Strings {
     pub excluded_tag: &'static str,
     pub excludes_open: &'static str,
     pub excludes_from_errors: &'static str,
+    pub zoom_label: &'static str,
+    pub zoom_tip: &'static str,
+    pub zoom_in_tip: &'static str,
+    pub zoom_out_tip: &'static str,
+    pub zoom_reset: &'static str,
 }
 
 static DE: Strings = Strings {
@@ -530,6 +535,11 @@ static DE: Strings = Strings {
     excluded_tag: "ausgelassen",
     excludes_open: "Ausgelassene Ordner",
     excludes_from_errors: "Ordner ohne Zugriff künftig auslassen …",
+    zoom_label: "Zoom",
+    zoom_tip: "Zoom der ganzen Oberfläche (Strg+Plus / Strg+Minus / Strg+0, Strg+Mausrad)",
+    zoom_in_tip: "Vergrößern (Strg+Plus)",
+    zoom_out_tip: "Verkleinern (Strg+Minus)",
+    zoom_reset: "Zurück auf 100 % (Strg+0)",
 };
 
 static EN: Strings = Strings {
@@ -788,4 +798,9 @@ static EN: Strings = Strings {
     excluded_tag: "excluded",
     excludes_open: "Excluded folders",
     excludes_from_errors: "Exclude folders without access from now on …",
+    zoom_label: "Zoom",
+    zoom_tip: "Zoom the whole interface (Ctrl+Plus / Ctrl+Minus / Ctrl+0, Ctrl+mouse wheel)",
+    zoom_in_tip: "Zoom in (Ctrl+Plus)",
+    zoom_out_tip: "Zoom out (Ctrl+Minus)",
+    zoom_reset: "Reset to 100 % (Ctrl+0)",
 };

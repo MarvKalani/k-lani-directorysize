@@ -317,6 +317,20 @@ impl DirectorySizeApp {
 
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{}:", tr.zoom_label)).strong())
+                            .on_hover_text(tr.zoom_tip);
+                        if let Some(z) = zoom::controls(
+                            ui,
+                            self.settings.ui_zoom,
+                            tr.zoom_out_tip,
+                            tr.zoom_in_tip,
+                        ) {
+                            let ctx = ui.ctx().clone();
+                            self.set_ui_zoom(&ctx, z);
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("{}:", tr.set_theme)).strong());
                         if ui
                             .selectable_label(self.settings.dark_mode, tr.set_theme_dark)

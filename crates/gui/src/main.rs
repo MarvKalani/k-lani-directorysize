@@ -23,6 +23,7 @@ mod ui_excludes;
 mod ui_modals;
 mod ui_secondary;
 mod ui_settings;
+mod zoom;
 
 use ui_editor::{EditorLayoutCache, GuiEditorModal};
 use ui_secondary::{scroll_offset_for_row, PaneSetup, SecKeys, SecondaryOp, SecondaryPane};
@@ -42,7 +43,7 @@ use eframe::egui::{
     ScrollArea, Sense, Stroke, TextEdit, Vec2,
 };
 use i18n::Lang;
-use icons::{icon_only_button, icon_text_button, paint_icon, Icon};
+use icons::{icon_only_button, icon_text_button, icon_toggle_button, paint_icon, Icon};
 use platform::{
     discover_quick_mounts, open_in_file_manager, open_path_externally, pick_folder_dialog,
     QuickMount,
@@ -261,11 +262,16 @@ struct DirectorySizeApp {
     /// Eingabe für eine neue eigene Aufräum-Regel (Einstellungen).
     cleanup_form: ui_cleanup::RuleForm,
     excludes_page: ui_excludes::ExcludesPage,
+    /// Gesammelter Strg+Mausrad-Weg bis zur nächsten Zoomstufe.
+    zoom_wheel_acc: f32,
 }
 
 impl DirectorySizeApp {
     fn new(initial_path: Option<PathBuf>, ctx: egui::Context) -> Self {
         let settings = AppSettings::load();
+        // Eigene Zoom-Tasten (zoom.rs): stufenweise und gespeichert statt egui-Standard.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        ctx.set_zoom_factor(zoom::factor(settings.ui_zoom));
         let mounts = discover_quick_mounts();
         let default_path = initial_path
             .clone()
@@ -347,6 +353,7 @@ impl DirectorySizeApp {
             cleanup_min_age: 0,
             cleanup_form: ui_cleanup::RuleForm::default(),
             excludes_page: ui_excludes::ExcludesPage::default(),
+            zoom_wheel_acc: 0.0,
         };
 
         if let Some(p) = initial_path {
@@ -779,9 +786,13 @@ impl DirectorySizeApp {
                 self.vm.cancel_active_job();
             }
         }
-        if self.preview_modal.is_some() {
+        if let Some((prev, parent_dir)) = &self.preview_modal {
             if space {
                 self.preview_modal = None;
+            } else if f4 && matches!(prev.kind, FilePreviewKind::Text { .. }) {
+                // F4 aus der Vorschau: dieselbe Datei im Editor öffnen.
+                let (path, parent_dir) = (prev.path.clone(), *parent_dir);
+                self.open_editor_path(path, parent_dir);
             }
             return;
         }
@@ -1188,6 +1199,9 @@ impl eframe::App for DirectorySizeApp {
         }
 
         self.poll_jobs(&ctx);
+        if let Some(z) = zoom::handle_input(&ctx, self.settings.ui_zoom, &mut self.zoom_wheel_acc) {
+            self.set_ui_zoom(&ctx, z);
+        }
         self.handle_shortcuts(&ctx);
         self.handle_mouse_history(&ctx);
         self.handle_dropped_files(&ctx);

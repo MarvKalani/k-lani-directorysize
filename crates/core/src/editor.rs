@@ -120,7 +120,11 @@ pub struct EditorDoc {
     pub multi_row_anchor: Option<usize>,
     /// Linearer Markierungs-Anker `(row, col)` für Shift+Pfeile & Strg+A.
     pub selection: Option<(usize, usize)>,
+    /// Weicht der Text vom zuletzt gelesenen/gespeicherten Stand ab? Wird bei jeder Änderung
+    /// gegen diesen Stand verglichen: Tippen und wieder Löschen gilt nicht als Änderung.
     pub dirty: bool,
+    /// Zeilen wie zuletzt gelesen oder gespeichert.
+    saved_lines: Vec<String>,
     /// Monoton steigender Änderungszähler – erlaubt UIs, Layout-Caches (Umbruch, max. Spalten)
     /// nur bei echten Änderungen neu zu berechnen statt in jedem Frame.
     revision: u64,
@@ -170,6 +174,7 @@ impl EditorDoc {
         }
         Self {
             path,
+            saved_lines: lines.clone(),
             lines,
             cursor_row: 0,
             cursor_col: 0,
@@ -193,13 +198,15 @@ impl EditorDoc {
         }
         write_atomic(&self.path, out.as_bytes())
             .map_err(|e| format!("Speichern fehlgeschlagen: {e}"))?;
+        self.saved_lines = self.lines.clone();
         self.dirty = false;
         Ok(())
     }
 
     #[inline]
     fn mark_changed(&mut self) {
-        self.dirty = true;
+        // Länge zuerst, dann Zeile für Zeile: bricht beim ersten Unterschied ab.
+        self.dirty = self.lines != self.saved_lines;
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -712,6 +719,14 @@ impl EditorDoc {
         self.redo_stack.clear();
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(snap) = self.undo_stack.pop_back() else {
             return false;
@@ -804,6 +819,23 @@ fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_then_deleting_is_not_a_change() {
+        let mut doc = EditorDoc::from_string(PathBuf::from("t.txt"), "abc\n");
+        assert!(!doc.dirty && !doc.can_undo());
+        doc.move_end(false);
+        doc.insert_char('x');
+        assert!(doc.dirty);
+        doc.backspace();
+        assert!(!doc.dirty, "Text gleicht wieder dem Original");
+        doc.insert_newline();
+        assert!(doc.dirty);
+        doc.undo();
+        assert!(!doc.dirty);
+        doc.redo();
+        assert!(doc.dirty && doc.can_undo());
+    }
 
     #[test]
     fn multi_line_cursor_edits_simultaneously_and_undoes() {

@@ -224,6 +224,70 @@ impl DirectorySizeApp {
                         settings_changed = true;
                     }
 
+                    // Zoom der ganzen Oberfläche: Prozentanzeige, Klick öffnet Stufen.
+                    let zoom_now = self.settings.ui_zoom;
+                    let zoom_resp = icon_text_button(
+                        ui,
+                        Icon::Search,
+                        &format!("{zoom_now} %"),
+                        pal.accent,
+                        pal.text_primary,
+                        pal.bg_elevated,
+                        pal.border,
+                        Some(tr.zoom_tip),
+                    );
+                    let mut zoom_pick: Option<u16> = None;
+                    egui::Popup::menu(&zoom_resp)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            ui.horizontal(|ui| {
+                                if icon_only_button(
+                                    ui,
+                                    Icon::Minus,
+                                    pal.text_primary,
+                                    pal,
+                                    zoom_now > zoom::MIN,
+                                    tr.zoom_out_tip,
+                                )
+                                .clicked()
+                                {
+                                    zoom_pick = Some(zoom::step(zoom_now, false));
+                                }
+                                if ui
+                                    .button(format!("{zoom_now} %"))
+                                    .on_hover_text(tr.zoom_reset)
+                                    .clicked()
+                                {
+                                    zoom_pick = Some(zoom::DEFAULT);
+                                }
+                                if icon_only_button(
+                                    ui,
+                                    Icon::Plus,
+                                    pal.text_primary,
+                                    pal,
+                                    zoom_now < zoom::MAX,
+                                    tr.zoom_in_tip,
+                                )
+                                .clicked()
+                                {
+                                    zoom_pick = Some(zoom::step(zoom_now, true));
+                                }
+                            });
+                            ui.separator();
+                            for &z in zoom::STEPS {
+                                if ui
+                                    .selectable_label(z == zoom_now, format!("{z} %"))
+                                    .clicked()
+                                {
+                                    zoom_pick = Some(z);
+                                }
+                            }
+                        });
+                    if let Some(z) = zoom_pick.filter(|&z| z != zoom_now) {
+                        let ctx = ui.ctx().clone();
+                        self.set_ui_zoom(&ctx, z);
+                    }
+
                     if icon_only_button(
                         ui,
                         if self.settings.dark_mode {

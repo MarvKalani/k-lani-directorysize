@@ -7,6 +7,18 @@ impl DirectorySizeApp {
         }
     }
 
+    /// Zoom der ganzen Oberfläche setzen, anzeigen und speichern.
+    pub(super) fn set_ui_zoom(&mut self, ctx: &egui::Context, z: u16) {
+        let z = zoom::clamp(z);
+        self.settings.ui_zoom = z;
+        ctx.set_zoom_factor(zoom::factor(z));
+        self.status_toast = Some((
+            format!("{}: {z} %", self.settings.lang.strings().zoom_label),
+            false,
+        ));
+        self.save_settings();
+    }
+
     pub(super) fn fmt_size(&self, bytes: u64) -> String {
         format_size_locale(bytes, self.settings.size_unit_style, self.settings.lang)
     }
