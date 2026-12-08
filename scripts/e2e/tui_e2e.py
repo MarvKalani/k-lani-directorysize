@@ -249,7 +249,12 @@ def main():
     check("F9 opens dual pane", t.sees("Dual-pane"), tail(t))
     t.send("Tab"); t.chdir(f"{R}/photos"); t.send("Tab")
     t.mark(); t.send("=", t=0.4)
-    check("= compare marks 3 missing", t.sees("3 marked") and "p5.jpg, p4.jpg, p3.jpg" in t.text(), tail(t))
+    marked_line = t.text().split("3 marked")[-1][:80] if "3 marked" in t.text() else ""
+    check(
+        "= compare marks 3 missing",
+        t.sees("3 marked") and all(f"p{i}.jpg" in marked_line for i in (3, 4, 5)),
+        tail(t),
+    )
     t.mark(); t.send("F5", t=0.4); t.send("y", t=1.0)
     rp = sorted(os.listdir(f"{R}/photos"))
     check("F5 copies marked files to other pane", rp == [f"p{i}.jpg" for i in range(1, 6)], f"{rp} {tail(t)}")
