@@ -31,6 +31,18 @@ The macOS app is signed and notarized by Apple. The Windows build is not code-si
 
 **With npm** (all systems): `npm i -g @k-lani/k-dirsize`
 
+<details>
+<summary><b>macOS</b>: terminal command, Full Disk Access, keys</summary>
+
+- **Terminal command:** the zip also contains `k-dirsize`. Copy it to a folder in your `PATH`, e.g. `sudo mkdir -p /usr/local/bin && sudo cp k-dirsize /usr/local/bin/`, or install it with npm. `k-dirsize -g ~` then opens the app, also after you moved it to *Applications*.
+- **Full Disk Access:** macOS privacy protection blocks some folders (Mail, Messages, Safari, other apps' containers in `~/Library`) until you allow it. They show up as *no access* after a scan, and each one costs time. Either give the app *Full Disk Access* (System Settings → Privacy & Security → Full Disk Access, add `K-LANI DirectorySize.app`; for the terminal UI add your terminal app) and then use *Check again* on the *Excluded folders* page, or skip them once via *Exclude folders without access* in the scan error list.
+- **Keys:** in the desktop app `Cmd` works wherever `Ctrl` is mentioned (`Cmd+Z`, `Cmd+F`, `Cmd+S` in the editor); the terminal UI keeps `Ctrl`. On a MacBook keyboard press `fn` with `F3`, `F8`, `F9` …, or turn on *Use F1, F2, etc. keys as standard function keys* (System Settings → Keyboard → Keyboard Shortcuts → Function Keys).
+- **Zoom:** `Cmd +` / `Cmd -` / `Cmd 0`, or the percentage at the top right.
+- **Trash:** `F8` moves items to your Trash (`~/.Trash`); undo them in k-dirsize with `Cmd+Z`.
+- **Whole disk:** scanning `/` counts your files once. macOS shows the Data volume under `/` as well as under `/System/Volumes/Data`; that second copy is skipped.
+
+</details>
+
 ![k-dirsize desktop app](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-gui-cleanup.gif)
 
 <details>
@@ -47,12 +59,12 @@ The macOS app is signed and notarized by Apple. The Windows build is not code-si
 ## Use
 
 ```bash
-k-dirsize-gui ~             # desktop app
+k-dirsize-gui ~             # desktop app (macOS: open the app, or k-dirsize -g ~)
 k-dirsize -t ~              # terminal UI (works over SSH)
 k-dirsize scan . --top 20   # plain text output for scripts
 ```
 
-`F8` moves to the trash, `Ctrl+Z` (terminal: `u`) undoes it, `F9` opens a second pane. The desktop app shows its keys in the bottom bar, the terminal UI lists them all on `F1`.
+`F8` moves to the trash, `Ctrl+Z` (macOS: `Cmd+Z`, terminal: `u`) undoes it, `F9` opens a second pane. The desktop app shows its keys in the bottom bar, the terminal UI lists them all on `F1`.
 
 ## Sync folders
 
@@ -60,6 +72,7 @@ k-dirsize scan . --top 20   # plain text output for scripts
 k-dirsize sync D:\Photos E:\Backup\Photos             # copy new and changed files
 k-dirsize sync ~/Photos /mnt/backup/Photos --mirror    # also remove files that are gone from the source
 k-dirsize sync ~/Photos /mnt/backup/Photos --dry-run   # only show what would happen
+k-dirsize sync ~/Pictures /Volumes/Backup/Pictures     # macOS: external drives are under /Volumes
 ```
 
 It always shows a preview first and asks before changing anything. Files are written to a temporary file and renamed when complete, and `--mirror` moves extra files in the target to the trash instead of deleting them. Every run is recorded in `k-dirsize log`.
