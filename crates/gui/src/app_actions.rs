@@ -613,11 +613,13 @@ impl DirectorySizeApp {
     pub(super) fn ask_permanent_delete_nodes(&mut self, ids: Vec<NodeId>) {
         let tr = self.settings.lang.strings();
         let Some(store) = self.vm.store() else { return };
-        let deduped = store.dedup_selection(&ids);
+        let mut deduped = store.dedup_selection(&ids);
         if deduped.is_empty() {
             self.status_toast = Some((tr.err_root_delete.into(), true));
             return;
         }
+        // Größte zuerst: die Vorschau zeigt dann, was am meisten Platz bringt.
+        deduped.sort_by_key(|&id| std::cmp::Reverse(store.get(id).map_or(0, |n| n.allocated_size)));
         let total_bytes: u64 = deduped
             .iter()
             .filter_map(|&id| store.get(id).map(|n| n.allocated_size))

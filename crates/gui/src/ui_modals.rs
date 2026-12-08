@@ -36,9 +36,13 @@ impl DirectorySizeApp {
                 }
                 if total_count > preview_paths.len() {
                     ui.label(
-                        RichText::new(format!("… +{} weitere", total_count - preview_paths.len()))
-                            .size(11.5)
-                            .color(pal.text_muted),
+                        RichText::new(format!(
+                            "… +{} {}",
+                            total_count - preview_paths.len(),
+                            tr.modal_more
+                        ))
+                        .size(11.5)
+                        .color(pal.text_muted),
                     );
                 }
                 ui.add_space(12.0);

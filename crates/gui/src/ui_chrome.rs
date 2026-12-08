@@ -1367,6 +1367,29 @@ impl DirectorySizeApp {
             {
                 self.main_view = MainView::Extensions;
             }
+            ui.separator();
+            let basket_lbl = format!("{} ({})", tr.tab_basket, self.basket.len());
+            let basket_tip = if self.basket.is_empty() {
+                tr.basket_hint.to_string()
+            } else {
+                format!(
+                    "{} · {}",
+                    tr.basket_title,
+                    self.fmt_size(self.basket.total_bytes())
+                )
+            };
+            let basket_txt = if self.basket.is_empty() {
+                RichText::new(basket_lbl)
+            } else {
+                RichText::new(basket_lbl).color(pal.danger)
+            };
+            if ui
+                .selectable_label(self.basket_open, basket_txt)
+                .on_hover_text(basket_tip)
+                .clicked()
+            {
+                self.basket_open = !self.basket_open;
+            }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let filter_resp = ui.add(

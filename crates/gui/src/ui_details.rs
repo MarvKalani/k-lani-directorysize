@@ -1,4 +1,5 @@
 use super::*;
+use basket::BasketMark;
 
 impl DirectorySizeApp {
     /// Rechte 7-Spalten-Detailansicht für alle direkten Einträge des links gewählten Ordners `nav_dir`.
@@ -279,6 +280,7 @@ impl DirectorySizeApp {
             OpenDefault(NodeId),
             CopyPath(NodeId),
             TogglePin(PathBuf),
+            ToggleBasket(Vec<NodeId>),
         }
         let mut action: Option<RowAction> = None;
         let pinned_snap: Vec<PathBuf> = self
@@ -328,6 +330,28 @@ impl DirectorySizeApp {
                 let painter = ui.painter_at(rect);
                 if bg != Color32::TRANSPARENT {
                     painter.rect_filled(rect, CornerRadius::same(3), bg);
+                }
+                let basket_mark = if self.basket.is_empty() {
+                    BasketMark::None
+                } else {
+                    self.basket.mark(&store.full_path(row.id))
+                };
+                match basket_mark {
+                    BasketMark::Exact => {
+                        painter.rect_filled(
+                            rect,
+                            CornerRadius::same(3),
+                            pal.danger.gamma_multiply(0.16),
+                        );
+                    }
+                    BasketMark::Covered => {
+                        painter.rect_filled(
+                            rect,
+                            CornerRadius::same(3),
+                            pal.danger.gamma_multiply(0.07),
+                        );
+                    }
+                    BasketMark::None => {}
                 }
                 if multi_snap.len() > 1 && multi_snap.contains(&row.id) {
                     painter.rect_filled(
@@ -389,7 +413,18 @@ impl DirectorySizeApp {
                 paint_icon(&painter, type_icon_rect, type_icon, icon_col);
 
                 let name_x = x_name + 24.0;
-                let name_max_x = (x_logical - 6.0).max(name_x + 20.0);
+                // Rechts in der Namensspalte sitzt das Korb-Symbol (Klick = vormerken).
+                let mark_rect = Rect::from_center_size(
+                    Pos2::new(x_logical - 14.0, rect.center().y),
+                    Vec2::splat(15.0),
+                );
+                // Klickfläche großzügiger als das Symbol: volle Zeilenhöhe, 28 px breit.
+                let mark_hit = Rect::from_min_max(
+                    Pos2::new(x_logical - 28.0, rect.top()),
+                    Pos2::new(x_logical, rect.bottom()),
+                );
+                let over_mark = resp.hover_pos().is_some_and(|p| mark_hit.contains(p));
+                let name_max_x = (x_logical - 26.0).max(name_x + 20.0);
                 if show_inline_name_bar && ratio > 0.002 {
                     let area_w = (name_max_x - name_x).max(0.0);
                     let bar_w = (area_w * ratio).max(3.0);
@@ -439,7 +474,19 @@ impl DirectorySizeApp {
                     name_font,
                     text_col,
                 );
-                let resp = if truncated {
+                let mark_col = match basket_mark {
+                    BasketMark::Exact => Some(pal.danger),
+                    BasketMark::Covered => Some(pal.danger.gamma_multiply(0.45)),
+                    BasketMark::None if over_mark => Some(pal.text_primary),
+                    BasketMark::None if hovered => Some(pal.text_muted.gamma_multiply(0.7)),
+                    BasketMark::None => None,
+                };
+                if let Some(col) = mark_col {
+                    paint_icon(&painter, mark_rect, Icon::Trash, col);
+                }
+                let resp = if over_mark && row.id != NodeId::ROOT {
+                    resp.on_hover_text(tr.basket_mark_tip)
+                } else if truncated {
                     resp.on_hover_text(display_name)
                 } else {
                     resp
@@ -514,7 +561,9 @@ impl DirectorySizeApp {
                     );
                 }
 
-                if resp.middle_clicked() && row.is_dir {
+                if resp.clicked() && over_mark {
+                    action = Some(RowAction::ToggleBasket(vec![row.id]));
+                } else if resp.middle_clicked() && row.is_dir {
                     action = Some(RowAction::NewTab(store.full_path(row.id)));
                 } else if resp.double_clicked() {
                     if row.is_dir {
@@ -743,6 +792,18 @@ impl DirectorySizeApp {
                         if ctx_cnt <= 1 {
                             ui.separator();
                         }
+                        let all_marked = ctx_targets
+                            .iter()
+                            .all(|&id| self.basket.mark(&store.full_path(id)) == BasketMark::Exact);
+                        let basket_lbl = if all_marked {
+                            tr.ctx_basket_remove
+                        } else {
+                            tr.ctx_basket_add
+                        };
+                        if ui.button(basket_lbl).clicked() {
+                            action = Some(RowAction::ToggleBasket(ctx_targets.clone()));
+                            ui.close();
+                        }
                         let trash_lbl = if ctx_cnt > 1 {
                             format!("{ctx_cnt}× {}", tr.ctx_trash)
                         } else {
@@ -826,6 +887,7 @@ impl DirectorySizeApp {
                     }
                 }
                 RowAction::TogglePin(p) => self.toggle_pin(p),
+                RowAction::ToggleBasket(ids) => self.toggle_basket_nodes(&ids),
                 RowAction::CopyPath(id) => {
                     if let Some(path) = self.vm.store().map(|s| s.full_path(id)) {
                         ui.ctx().copy_text(path.to_string_lossy().into_owned());
@@ -849,6 +911,7 @@ impl DirectorySizeApp {
         let mut trash_file: Option<NodeId> = None;
         let mut move_file: Option<NodeId> = None;
         let mut preview_file: Option<NodeId> = None;
+        let mut basket_toggle: Option<NodeId> = None;
         let has_move_target = !self.settings.move_targets.is_empty();
 
         let store = self.vm.store().unwrap();
@@ -903,8 +966,24 @@ impl DirectorySizeApp {
                     let share_dir = (sz as f64 / focus_total as f64) as f32;
                     let rel_to_top = (sz as f64 / max_file_size as f64) as f32;
                     let full = store.full_path(fid);
+                    let mark = if self.basket.is_empty() {
+                        BasketMark::None
+                    } else {
+                        self.basket.mark(&full)
+                    };
 
                     ui.horizontal(|ui| {
+                        let mut checked = mark != BasketMark::None;
+                        if ui
+                            .add_enabled(
+                                mark != BasketMark::Covered,
+                                egui::Checkbox::without_text(&mut checked),
+                            )
+                            .on_hover_text(tr.basket_mark_tip)
+                            .changed()
+                        {
+                            basket_toggle = Some(fid);
+                        }
                         ui.label(
                             RichText::new(format!("{:>3}.", rank + 1))
                                 .monospace()
@@ -1014,6 +1093,9 @@ impl DirectorySizeApp {
         }
         if let Some(id) = trash_file {
             self.trigger_trash(id);
+        }
+        if let Some(id) = basket_toggle {
+            self.toggle_basket_nodes(&[id]);
         }
     }
 

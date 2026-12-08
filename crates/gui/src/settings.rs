@@ -35,6 +35,36 @@ impl SizeUnitStyle {
     }
 }
 
+/// Ansicht, mit der die Desktop-App startet.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum StartView {
+    /// Ordner-Ansicht (Details)
+    Folders,
+    /// Top-100 größte Dateien
+    TopFiles,
+    /// Dateitypen
+    FileTypes,
+}
+
+impl StartView {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Folders => "folders",
+            Self::TopFiles => "top-files",
+            Self::FileTypes => "file-types",
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "folders" | "details" => Some(Self::Folders),
+            "top-files" | "top_files" | "top" => Some(Self::TopFiles),
+            "file-types" | "file_types" | "extensions" => Some(Self::FileTypes),
+            _ => None,
+        }
+    }
+}
+
 /// Standard-Startmodus für das universelle Kommando `k-dirsize`.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum LaunchMode {
@@ -134,6 +164,7 @@ pub struct AppSettings {
     pub default_sort: DefaultSort,
     /// Beim Start direkt die Split-Ansicht (F9) öffnen.
     pub start_split: bool,
+    pub start_view: StartView,
     /// Schnellzugriff (angeheftete Ordner = `bookmarks`) in der Seitenleiste zeigen.
     pub show_quick_access: bool,
     /// Geöffneten Ordner auf Änderungen von außen beobachten und automatisch aktualisieren.
@@ -190,6 +221,7 @@ impl Default for AppSettings {
             audit_log_enabled: true,
             default_sort: DefaultSort::Size,
             start_split: false,
+            start_view: StartView::Folders,
             show_quick_access: true,
             live_refresh: true,
             mc_features: McFeatures::all(),
@@ -304,6 +336,11 @@ impl AppSettings {
                     }
                 }
                 "start_split" => s.start_split = parse_bool(v, s.start_split),
+                "start_view" => {
+                    if let Some(sv) = StartView::parse(v) {
+                        s.start_view = sv;
+                    }
+                }
                 "quick_access" => s.show_quick_access = parse_bool(v, s.show_quick_access),
                 "live_refresh" => s.live_refresh = parse_bool(v, s.live_refresh),
                 "feat_file_ops" => s.mc_features.file_ops = parse_bool(v, s.mc_features.file_ops),
@@ -430,6 +467,7 @@ impl AppSettings {
             self.active_move_target,
         );
         body.push_str(&format!("live_refresh={}\n", self.live_refresh));
+        body.push_str(&format!("start_view={}\n", self.start_view.as_str()));
         if let Some(w) = self.name_col_width {
             body.push_str(&format!("name_col_width={:.0}\n", w));
         }

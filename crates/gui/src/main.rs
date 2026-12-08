@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app_actions;
+mod basket;
 mod fm_integration;
 mod i18n;
 mod icons;
@@ -13,6 +14,7 @@ mod path_complete;
 mod platform;
 mod settings;
 mod theme;
+mod ui_basket;
 mod ui_chrome;
 mod ui_details;
 mod ui_editor;
@@ -45,7 +47,7 @@ use platform::{
 };
 use settings::{
     format_date_locale, format_int_locale, format_percent_locale, format_size_locale, AppSettings,
-    HeatmapPreset, LaunchMode, SizeUnitStyle,
+    HeatmapPreset, LaunchMode, SizeUnitStyle, StartView,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -236,6 +238,12 @@ struct DirectorySizeApp {
     pending_start_split: bool,
     /// Schnellzugriff: Index des gerade gezogenen Eintrags (Umsortieren per Drag).
     qa_drag: Option<usize>,
+    /// Zum Löschen vorgemerkte Einträge (Pfade, überleben Neu-Scans und Tab-Wechsel).
+    basket: basket::Basket,
+    /// Korb-Leiste rechts eingeblendet.
+    basket_open: bool,
+    /// (Scan-Wurzel, Baum-Generation), mit der der Korb zuletzt abgeglichen wurde.
+    basket_sync_key: Option<(PathBuf, u64)>,
 }
 
 impl DirectorySizeApp {
@@ -254,6 +262,11 @@ impl DirectorySizeApp {
         let _ = vm.dispatch(Command::SetSizeMode(settings.percent_mode));
         let _ = vm.dispatch(settings.default_sort.command(settings.percent_mode));
         let pending_start_split = settings.start_split;
+        let start_view = match settings.start_view {
+            StartView::Folders => MainView::Details,
+            StartView::TopFiles => MainView::TopFiles,
+            StartView::FileTypes => MainView::Extensions,
+        };
 
         let mut app = Self {
             vm,
@@ -265,8 +278,8 @@ impl DirectorySizeApp {
             },
             filter_input: String::new(),
             mounts,
-            main_view: MainView::Details,
-            prev_view: MainView::Details,
+            main_view: start_view,
+            prev_view: start_view,
             fm_status: None,
             nav_dir: NodeId::ROOT,
             nav_dir_path: None,
@@ -308,6 +321,9 @@ impl DirectorySizeApp {
             iouring_supported: io_uring_available(),
             pending_start_split,
             qa_drag: None,
+            basket: basket::Basket::default(),
+            basket_open: false,
+            basket_sync_key: None,
         };
 
         if let Some(p) = initial_path {
@@ -858,6 +874,16 @@ impl DirectorySizeApp {
             return;
         }
 
+        // B: Auswahl zum Löschen vormerken / Vormerkung aufheben.
+        let key_b = ctx.input(|i| {
+            i.key_pressed(Key::B) && !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.alt
+        });
+        if key_b && self.main_view == MainView::Details && self.vm.store().is_some() {
+            let ids = self.selected_action_nodes();
+            self.toggle_basket_nodes(&ids);
+            return;
+        }
+
         let insert_key = ctx.input(|i| i.key_pressed(Key::Insert));
         // Volle Explorer-Tastaturnavigation & Mehrfachauswahl (Shift+Pfeile, Ctrl+A, Einfg) in Details
         if self.main_view == MainView::Details && self.vm.store().is_some() {
@@ -1138,11 +1164,13 @@ impl eframe::App for DirectorySizeApp {
         self.handle_mouse_history(&ctx);
         self.handle_dropped_files(&ctx);
         self.update_live();
+        self.sync_basket();
 
         self.show_top_bar(ui);
         self.show_status_bar(ui);
         self.show_mc_bar(ui);
         self.show_left_navbar(ui);
+        self.show_basket_panel(ui);
         self.show_right_main_panel(ui);
         self.show_permanent_delete_modal(&ctx);
         self.show_scan_errors_modal(&ctx);

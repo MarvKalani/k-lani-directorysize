@@ -908,6 +908,29 @@ impl DirectorySizeApp {
                         changed = true;
                     }
                     ui.add_space(4.0);
+                    ui.label(RichText::new(tr.set_start_view).strong());
+                    ui.horizontal_wrapped(|ui| {
+                        for (val, lbl) in [
+                            (StartView::Folders, tr.tab_details),
+                            (StartView::TopFiles, tr.tab_top_files),
+                            (StartView::FileTypes, tr.tab_extensions),
+                        ] {
+                            if ui
+                                .radio_value(&mut self.settings.start_view, val, lbl)
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+                    if self.settings.start_split && self.settings.start_view != StartView::Folders {
+                        ui.label(
+                            RichText::new(tr.set_start_view_split_note)
+                                .size(11.5)
+                                .color(pal.text_muted),
+                        );
+                    }
+                    ui.add_space(4.0);
                     if ui
                         .checkbox(&mut self.settings.start_split, tr.set_start_split)
                         .changed()
