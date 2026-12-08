@@ -78,4 +78,4 @@ Your agent can then answer *"why is my disk full?"*: drives and free space, bigg
 
 Free and open source. If it saved you some space: **[ko-fi.com/mkalani](https://ko-fi.com/mkalani)** · More projects: **[k-lani.com](https://k-lani.com)**
 
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Build from source](docs/BUILD.md)
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE); every download also contains `THIRD-PARTY-LICENSES.txt` (licenses of the bundled crates and fonts) and `RUST-STD-COPYRIGHT.html` · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Build from source](docs/BUILD.md)

@@ -37,7 +37,7 @@ BEGIN
       VALUE "FileDescription", "K-LANI DirectorySize - Fast disk usage analyzer (CLI & TUI)\0"
       VALUE "FileVersion", "{version}\0"
       VALUE "InternalName", "k-dirsize\0"
-      VALUE "LegalCopyright", "MIT OR Apache-2.0\0"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Marvin Kalani (K-LANI). MIT OR Apache-2.0\0"
       VALUE "OriginalFilename", "k-dirsize.exe\0"
       VALUE "ProductName", "K-LANI DirectorySize\0"
       VALUE "ProductVersion", "{version}\0"

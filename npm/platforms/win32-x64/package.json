@@ -10,10 +10,7 @@
   "cpu": [
     "x64"
   ],
-  "files": [
-    "bin/k-dirsize.exe",
-    "bin/k-dirsize-gui.exe"
-  ],
+  "files": ["bin/k-dirsize.exe", "bin/k-dirsize-gui.exe", "THIRD-PARTY-LICENSES.txt", "RUST-STD-COPYRIGHT.html"],
   "preferUnplugged": true,
   "repository": {
     "type": "git",

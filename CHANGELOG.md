@@ -6,7 +6,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ### Hinzugefügt
 - **Microsoft-Store-Paket (MSIX):** Jeder Release-Build erzeugt ein Store-Paket (Artefakt `msix-win32-x64`), das der Store selbst signiert – ohne eigenes Code-Signing-Zertifikat, ohne SmartScreen-Warnung. Enthält die Desktop-App und den Befehl `k-dirsize` für Terminals. Einrichtung: `packaging/README.md`
-- **winget-Manifeste:** `scripts/winget-manifest.sh` erzeugt sie für ein Release (portable Zip, Befehle `k-dirsize` und `k-dirsize-gui`)
+- **Lizenzhinweise Dritter:** Jeder Download (Zip/Tarball, macOS-App unter `Contents/Resources`, Store-Paket, npm-Plattformpakete) enthält jetzt `THIRD-PARTY-LICENSES.txt` mit Lizenz und Copyright aller eingebauten Crates und der egui-Schriften sowie `RUST-STD-COPYRIGHT.html` (Rust-Standardbibliothek). Erzeugt von `scripts/third-party-licenses.py` aus `Cargo.lock`. Windows-Dateieigenschaften und macOS-Info nennen jetzt den Urheber
+- **winget-Manifeste:** `scripts/winget-manifest.sh` erzeugt sie für ein Release (portable Zip, Befehle `k-dirsize` und `k-dirsize-gui`); eingereicht wird erst das nächste Release, dessen Zip die Lizenzhinweise enthält
 - **Explorer-Menü in der Store-Version:** Store-Apps dürfen das Rechtsklickmenü nicht selbst eintragen; das Häkchen speichert dann wie bei TreeSize eine `.reg`-Datei in „Downloads“, die per Doppelklick übernommen wird. Sie zeigt auf den festen App-Alias und übersteht so Updates
 
 ## [0.1.2612085] – Schneller Windows-Scan, NTFS-MFT-Modus, Live-Baum mit Pause/Stopp, macOS-App

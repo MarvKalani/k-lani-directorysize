@@ -5,7 +5,7 @@
 # rejected ("does not seem to be an app") even when it is signed and notarized, and its
 # notarization cannot be stapled for offline checks.
 #
-# Usage: scripts/macos-app-bundle.sh <k-dirsize-gui binary> <version> <output dir>
+# Usage: [NOTICES_DIR=dir] scripts/macos-app-bundle.sh <k-dirsize-gui binary> <version> <output dir>
 set -euo pipefail
 
 bin="$1"
@@ -19,6 +19,10 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/k-dirsize-gui"
 chmod +x "$app/Contents/MacOS/k-dirsize-gui"
 cp "$here/assets/macos/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+# Third-party license notices (THIRD-PARTY-LICENSES.txt etc.), when the caller has them.
+if [ -n "${NOTICES_DIR:-}" ]; then
+  cp "$NOTICES_DIR"/* "$app/Contents/Resources/"
+fi
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -37,7 +41,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSHumanReadableCopyright</key><string>K-LANI · https://k-lani.com · MIT OR Apache-2.0</string>
+  <key>NSHumanReadableCopyright</key><string>© 2026 Marvin Kalani (K-LANI) · MIT OR Apache-2.0 · third-party notices in Resources</string>
 </dict>
 </plist>
 PLIST

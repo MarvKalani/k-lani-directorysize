@@ -15,7 +15,9 @@ param(
     [string] $IdentityName = 'KLANI.DirectorySize',
     [string] $Publisher = 'CN=00000000-0000-0000-0000-000000000000',
     [string] $PublisherDisplay = 'K-LANI',
-    [string] $DisplayName = 'K-LANI DirectorySize'
+    [string] $DisplayName = 'K-LANI DirectorySize',
+    # Folder with THIRD-PARTY-LICENSES.txt etc. (from scripts/third-party-licenses.py)
+    [string] $NoticesDir = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -45,6 +47,7 @@ New-Item -ItemType Directory -Force $layout, $OutDir | Out-Null
 Copy-Item (Join-Path $BinDir 'k-dirsize.exe'), (Join-Path $BinDir 'k-dirsize-gui.exe') $layout
 Copy-Item -Recurse (Join-Path $root 'packaging/msix/Assets') (Join-Path $layout 'Assets')
 Copy-Item (Join-Path $root 'LICENSE-MIT'), (Join-Path $root 'LICENSE-APACHE') $layout
+if ($NoticesDir) { Copy-Item (Join-Path $NoticesDir '*') $layout }
 
 $esc = { param($s) [System.Security.SecurityElement]::Escape($s) }
 $manifest = (Get-Content -Raw (Join-Path $root 'packaging/msix/AppxManifest.xml.in')).
