@@ -1,6 +1,6 @@
 {
   "name": "@k-lani/k-dirsize",
-  "version": "0.1.2612082",
+  "version": "0.1.2612083",
   "description": "Fast disk usage analyzer with a terminal UI, a desktop GUI, an MCP server for AI agents and Midnight-Commander-style file operations (Rust, prebuilt binaries, no JS dependencies)",
   "license": "MIT OR Apache-2.0",
   "author": "K-LANI",
@@ -38,11 +38,11 @@
     "node": ">=18.0.0"
   },
   "optionalDependencies": {
-    "@k-lani/k-dirsize-linux-x64": "0.1.2612082",
-    "@k-lani/k-dirsize-linux-arm64": "0.1.2612082",
-    "@k-lani/k-dirsize-darwin-arm64": "0.1.2612082",
-    "@k-lani/k-dirsize-darwin-x64": "0.1.2612082",
-    "@k-lani/k-dirsize-win32-x64": "0.1.2612082"
+    "@k-lani/k-dirsize-linux-x64": "0.1.2612083",
+    "@k-lani/k-dirsize-linux-arm64": "0.1.2612083",
+    "@k-lani/k-dirsize-darwin-arm64": "0.1.2612083",
+    "@k-lani/k-dirsize-darwin-x64": "0.1.2612083",
+    "@k-lani/k-dirsize-win32-x64": "0.1.2612083"
   },
   "repository": {
     "type": "git",

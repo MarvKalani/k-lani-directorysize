@@ -1,6 +1,6 @@
 name: Release
 
-# Auslöser: ein Versions-Tag, z. B. `git tag v0.1.2612082 && git push origin v0.1.2612082`
+# Auslöser: ein Versions-Tag, z. B. `git tag v0.1.2612083 && git push origin v0.1.2612083`
 on:
   push:
     tags: ["v*.*.*"]
@@ -83,7 +83,8 @@ jobs:
         if: ${{ !matrix.cross }}
         shell: bash
         run: |
-          ./target/${{ matrix.target }}/release/k-dirsize --help | head -3
+          help_out=$(./target/${{ matrix.target }}/release/k-dirsize --help)
+          printf '%s\n' "$help_out" | head -3
           ./target/${{ matrix.target }}/release/k-dirsize scan . --depth 1 --top 5
       - name: Stage binaries
         shell: bash

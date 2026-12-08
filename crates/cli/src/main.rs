@@ -21,7 +21,9 @@ enum DefaultLaunchMode {
 }
 
 fn print_help() {
-    println!(
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stdout(),
         "K-LANI DirectorySize (k-dirsize) v{} – Modulare Rust Engine, GUI & Interaktive TUI\n\
          \n\
          VERWENDUNG:\n\
