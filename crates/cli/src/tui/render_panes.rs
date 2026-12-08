@@ -310,9 +310,11 @@ fn render_dual_row_cell(
                     let sz = fmt_size(n.allocated_size, lang);
                     let path_w = width.saturating_sub(13).max(8);
                     let full = store.full_path(fid).to_string_lossy().into_owned();
+                    let shown = truncate_path_left(&full, path_w);
+                    let pad = path_w.saturating_sub(shown.chars().count());
                     format!(
-                        "{sel_start}{marker}{sz:>9} {}\x1b[0m",
-                        truncate_chars(&full, path_w)
+                        "{sel_start}{marker}{sz:>9} {shown}{}\x1b[0m",
+                        " ".repeat(pad)
                     )
                 } else {
                     " ".repeat(width)
@@ -630,7 +632,7 @@ pub(super) fn draw_full_width_pane(
                             fmt_size(n.allocated_size, lang),
                             share * 100.0,
                             fmt_date(n.mtime_secs, lang),
-                            truncate_chars(&full, path_w),
+                            truncate_path_left(&full, path_w),
                         );
                     }
                 }
@@ -917,17 +919,10 @@ pub(super) fn draw_bottom_chrome(
             truncate_chars(&summary, cols)
         );
     } else {
-        let cur_path = match pane.tab {
-            Tab::Details => rows_snapshot
-                .get(pane.cursor)
-                .map(|r| store.full_path(r.id).to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            Tab::TopFiles => pane
-                .top_files_cache
-                .get(pane.cursor)
-                .map(|&id| store.full_path(id).to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            _ => pane.root_path.to_string_lossy().into_owned(),
+        let cur_node_id = match pane.tab {
+            Tab::Details => rows_snapshot.get(pane.cursor).map(|r| r.id),
+            Tab::TopFiles => pane.top_files_cache.get(pane.cursor).copied(),
+            _ => None,
         };
         let target_badge = if dual_pane {
             String::new()
@@ -954,16 +949,82 @@ pub(super) fn draw_bottom_chrome(
         } else {
             String::new()
         };
-        let info = if status_msg.is_empty() {
-            format!(" {target_badge}{cur_path}")
+        if let Some(nid) = cur_node_id {
+            // Vollen Dateinamen IMMER zuerst & gut lesbar anzeigen, damit bei langen Namen
+            // (die in der Tabelle/im Split mit `…` gekürzt sind) sofort klar ist, worauf der Cursor steht!
+            let name_clean = dirsize_core::sanitize_terminal_text(&store.name_lossy(nid));
+            let is_dir = store.get(nid).map(|n| n.is_dir()).unwrap_or(false);
+            let name_disp = if is_dir && !name_clean.ends_with('/') {
+                format!("{name_clean}/")
+            } else {
+                name_clean
+            };
+            let full = store.full_path(nid);
+            let parent_str = full
+                .parent()
+                .map(|p| dirsize_core::sanitize_terminal_text(&p.to_string_lossy()))
+                .unwrap_or_default();
+            let prefix = format!(" ▶ {name_disp}");
+            let prefix_len = prefix.chars().count();
+            let suffix_raw = if !status_msg.is_empty() {
+                let st = dirsize_core::sanitize_terminal_text(status_msg);
+                if target_badge.is_empty() {
+                    format!("  |  {st}")
+                } else {
+                    format!(
+                        "  |  {st}  |  {}",
+                        dirsize_core::sanitize_terminal_text(target_badge.trim_end_matches("  |  "))
+                    )
+                }
+            } else if !parent_str.is_empty() {
+                if target_badge.is_empty() {
+                    format!("  ·  {parent_str}")
+                } else {
+                    format!(
+                        "  ·  {parent_str}  |  {}",
+                        dirsize_core::sanitize_terminal_text(target_badge.trim_end_matches("  |  "))
+                    )
+                }
+            } else if !target_badge.is_empty() {
+                format!("  |  {}", dirsize_core::sanitize_terminal_text(target_badge.trim_end_matches("  |  ")))
+            } else {
+                String::new()
+            };
+            if prefix_len >= cols {
+                let _ = writeln!(
+                    buf,
+                    "\x1b[38;2;248;250;252m\x1b[1m{}\x1b[0m\x1b[K\r",
+                    truncate_chars(&prefix, cols)
+                );
+            } else {
+                let rem = cols.saturating_sub(prefix_len);
+                let suffix = if suffix_raw.chars().count() <= rem {
+                    suffix_raw
+                } else if !status_msg.is_empty() {
+                    truncate_chars(&suffix_raw, rem).trim_end().to_string()
+                } else if rem > 6 {
+                    format!("  ·  {}", truncate_path_left(&parent_str, rem.saturating_sub(5)))
+                } else {
+                    String::new()
+                };
+                let _ = writeln!(
+                    buf,
+                    "\x1b[38;2;248;250;252m\x1b[1m{prefix}\x1b[0m\x1b[38;2;52;211;153m{suffix}\x1b[0m\x1b[K\r"
+                );
+            }
         } else {
-            format!(" {status_msg}  |  {target_badge}{cur_path}")
-        };
-        let _ = writeln!(
-            buf,
-            "\x1b[38;2;52;211;153m{}\x1b[0m\x1b[K\r",
-            truncate_chars(&info, cols)
-        );
+            let cur_path = pane.root_path.to_string_lossy().into_owned();
+            let info = if status_msg.is_empty() {
+                format!(" {target_badge}{cur_path}")
+            } else {
+                format!(" {status_msg}  |  {target_badge}{cur_path}")
+            };
+            let _ = writeln!(
+                buf,
+                "\x1b[38;2;52;211;153m{}\x1b[0m\x1b[K\r",
+                truncate_chars(&info, cols)
+            );
+        }
     }
 
     // Zeile 1 des Footers: Dynamische Kontext-Shortcuts (nur aktivierte Module!) + dezente Performance-Infos ganz rechts!

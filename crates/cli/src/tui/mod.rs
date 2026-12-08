@@ -592,6 +592,24 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
+/// Kürzt lange Pfade von LINKS (`…/ordner/datei.ext`), damit der Dateiname am Ende
+/// immer vollständig lesbar bleibt (z. B. in Top-Dateien & der Statuszeile).
+fn truncate_path_left(s: &str, max_chars: usize) -> String {
+    let clean = dirsize_core::sanitize_terminal_text(s);
+    let chars: Vec<char> = clean.chars().collect();
+    let count = chars.len();
+    if count <= max_chars {
+        return clean;
+    }
+    if max_chars <= 1 {
+        return "…".into();
+    }
+    let mut out = String::with_capacity(max_chars + 3);
+    out.push('…');
+    out.extend(chars[count - (max_chars - 1)..].iter());
+    out
+}
+
 fn render_heat_bar(ratio: f32, width: usize, heatmap: Heatmap, is_sel: bool) -> String {
     let ratio = ratio.clamp(0.0, 1.0);
     let filled = ((ratio * width as f32).round() as usize).min(width);
