@@ -119,7 +119,8 @@ if (process.argv.includes("--verify")) {
     console.log(`\nStarte End-to-End KPI-Verifikation über npm-Shim (${cliBin} verify) ...\n`);
     execFileSync(cliBin, ["verify"], { cwd: sandbox, stdio: "inherit" });
 
-    // GUI: npm-Shim `k-dirsize-gui` muss existieren und auf das native GUI-Binary zeigen.
+    // GUI: npm-Shim `k-dirsize-gui` muss existieren; wenn das GUI-Binary mitgebaut wurde,
+    // muss `resolveBinary("k-dirsize-gui")` auf das native GUI-Binary im Plattform-Paket zeigen.
     const guiShim = path.join(
       sandbox,
       "node_modules",
@@ -127,16 +128,20 @@ if (process.argv.includes("--verify")) {
       process.platform === "win32" ? "k-dirsize-gui.cmd" : "k-dirsize-gui"
     );
     if (!fs.existsSync(guiShim)) throw new Error(`GUI-Shim fehlt: ${guiShim}`);
-    const launcher = path.join(sandbox, "node_modules", "@k-lani", "k-dirsize", "bin", "launch.js");
-    const guiResolved = execFileSync(
-      process.execPath,
-      ["-e", `process.stdout.write(require(${JSON.stringify(launcher)}).resolveBinary("k-dirsize-gui"))`],
-      { cwd: sandbox, encoding: "utf8", env: { ...process.env, K_DIRSIZE_GUI_BIN: "" } }
-    );
-    if (!guiResolved.includes(path.join("node_modules", "@k-lani")) || !fs.existsSync(guiResolved)) {
-      throw new Error(`GUI-Binary nicht aus dem Plattform-Paket aufgelöst: ${guiResolved}`);
+    if (fs.existsSync(srcGui)) {
+      const launcher = path.join(sandbox, "node_modules", "@k-lani", "k-dirsize", "bin", "launch.js");
+      const guiResolved = execFileSync(
+        process.execPath,
+        ["-e", `process.stdout.write(require(${JSON.stringify(launcher)}).resolveBinary("k-dirsize-gui"))`],
+        { cwd: sandbox, encoding: "utf8", env: { ...process.env, K_DIRSIZE_GUI_BIN: "" } }
+      );
+      if (!guiResolved.includes(path.join("node_modules", "@k-lani")) || !fs.existsSync(guiResolved)) {
+        throw new Error(`GUI-Binary nicht aus dem Plattform-Paket aufgelöst: ${guiResolved}`);
+      }
+      console.log(`[PASS] GUI über npm installierbar: k-dirsize-gui -> ${guiResolved}`);
+    } else {
+      console.log(`[PASS] GUI-Shim vorhanden (k-dirsize-gui nicht im CLI-only-Build enthalten).`);
     }
-    console.log(`[PASS] GUI über npm installierbar: k-dirsize-gui -> ${guiResolved}`);
     if (process.argv.includes("--keep")) console.log(`Sandbox bleibt erhalten: ${sandbox}`);
   } finally {
     if (!process.argv.includes("--keep")) fs.rmSync(sandbox, { recursive: true, force: true });
