@@ -31,6 +31,7 @@ pub enum Applied {
     /// Microsoft Store (MSIX) build: registry writes of a packaged app land in its private copy,
     /// which Explorer never sees. So, like other Store apps, it saves a `.reg` file that the user
     /// imports with a double-click.
+    #[cfg_attr(not(windows), allow(dead_code))] // nur die Windows-Store-Version erzeugt sie
     RegFile(PathBuf),
 }
 

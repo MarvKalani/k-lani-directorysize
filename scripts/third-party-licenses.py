@@ -39,7 +39,10 @@ def crates():
     found = {}
     for target in TARGETS:
         out = subprocess.run(
-            ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target],
+            # --all-features: also list optional crates of the Store builds (e.g. zstd for the
+            # Mac App Store); listing a crate a download does not contain is harmless.
+            ["cargo", "metadata", "--format-version", "1", "--locked", "--all-features",
+             "--filter-platform", target],
             check=True, capture_output=True, text=True,
         ).stdout
         meta = json.loads(out)

@@ -40,7 +40,14 @@ xcrun lipo -create \
   "$target/x86_64-apple-darwin/release/k-dirsize-gui" \
   -output "$stage/k-dirsize-gui"
 
-staged_app="$(bash "$repo/scripts/macos-app-bundle.sh" "$stage/k-dirsize-gui" \
+# Third-party license notices, like every other download (see release.yml).
+notices="$stage/notices"
+mkdir -p "$notices"
+cargo fetch --locked
+python3 "$repo/scripts/third-party-licenses.py" > "$notices/THIRD-PARTY-LICENSES.txt"
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$notices/RUST-STD-COPYRIGHT.html"
+
+staged_app="$(NOTICES_DIR="$notices" bash "$repo/scripts/macos-app-bundle.sh" "$stage/k-dirsize-gui" \
   "$version" "$stage" "$bundle_id" "$build_number")"
 cp "$repo/assets/macos/PrivacyInfo.xcprivacy" "$repo/assets/macos/Zstandard-Licenses.txt" \
   "$staged_app/Contents/Resources/"
