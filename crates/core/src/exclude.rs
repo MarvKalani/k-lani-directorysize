@@ -187,7 +187,17 @@ pub fn parse_settings(text: &str) -> Vec<ExcludeEntry> {
 mod tests {
     use super::*;
 
-    fn set(values: &[&str]) -> ExcludeSet {
+    /// Absoluter Pfad auf dem laufenden System: `/a/b` bleibt unter Unix, wird unter Windows
+    /// zu `C:\a\b` (`/a/b` hat dort kein Laufwerk und gilt nicht als absolut).
+    fn abs(p: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{}", p.replace('/', "\\"))
+        } else {
+            p.to_string()
+        }
+    }
+
+    fn set(values: &[String]) -> ExcludeSet {
         let entries: Vec<ExcludeEntry> = values
             .iter()
             .map(|v| ExcludeEntry::new(ExcludeKind::Manual, v).unwrap())
@@ -204,28 +214,28 @@ mod tests {
             );
         }
         for good in [
-            "/Users/me/Library/Mail",
-            "node_modules",
-            "*.photoslibrary",
-            "/Volumes/*/Backups",
+            abs("/Users/me/Library/Mail"),
+            "node_modules".into(),
+            "*.photoslibrary".into(),
+            "/Volumes/*/Backups".into(),
         ] {
             assert!(
-                ExcludeEntry::new(ExcludeKind::Manual, good).is_some(),
+                ExcludeEntry::new(ExcludeKind::Manual, &good).is_some(),
                 "{good}"
             );
         }
         assert_eq!(
-            ExcludeEntry::new(ExcludeKind::Manual, "/tmp/x/")
+            ExcludeEntry::new(ExcludeKind::Manual, &abs("/tmp/x/"))
                 .unwrap()
                 .value,
-            "/tmp/x"
+            abs("/tmp/x")
         );
     }
 
     #[test]
     fn config_value_round_trips() {
-        let e = ExcludeEntry::new(ExcludeKind::Denied, "/a|b/c").unwrap();
-        assert_eq!(e.to_config_value(), "denied|/a|b/c");
+        let e = ExcludeEntry::new(ExcludeKind::Denied, &abs("/a|b/c")).unwrap();
+        assert_eq!(e.to_config_value(), format!("denied|{}", abs("/a|b/c")));
         assert_eq!(
             ExcludeEntry::from_config_value(&e.to_config_value()),
             Some(e)
@@ -235,24 +245,27 @@ mod tests {
 
     #[test]
     fn parses_settings_lines_without_duplicates() {
-        let text = "lang=de\nscan_exclude=manual|/a\nscan_exclude=denied|/b\nscan_exclude=denied|/a\nscan_exclude=bogus\n";
-        let v = parse_settings(text);
+        let (a, b) = (abs("/a"), abs("/b"));
+        let text = format!(
+            "lang=de\nscan_exclude=manual|{a}\nscan_exclude=denied|{b}\nscan_exclude=denied|{a}\nscan_exclude=bogus\n"
+        );
+        let v = parse_settings(&text);
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].kind, ExcludeKind::Manual);
-        assert_eq!(v[1].value, "/b");
+        assert_eq!(v[1].value, b);
     }
 
     #[test]
     fn matches_paths_names_and_patterns() {
         let s = set(&[
-            "/data/skip",
-            "node_modules",
-            "*.photoslibrary",
-            "/Volumes/*/Backups",
+            abs("/data/skip"),
+            "node_modules".into(),
+            "*.photoslibrary".into(),
+            "/Volumes/*/Backups".into(),
         ]);
-        assert!(s.matches(Path::new("/data/skip")));
-        assert!(!s.matches(Path::new("/data/skip2")));
-        assert!(!s.matches(Path::new("/data")));
+        assert!(s.matches(Path::new(&abs("/data/skip"))));
+        assert!(!s.matches(Path::new(&abs("/data/skip2"))));
+        assert!(!s.matches(Path::new(&abs("/data"))));
         assert!(s.matches(Path::new("/x/y/node_modules")));
         assert!(s.matches(Path::new("/x/Node_Modules")));
         assert!(s.matches(Path::new("/Users/me/Pictures/Fotos.photoslibrary")));
