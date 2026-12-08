@@ -481,7 +481,7 @@ impl WorkerScanner for LinuxIoUringWorker {
         let dirfd = match open_dir_fd(dir_path) {
             Ok(fd) => fd,
             Err(e) => {
-                out.record_error(dir_path.to_path_buf(), e.to_string());
+                out.record_open_error(dir_path, &e);
                 return;
             }
         };

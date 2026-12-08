@@ -1,5 +1,6 @@
 use crate::i18n::Lang;
 use dirsize_core::cleanup::CustomRule;
+use dirsize_core::exclude::ExcludeEntry;
 use dirsize_core::{McFeatures, MoveTarget};
 use dirsize_scanner::BackendKind;
 use dirsize_viewmodel::{DefaultSort, SizeMode};
@@ -174,6 +175,8 @@ pub struct AppSettings {
     pub cleanup_disabled: Vec<String>,
     /// Eigene Aufräum-Regeln.
     pub cleanup_rules: Vec<CustomRule>,
+    /// Ordner, die beim Scannen ausgelassen werden.
+    pub scan_excludes: Vec<ExcludeEntry>,
     /// Schnellzugriff (angeheftete Ordner = `bookmarks`) in der Seitenleiste zeigen.
     pub show_quick_access: bool,
     /// Geöffneten Ordner auf Änderungen von außen beobachten und automatisch aktualisieren.
@@ -233,6 +236,7 @@ impl Default for AppSettings {
             start_view: StartView::Folders,
             cleanup_disabled: Vec::new(),
             cleanup_rules: Vec::new(),
+            scan_excludes: Vec::new(),
             show_quick_access: true,
             live_refresh: true,
             mc_features: McFeatures::all(),
@@ -353,6 +357,13 @@ impl AppSettings {
                         .map(|x| x.trim().to_string())
                         .filter(|x| !x.is_empty())
                         .collect();
+                }
+                dirsize_core::exclude::SETTINGS_KEY => {
+                    if let Some(e) = ExcludeEntry::from_config_value(v) {
+                        if !s.scan_excludes.iter().any(|o| o.value == e.value) {
+                            s.scan_excludes.push(e);
+                        }
+                    }
                 }
                 "cleanup_rule" => {
                     if let Some(r) = CustomRule::from_config_value(v) {
@@ -499,6 +510,13 @@ impl AppSettings {
         }
         for r in &self.cleanup_rules {
             body.push_str(&format!("cleanup_rule={}\n", r.to_config_value()));
+        }
+        for e in &self.scan_excludes {
+            body.push_str(&format!(
+                "{}={}\n",
+                dirsize_core::exclude::SETTINGS_KEY,
+                e.to_config_value()
+            ));
         }
         if let Some(w) = self.name_col_width {
             body.push_str(&format!("name_col_width={:.0}\n", w));

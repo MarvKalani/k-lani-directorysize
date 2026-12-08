@@ -55,7 +55,7 @@ impl WorkerScanner for PortableWorker {
         let rd = match fs::read_dir(dir_path) {
             Ok(rd) => rd,
             Err(e) => {
-                out.record_error(dir_path.to_path_buf(), e.to_string());
+                out.record_open_error(dir_path, &e);
                 return;
             }
         };

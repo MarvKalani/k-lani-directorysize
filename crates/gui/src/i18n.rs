@@ -265,6 +265,13 @@ pub struct Strings {
     pub set_start_view: &'static str,
     pub set_start_view_split_note: &'static str,
     pub modal_more: &'static str,
+    pub ctx_exclude: &'static str,
+    pub ctx_unexclude: &'static str,
+    pub toast_excluded: &'static str,
+    pub toast_unexcluded: &'static str,
+    pub excluded_tag: &'static str,
+    pub excludes_open: &'static str,
+    pub excludes_from_errors: &'static str,
 }
 
 static DE: Strings = Strings {
@@ -516,6 +523,13 @@ static DE: Strings = Strings {
     set_start_view: "Startansicht",
     set_start_view_split_note: "Mit Split-Ansicht startet die App immer in den Ordnern.",
     modal_more: "weitere",
+    ctx_exclude: "Beim Scannen auslassen",
+    ctx_unexclude: "Nicht mehr auslassen",
+    toast_excluded: "Wird ab dem nächsten Scan ausgelassen",
+    toast_unexcluded: "Wird ab dem nächsten Scan wieder gelesen",
+    excluded_tag: "ausgelassen",
+    excludes_open: "Ausgelassene Ordner",
+    excludes_from_errors: "Ordner ohne Zugriff künftig auslassen …",
 };
 
 static EN: Strings = Strings {
@@ -767,4 +781,11 @@ static EN: Strings = Strings {
     set_start_view: "Start view",
     set_start_view_split_note: "With split view the app always starts in Folders.",
     modal_more: "more",
+    ctx_exclude: "Exclude from scans",
+    ctx_unexclude: "Stop excluding",
+    toast_excluded: "Excluded from the next scan on",
+    toast_unexcluded: "Read again from the next scan on",
+    excluded_tag: "excluded",
+    excludes_open: "Excluded folders",
+    excludes_from_errors: "Exclude folders without access from now on …",
 };

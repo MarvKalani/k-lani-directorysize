@@ -29,6 +29,10 @@ pub fn run_tui(
         threads,
         backend,
         estimated_nodes: 32_768,
+        // Dieselbe Ausschlussliste wie die Desktop-App (settings.conf).
+        exclude: std::sync::Arc::new(dirsize_core::exclude::ExcludeSet::new(
+            &dirsize_core::exclude::load_from_settings(),
+        )),
     };
 
     let mut panes: [Option<PaneState>; 2] = [

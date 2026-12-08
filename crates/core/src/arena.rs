@@ -480,6 +480,8 @@ pub struct TreeStore {
     generation: u64,
     /// Eigene Block-Allokation jedes Verzeichnisses für exakten Subtree-Refresh (nur Root-Basis nötig).
     root_own_allocated: u64,
+    /// Ordner, die laut Ausschlussliste nicht gelesen wurden (im Baum als „ausgelassen“).
+    excluded: std::collections::HashSet<NodeId>,
 }
 
 impl TreeStore {
@@ -517,6 +519,7 @@ impl TreeStore {
             live_nodes: 1,
             generation: 1,
             root_own_allocated: root_allocated,
+            excluded: Default::default(),
         }
     }
 
@@ -836,6 +839,24 @@ impl TreeStore {
     }
 
     /// Fügt einen Eintrag unter `parent` ein (ohne sofortige Ancestor-Propagation -> für Batches!).
+    /// Markiert einen Ordner als „beim Scannen ausgelassen“.
+    pub fn mark_excluded(&mut self, id: NodeId) {
+        self.excluded.insert(id);
+    }
+
+    /// Wurde dieser Ordner wegen der Ausschlussliste nicht gelesen?
+    pub fn is_excluded(&self, id: NodeId) -> bool {
+        !self.excluded.is_empty() && self.excluded.contains(&id)
+    }
+
+    /// Anzahl der ausgelassenen Ordner im Baum.
+    pub fn excluded_count(&self) -> usize {
+        self.excluded
+            .iter()
+            .filter(|id| self.get(**id).is_some_and(|n| !n.is_deleted()))
+            .count()
+    }
+
     pub fn add_entry_unpropagated(&mut self, parent: NodeId, spec: EntrySpec<'_>) -> AddedEntry {
         let id = NodeId(self.nodes.len() as u32);
         let (off, len) = self.slab.push(spec.name);
@@ -1085,6 +1106,9 @@ impl TreeStore {
             self.root_own_allocated = fresh_own_allocated;
         }
 
+        // Der Ordner wurde gerade gelesen, ist also nicht mehr „ausgelassen“.
+        self.excluded.remove(&target_id);
+
         // 3. Frischen Unterbaum iterativ in `self` einhängen (inkl. globaler Hardlink-Dedup!)
         let mut merge_stack: Vec<(NodeId, NodeId)> = vec![(NodeId::ROOT, target_id)];
         let mut new_nodes_added = 0usize;
@@ -1147,6 +1171,9 @@ impl TreeStore {
                     },
                 );
                 new_nodes_added += 1;
+                if fresh.is_excluded(src_id) {
+                    self.excluded.insert(added.id);
+                }
 
                 batch_logical = batch_logical.saturating_add(added.counted_logical);
                 batch_allocated = batch_allocated.saturating_add(added.counted_allocated);

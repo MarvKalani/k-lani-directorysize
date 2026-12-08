@@ -256,10 +256,7 @@ impl WorkerScanner for WindowsWorker {
             let code = unsafe { GetLastError() };
             // An empty drive root has no `.` entry and reports "file not found".
             if code != ERROR_FILE_NOT_FOUND {
-                out.record_error(
-                    dir_path.to_path_buf(),
-                    std::io::Error::from_raw_os_error(code as i32).to_string(),
-                );
+                out.record_open_error(dir_path, &std::io::Error::from_raw_os_error(code as i32));
             }
             return;
         }

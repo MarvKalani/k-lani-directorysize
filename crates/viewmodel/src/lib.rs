@@ -127,6 +127,8 @@ pub enum CommandOutcome {
         nodes: usize,
         errors: u64,
         error_samples: Vec<ScanErrorEntry>,
+        /// Ordner ohne Lesezugriff (für „Ordner ohne Zugriff auslassen“).
+        denied_dirs: Vec<dirsize_scanner::DeniedDir>,
     },
     Refreshed {
         id: NodeId,
@@ -494,6 +496,7 @@ impl ViewModel {
                         nodes: res.store.live_nodes(),
                         errors: res.errors,
                         error_samples: res.error_samples,
+                        denied_dirs: res.denied_dirs,
                     };
                     if was_live {
                         self.install_same_scan_tree(res.store);
@@ -653,6 +656,7 @@ impl ViewModel {
                     nodes: res.store.live_nodes(),
                     errors: res.errors,
                     error_samples: res.error_samples,
+                    denied_dirs: res.denied_dirs,
                 };
                 self.load_store(res.store);
                 Ok(outcome)

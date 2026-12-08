@@ -3,6 +3,7 @@ pub mod ntfs;
 
 pub use backend::ScanErrorEntry;
 use backend::{DirBatch, FsBackend, NO_SLOT};
+use dirsize_core::exclude::ExcludeSet;
 use dirsize_core::{EntrySpec, NodeId, TreeStore};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
@@ -46,6 +47,8 @@ pub struct ScanOptions {
     pub backend: BackendKind,
     /// Geschätzte Knotenanzahl für Vorallokation.
     pub estimated_nodes: usize,
+    /// Ordner, die nicht gelesen werden (der Startordner selbst wird immer gelesen).
+    pub exclude: Arc<ExcludeSet>,
 }
 
 impl Default for ScanOptions {
@@ -56,6 +59,7 @@ impl Default for ScanOptions {
             threads: 0,
             backend: BackendKind::Auto,
             estimated_nodes: 4096,
+            exclude: Arc::default(),
         }
     }
 }
@@ -250,6 +254,17 @@ pub struct ScanResult {
     pub elapsed: Duration,
     pub errors: u64,
     pub error_samples: Vec<ScanErrorEntry>,
+    /// Alle Ordner, die sich mangels Rechten nicht öffnen ließen.
+    pub denied_dirs: Vec<DeniedDir>,
+}
+
+/// Ein Ordner ohne Lesezugriff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeniedDir {
+    pub path: PathBuf,
+    /// Vom System gesperrt, obwohl die Unix-Rechte passen würden (macOS: Datenschutz/SIP).
+    /// Solche Zugriffe kosten jeweils Millisekunden und lohnen das Auslassen.
+    pub protected: bool,
 }
 
 impl ScanResult {
@@ -427,6 +442,7 @@ pub fn scan_path_with_progress(
                 elapsed: started.elapsed(),
                 errors: 0,
                 error_samples: Vec::new(),
+                denied_dirs: Vec::new(),
             });
         }
         // Counters may hold a partial read: start over for the folder-by-folder scan.
@@ -460,6 +476,8 @@ pub fn scan_path_with_progress(
         options.estimated_nodes,
     )));
     let error_samples = Arc::new(Mutex::new(Vec::<ScanErrorEntry>::new()));
+    let denied = Arc::new(Mutex::new(Vec::<DeniedDir>::new()));
+    let exclude = Arc::clone(&options.exclude);
 
     let mut init_queue = VecDeque::with_capacity(256);
     init_queue.push_back((0u32, path.to_path_buf()));
@@ -491,7 +509,18 @@ pub fn scan_path_with_progress(
             if !progress.wait_while_paused() {
                 break;
             }
-            worker.scan_dir(&dir_path, root_dev, skip_pseudo, &mut batch);
+            if dir_id != NodeId::ROOT && exclude.matches(&dir_path) {
+                batch.clear();
+                batch.excluded = true;
+            } else {
+                worker.scan_dir(&dir_path, root_dev, skip_pseudo, &mut batch);
+            }
+            if let Some(protected) = batch.open_denied {
+                denied.lock().unwrap().push(DeniedDir {
+                    path: dir_path.clone(),
+                    protected,
+                });
+            }
             if !batch.error_samples.is_empty() {
                 let mut errs = error_samples.lock().unwrap();
                 for sample in &batch.error_samples {
@@ -528,6 +557,8 @@ pub fn scan_path_with_progress(
             let progress_ref = Arc::clone(&progress);
             let errors_ref = Arc::clone(&error_samples);
             let slots_ref = Arc::clone(&slots);
+            let denied_ref = Arc::clone(&denied);
+            let exclude_ref = Arc::clone(&exclude);
             let next_slot_ref = Arc::clone(&next_slot);
 
             handles.push(std::thread::spawn(move || {
@@ -571,7 +602,10 @@ pub fn scan_path_with_progress(
 
                     // Ordner lesen; Backends mit `scan_dir_eager` reichen Unterordner sofort
                     // weiter, damit andere Worker nicht warten, bis dieser Ordner fertig ist.
-                    {
+                    if slot != 0 && exclude_ref.matches(&dir_path) {
+                        batch.clear();
+                        batch.excluded = true;
+                    } else {
                         let mut sink = |name: &[u8]| -> u32 {
                             let s = next_slot_ref.fetch_add(1, Ordering::Relaxed);
                             let child = dir_path.join(bytes_to_os_str(name));
@@ -590,6 +624,12 @@ pub fn scan_path_with_progress(
                         );
                     }
 
+                    if let Some(protected) = batch.open_denied {
+                        denied_ref.lock().unwrap().push(DeniedDir {
+                            path: dir_path.clone(),
+                            protected,
+                        });
+                    }
                     if !batch.error_samples.is_empty() {
                         let mut errs = errors_ref.lock().unwrap();
                         for sample in &batch.error_samples {
@@ -671,6 +711,14 @@ pub fn scan_path_with_progress(
         elapsed: started.elapsed(),
         errors: progress.errors.load(Ordering::Relaxed),
         error_samples: final_errors,
+        denied_dirs: {
+            let mut d = Arc::try_unwrap(denied)
+                .expect("alle Scanner-Worker beendet")
+                .into_inner()
+                .unwrap();
+            d.sort_by(|a, b| a.path.cmp(&b.path));
+            d
+        },
     })
 }
 
@@ -683,6 +731,9 @@ fn insert_batch(
     progress: &ScanProgress,
     mut on_dir: impl FnMut(usize, NodeId),
 ) {
+    if batch.excluded {
+        store.mark_excluded(dir_id);
+    }
     let mut sum_logical = 0u64;
     let mut sum_allocated = 0u64;
     let mut sum_files = 0u32;
@@ -993,6 +1044,80 @@ mod tests {
         let deep = tbl.node(2);
         assert_eq!(store.full_path(deep), PathBuf::from("/r/sub/deep"));
         assert_eq!(store.get(deep).unwrap().logical_size, 7);
+    }
+
+    /// Ausgelassene Ordner werden nicht gelesen, aber als Knoten markiert; Ordner ohne
+    /// Leserechte landen in `denied_dirs`.
+    #[cfg(unix)]
+    #[test]
+    fn excluded_dirs_are_skipped_and_denied_dirs_reported() {
+        use dirsize_core::exclude::{ExcludeEntry, ExcludeKind};
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("dirsize-excl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for d in ["keep/sub", "skipme/deep", "x/node_modules/pkg", "locked"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        std::fs::write(base.join("keep/sub/a.bin"), vec![1u8; 3000]).unwrap();
+        std::fs::write(base.join("skipme/deep/b.bin"), vec![1u8; 5000]).unwrap();
+        std::fs::write(base.join("x/node_modules/pkg/c.js"), vec![1u8; 700]).unwrap();
+        std::fs::set_permissions(base.join("locked"), std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+        // Als root greifen Unix-Rechte nicht; dann nur das Auslassen prüfen.
+        let can_be_denied = std::fs::read_dir(base.join("locked")).is_err();
+
+        let entries = [
+            ExcludeEntry::new(ExcludeKind::Manual, base.join("skipme").to_str().unwrap()).unwrap(),
+            ExcludeEntry::new(ExcludeKind::Manual, "node_modules").unwrap(),
+        ];
+        let exclude = Arc::new(dirsize_core::exclude::ExcludeSet::new(&entries));
+        for threads in [1, 8] {
+            let res = scan_path(
+                &base,
+                &ScanOptions {
+                    threads,
+                    exclude: Arc::clone(&exclude),
+                    ..ScanOptions::default()
+                },
+            )
+            .unwrap();
+            let st = &res.store;
+            let skip = st.find_node_by_path(&base.join("skipme")).unwrap();
+            assert!(st.is_excluded(skip), "threads={threads}");
+            assert_eq!(st.children(skip).count(), 0);
+            let nm = st.find_node_by_path(&base.join("x/node_modules")).unwrap();
+            assert!(st.is_excluded(nm));
+            assert_eq!(st.excluded_count(), 2);
+            let keep = st.find_node_by_path(&base.join("keep")).unwrap();
+            assert!(!st.is_excluded(keep));
+            assert_eq!(st.get(NodeId::ROOT).unwrap().logical_size, 3000);
+            if can_be_denied {
+                assert_eq!(
+                    res.denied_dirs,
+                    vec![DeniedDir {
+                        path: base.join("locked"),
+                        protected: false
+                    }]
+                );
+            }
+        }
+        // Der Startordner selbst wird gelesen, auch wenn er auf der Liste steht.
+        let only_root = Arc::new(dirsize_core::exclude::ExcludeSet::new(&[
+            ExcludeEntry::new(ExcludeKind::Manual, base.join("skipme").to_str().unwrap()).unwrap(),
+        ]));
+        let res = scan_path(
+            &base.join("skipme"),
+            &ScanOptions {
+                threads: 4,
+                exclude: only_root,
+                ..ScanOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res.store.get(NodeId::ROOT).unwrap().logical_size, 5000);
+        std::fs::set_permissions(base.join("locked"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -575,12 +575,20 @@ impl DirectorySizeApp {
                                         pal.text_secondary
                                     },
                                 );
+                                let excluded = store.is_excluded(row.id);
+                                let tree_name = if excluded {
+                                    format!("{} · {}", store.name_lossy(row.id), tr.excluded_tag)
+                                } else {
+                                    store.name_lossy(row.id).into_owned()
+                                };
                                 cp.text(
                                     Pos2::new(content_x + sz_col_w + 3.0, rect.center().y),
                                     Align2::LEFT_CENTER,
-                                    store.name_lossy(row.id),
+                                    tree_name,
                                     FontId::proportional(12.5),
-                                    if is_active {
+                                    if excluded {
+                                        pal.text_muted
+                                    } else if is_active {
                                         pal.text_primary
                                     } else {
                                         pal.text_secondary
@@ -1143,6 +1151,10 @@ impl DirectorySizeApp {
                     self.show_settings_page(ui);
                     return;
                 }
+                if self.main_view == MainView::Excludes {
+                    self.show_excludes_page(ui);
+                    return;
+                }
                 if self.vm.store().is_none() {
                     if self.main_view == MainView::Log {
                         self.show_action_log_page(ui);
@@ -1241,6 +1253,7 @@ impl DirectorySizeApp {
                     MainView::Cleanup => self.show_cleanup_view(ui),
                     MainView::Log => self.show_action_log_page(ui),
                     MainView::Settings => self.show_settings_page(ui),
+                    MainView::Excludes => self.show_excludes_page(ui),
                 }
             });
     }
@@ -1664,7 +1677,9 @@ impl DirectorySizeApp {
         if !self.dual_pane && !mc.any_enabled() {
             return;
         }
-        if self.vm.store().is_none() || self.main_view == MainView::Settings {
+        if self.vm.store().is_none()
+            || matches!(self.main_view, MainView::Settings | MainView::Excludes)
+        {
             return;
         }
         let pal = self.palette;

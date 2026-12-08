@@ -265,6 +265,7 @@ impl DirectorySizeApp {
             CopyPath(NodeId),
             TogglePin(PathBuf),
             ToggleBasket(Vec<NodeId>),
+            ToggleExclude(PathBuf),
         }
         let mut action: Option<RowAction> = None;
         let pinned_snap: Vec<PathBuf> = self
@@ -436,12 +437,17 @@ impl DirectorySizeApp {
                     Pos2::new(name_max_x, rect.bottom()),
                 );
                 let name_str = store.name_lossy(row.id);
+                let excluded = row.is_dir && store.is_excluded(row.id);
                 let display_name = if row.is_hardlink_deduped {
                     format!("{name_str} [HL]")
+                } else if excluded {
+                    format!("{name_str} · {}", tr.excluded_tag)
                 } else {
                     name_str.into_owned()
                 };
-                let text_col = if is_major {
+                let text_col = if excluded {
+                    pal.text_muted
+                } else if is_major {
                     pal.accent
                 } else if row.is_dir {
                     pal.text_primary
@@ -711,8 +717,22 @@ impl DirectorySizeApp {
                                 tr.ctx_pin
                             };
                             if ui.button(lbl).clicked() {
-                                action = Some(RowAction::TogglePin(fp));
+                                action = Some(RowAction::TogglePin(fp.clone()));
                                 ui.close();
+                            }
+                            if row.id != NodeId::ROOT {
+                                let fp_s = fp.to_string_lossy();
+                                let listed =
+                                    settings_snap.scan_excludes.iter().any(|e| e.value == fp_s);
+                                let lbl = if listed {
+                                    tr.ctx_unexclude
+                                } else {
+                                    tr.ctx_exclude
+                                };
+                                if ui.button(lbl).clicked() {
+                                    action = Some(RowAction::ToggleExclude(fp));
+                                    ui.close();
+                                }
                             }
                         }
                         if ui.button(tr.ctx_copy).clicked() {
@@ -872,6 +892,7 @@ impl DirectorySizeApp {
                 }
                 RowAction::TogglePin(p) => self.toggle_pin(p),
                 RowAction::ToggleBasket(ids) => self.toggle_basket_nodes(&ids),
+                RowAction::ToggleExclude(p) => self.toggle_exclude_path(&p),
                 RowAction::CopyPath(id) => {
                     if let Some(path) = self.vm.store().map(|s| s.full_path(id)) {
                         ui.ctx().copy_text(path.to_string_lossy().into_owned());

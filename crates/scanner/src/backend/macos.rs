@@ -82,7 +82,7 @@ impl WorkerScanner for MacosPosixWorker {
         };
         if fd < 0 {
             let err = std::io::Error::last_os_error();
-            out.record_error(dir_path.to_path_buf(), err.to_string());
+            out.record_open_error(dir_path, &err);
             return;
         }
         // `closedir` schließt auch `fd`.

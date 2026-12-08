@@ -18,6 +18,9 @@ impl DirectorySizeApp {
             threads: self.settings.threads,
             backend: self.settings.backend,
             estimated_nodes: 32_768,
+            exclude: std::sync::Arc::new(dirsize_core::exclude::ExcludeSet::new(
+                &self.settings.scan_excludes,
+            )),
         }
     }
 
@@ -51,7 +54,7 @@ impl DirectorySizeApp {
         self.path_input = path.to_string_lossy().into_owned();
         self.status_toast = None;
         self.nav_dir = NodeId::ROOT;
-        if self.main_view == MainView::Settings {
+        if matches!(self.main_view, MainView::Settings | MainView::Excludes) {
             self.main_view = MainView::Details;
         }
 
@@ -93,7 +96,7 @@ impl DirectorySizeApp {
         self.nav_dir = dir_id;
         self.nav_dir_path = self.vm.store().map(|s| s.full_path(dir_id));
         let _ = self.vm.dispatch(Command::RevealNode(dir_id));
-        if self.main_view == MainView::Settings {
+        if matches!(self.main_view, MainView::Settings | MainView::Excludes) {
             self.main_view = MainView::Details;
         }
     }
@@ -1175,7 +1178,7 @@ impl DirectorySizeApp {
         }
         if let Some(id) = self.vm.store().and_then(|s| s.find_node_by_path(&p)) {
             let _ = self.vm.dispatch(Command::RevealNode(id));
-            if self.main_view == MainView::Settings {
+            if matches!(self.main_view, MainView::Settings | MainView::Excludes) {
                 self.main_view = MainView::Details;
             }
             self.navigate_to_dir(id, true);

@@ -19,6 +19,7 @@ mod ui_chrome;
 mod ui_cleanup;
 mod ui_details;
 mod ui_editor;
+mod ui_excludes;
 mod ui_modals;
 mod ui_secondary;
 mod ui_settings;
@@ -69,6 +70,8 @@ enum MainView {
     Cleanup,
     Log,
     Settings,
+    /// Liste der beim Scannen ausgelassenen Ordner (Seite wie die Einstellungen).
+    Excludes,
 }
 
 /// Dekodierte Bildvorschau: Textur plus Pixelgröße, oder die Fehlermeldung beim Laden.
@@ -101,6 +104,7 @@ struct ScanTelemetry {
     nodes: usize,
     errors: u64,
     error_samples: Vec<ScanErrorEntry>,
+    denied_dirs: Vec<dirsize_scanner::DeniedDir>,
 }
 
 /// Ein Ort im Verlauf: welcher Ordner wurde gescannt und welcher Unterordner war offen.
@@ -256,6 +260,7 @@ struct DirectorySizeApp {
     cleanup_min_age: u32,
     /// Eingabe für eine neue eigene Aufräum-Regel (Einstellungen).
     cleanup_form: ui_cleanup::RuleForm,
+    excludes_page: ui_excludes::ExcludesPage,
 }
 
 impl DirectorySizeApp {
@@ -341,6 +346,7 @@ impl DirectorySizeApp {
             cleanup_cache: None,
             cleanup_min_age: 0,
             cleanup_form: ui_cleanup::RuleForm::default(),
+            excludes_page: ui_excludes::ExcludesPage::default(),
         };
 
         if let Some(p) = initial_path {
@@ -383,6 +389,7 @@ impl DirectorySizeApp {
                     nodes,
                     errors,
                     error_samples,
+                    denied_dirs,
                 }) => {
                     // Shown live: keep where the user went during the scan.
                     if self.vm.last_scan_was_live() {
@@ -406,6 +413,7 @@ impl DirectorySizeApp {
                         nodes,
                         errors,
                         error_samples,
+                        denied_dirs,
                     });
                     self.status_toast = Some((
                         format!(
@@ -762,7 +770,10 @@ impl DirectorySizeApp {
                 if let Some(sel) = self.vm.selected() {
                     self.multi_selected.insert(sel);
                 }
-            } else if matches!(self.main_view, MainView::Settings | MainView::Log) {
+            } else if matches!(
+                self.main_view,
+                MainView::Settings | MainView::Log | MainView::Excludes
+            ) {
                 self.main_view = self.prev_view;
             } else if self.vm.is_busy() {
                 self.vm.cancel_active_job();
@@ -774,7 +785,7 @@ impl DirectorySizeApp {
             }
             return;
         }
-        if self.main_view == MainView::Settings {
+        if matches!(self.main_view, MainView::Settings | MainView::Excludes) {
             return;
         }
 

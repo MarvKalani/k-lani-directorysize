@@ -3,6 +3,7 @@ pub mod audit;
 pub mod cleanup;
 pub mod delete;
 pub mod editor;
+pub mod exclude;
 pub mod format;
 pub mod mc_tools;
 pub mod nav;

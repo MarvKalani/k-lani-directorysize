@@ -54,6 +54,12 @@ pub struct DirBatch {
     pub dir_slots: Vec<u32>,
     pub errors: u64,
     pub error_samples: Vec<ScanErrorEntry>,
+    /// Der Ordner selbst ließ sich mangels Rechten nicht öffnen: `Some(geschützt)`.
+    /// `geschützt` heißt, das System hat ihn trotz passender Unix-Rechte gesperrt (macOS:
+    /// Datenschutz/SIP, `EPERM`); solche Zugriffe sind langsam.
+    pub open_denied: Option<bool>,
+    /// Der Ordner wurde wegen der Ausschlussliste nicht gelesen.
+    pub excluded: bool,
 }
 
 impl DirBatch {
@@ -64,6 +70,8 @@ impl DirBatch {
             dir_slots: Vec::with_capacity(entries),
             errors: 0,
             error_samples: Vec::new(),
+            open_denied: None,
+            excluded: false,
         }
     }
 
@@ -74,6 +82,20 @@ impl DirBatch {
         self.dir_slots.clear();
         self.errors = 0;
         self.error_samples.clear();
+        self.open_denied = None;
+        self.excluded = false;
+    }
+
+    /// Fehler beim Öffnen des Ordners selbst; merkt sich zusätzlich verweigerte Zugriffe.
+    pub fn record_open_error(&mut self, path: &Path, err: &std::io::Error) {
+        if err.kind() == std::io::ErrorKind::PermissionDenied {
+            #[cfg(unix)]
+            let protected = err.raw_os_error() == Some(libc::EPERM);
+            #[cfg(not(unix))]
+            let protected = false;
+            self.open_denied = Some(protected);
+        }
+        self.record_error(path.to_path_buf(), err.to_string());
     }
 
     #[inline]

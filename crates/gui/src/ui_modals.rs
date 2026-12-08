@@ -96,6 +96,8 @@ impl DirectorySizeApp {
             format!("Skipped paths / access errors ({})", scan.errors)
         };
         let mut open = self.show_errors_modal;
+        let tr_x = self.settings.lang.strings();
+        let mut go_excludes = false;
         egui::Window::new(title)
             .open(&mut open)
             .collapsible(false)
@@ -112,6 +114,11 @@ impl DirectorySizeApp {
                     .size(12.0)
                     .color(pal.text_secondary),
                 );
+                if scan.denied_dirs.iter().any(|d| d.protected)
+                    && ui.button(tr_x.excludes_from_errors).clicked()
+                {
+                    go_excludes = true;
+                }
                 ui.separator();
                 ScrollArea::vertical().show(ui, |ui| {
                     for err in &scan.error_samples {
@@ -132,6 +139,10 @@ impl DirectorySizeApp {
                 });
             });
         self.show_errors_modal = open;
+        if go_excludes {
+            self.show_errors_modal = false;
+            self.open_excludes_page();
+        }
     }
 
     /// Dekodiert Bilder für die Vorschau (verkleinert auf max. 2048 px, Dateien bis 64 MB).

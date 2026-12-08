@@ -518,6 +518,7 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
             nodes,
             errors,
             error_samples,
+            ..
         } => (backend, threads, elapsed, nodes, errors, error_samples),
         _ => unreachable!(),
     };

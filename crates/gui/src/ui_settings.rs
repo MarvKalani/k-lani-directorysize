@@ -7,7 +7,10 @@ impl DirectorySizeApp {
             self.main_view = self.prev_view;
             return;
         }
-        if !matches!(self.main_view, MainView::Settings | MainView::Log) {
+        if !matches!(
+            self.main_view,
+            MainView::Settings | MainView::Log | MainView::Excludes
+        ) {
             self.prev_view = self.main_view;
         }
         if view == MainView::Log {
@@ -206,6 +209,7 @@ impl DirectorySizeApp {
         let pal = self.palette;
         let tr = self.settings.lang.strings();
         let mut changed = false;
+        let mut open_excludes = false;
         let mut sort_changed = false;
 
         ScrollArea::vertical()
@@ -800,61 +804,47 @@ impl DirectorySizeApp {
                 settings_card(ui, pal, tr.set_sec_scanner, |ui| {
                     ui.label(RichText::new(format!("{}:", tr.set_backend)).strong());
                     ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .radio_value(
-                                &mut self.settings.backend,
-                                BackendKind::Auto,
-                                "Auto (linux-posix-statx)",
-                            )
-                            .changed()
-                        {
-                            changed = true;
+                        // Nur die Backends anbieten, die es auf diesem System gibt.
+                        let auto_label = if cfg!(target_os = "linux") {
+                            "Auto (linux-posix-statx)"
+                        } else if cfg!(target_os = "macos") {
+                            "Auto (macos-posix)"
+                        } else if cfg!(windows) {
+                            "Auto (windows-find / NTFS-MFT)"
+                        } else {
+                            "Auto (portable-std)"
+                        };
+                        let mut options = vec![(BackendKind::Auto, auto_label)];
+                        if cfg!(target_os = "linux") {
+                            options.push((BackendKind::LinuxPosix, "linux-posix-statx"));
+                            options.push((BackendKind::LinuxIoUring, "linux-io-uring-statx"));
                         }
-                        if ui
-                            .radio_value(
-                                &mut self.settings.backend,
-                                BackendKind::LinuxPosix,
-                                "linux-posix-statx",
-                            )
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                        if ui
-                            .radio_value(
-                                &mut self.settings.backend,
-                                BackendKind::LinuxIoUring,
-                                "linux-io-uring-statx",
-                            )
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                        if ui
-                            .radio_value(
-                                &mut self.settings.backend,
-                                BackendKind::Portable,
-                                "portable-std",
-                            )
-                            .changed()
-                        {
-                            changed = true;
+                        options.push((BackendKind::Portable, "portable-std"));
+                        for (kind, label) in options {
+                            if ui
+                                .radio_value(&mut self.settings.backend, kind, label)
+                                .changed()
+                            {
+                                changed = true;
+                            }
                         }
                     });
 
-                    ui.label(
-                        RichText::new(format!(
-                            "{}: {}",
-                            tr.set_iouring_avail,
-                            if self.iouring_supported { "OK" } else { "Nein" }
-                        ))
-                        .size(12.0)
-                        .color(if self.iouring_supported {
-                            pal.success
-                        } else {
-                            pal.text_muted
-                        }),
-                    );
+                    if cfg!(target_os = "linux") {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}: {}",
+                                tr.set_iouring_avail,
+                                if self.iouring_supported { "OK" } else { "Nein" }
+                            ))
+                            .size(12.0)
+                            .color(if self.iouring_supported {
+                                pal.success
+                            } else {
+                                pal.text_muted
+                            }),
+                        );
+                    }
 
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -873,6 +863,18 @@ impl DirectorySizeApp {
                             changed = true;
                         }
                     });
+
+                    ui.add_space(4.0);
+                    if ui
+                        .button(format!(
+                            "{} ({}) …",
+                            tr.excludes_open,
+                            self.settings.scan_excludes.len()
+                        ))
+                        .clicked()
+                    {
+                        open_excludes = true;
+                    }
 
                     ui.add_space(4.0);
                     if ui
@@ -1097,6 +1099,9 @@ impl DirectorySizeApp {
 
         if sort_changed {
             self.apply_default_sort();
+        }
+        if open_excludes {
+            self.open_excludes_page();
         }
         if changed {
             self.save_settings();
