@@ -69,9 +69,7 @@ fn read_bounded_line<R: BufRead>(
     buf.clear();
     let mut oversized = false;
     loop {
-        let available = reader
-            .fill_buf()
-            .map_err(|e| format!("stdin: {e}"))?;
+        let available = reader.fill_buf().map_err(|e| format!("stdin: {e}"))?;
         if available.is_empty() {
             if buf.is_empty() && !oversized {
                 return Ok(None);
@@ -1440,18 +1438,27 @@ mod tests {
         raw.extend_from_slice(b"{\"ok\":true}\n");
         let mut cursor = std::io::Cursor::new(raw);
         let mut buf = Vec::new();
-        assert_eq!(read_bounded_line(&mut cursor, &mut buf, 32).unwrap(), Some(true));
-        assert_eq!(read_bounded_line(&mut cursor, &mut buf, 32).unwrap(), Some(false));
+        assert_eq!(
+            read_bounded_line(&mut cursor, &mut buf, 32).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            read_bounded_line(&mut cursor, &mut buf, 32).unwrap(),
+            Some(false)
+        );
         assert_eq!(String::from_utf8_lossy(&buf).trim(), "{\"ok\":true}");
         assert_eq!(read_bounded_line(&mut cursor, &mut buf, 32).unwrap(), None);
 
         // 2. Oversized batch is rejected.
         let mut s = server();
-        let pings: Vec<&str> = vec![r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#; MAX_BATCH_SIZE + 1];
+        let pings: Vec<&str> =
+            vec![r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#; MAX_BATCH_SIZE + 1];
         let big_batch = format!("[{}]", pings.join(","));
         let rep = call(&mut s, &big_batch).unwrap();
         assert_eq!(
-            rep.get("error").and_then(|e| e.get("code")).and_then(Json::as_f64),
+            rep.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(Json::as_f64),
             Some(-32600.0)
         );
 
@@ -1470,7 +1477,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            r.get("result").and_then(|r| r.get("isError")).and_then(Json::as_bool),
+            r.get("result")
+                .and_then(|r| r.get("isError"))
+                .and_then(Json::as_bool),
             Some(true)
         );
         let _ = std::fs::remove_dir_all(&base);

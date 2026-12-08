@@ -245,6 +245,7 @@ impl DirectorySizeApp {
         // Aus = nur diese Sitzung: Log + Rückgängig im Speicher, keine actions.log.
         ActionLog::set_persistent(settings.audit_log_enabled);
         let mut vm = ViewModel::default();
+        vm.set_live_scan(true);
         let _ = vm.dispatch(Command::SetSizeMode(settings.percent_mode));
         let _ = vm.dispatch(settings.default_sort.command(settings.percent_mode));
         let pending_start_split = settings.start_split;
@@ -341,7 +342,12 @@ impl DirectorySizeApp {
                     errors,
                     error_samples,
                 }) => {
-                    self.nav_dir = NodeId::ROOT;
+                    // Shown live: keep where the user went during the scan.
+                    if self.vm.last_scan_was_live() {
+                        self.ensure_valid_nav_dir();
+                    } else {
+                        self.nav_dir = NodeId::ROOT;
+                    }
                     self.mounts = discover_quick_mounts();
                     if let Some(dir) = self.pending_nav.take() {
                         if let Some(id) = self.vm.store().and_then(|s| s.find_node_by_path(&dir)) {
@@ -362,7 +368,11 @@ impl DirectorySizeApp {
                     self.status_toast = Some((
                         format!(
                             "{}: {} {} in {:.1} ms ({:.2}M/s)",
-                            tr.toast_scan_done,
+                            if self.vm.last_scan_stopped() {
+                                tr.toast_scan_stopped
+                            } else {
+                                tr.toast_scan_done
+                            },
                             format_int_locale(nodes as u64, self.settings.lang),
                             tr.toast_entries,
                             elapsed.as_secs_f64() * 1000.0,
@@ -390,6 +400,20 @@ impl DirectorySizeApp {
                         ),
                         false,
                     ));
+                }
+                Ok(CommandOutcome::LiveSnapshot { first }) => {
+                    if first {
+                        self.nav_dir = NodeId::ROOT;
+                    } else {
+                        self.ensure_valid_nav_dir();
+                    }
+                    // Back/forward into a folder of this scan: go there as soon as it shows up.
+                    if let Some(dir) = self.pending_nav.clone() {
+                        if let Some(id) = self.vm.store().and_then(|s| s.find_node_by_path(&dir)) {
+                            self.pending_nav = None;
+                            self.navigate_to_dir(id, false);
+                        }
+                    }
                 }
                 Ok(_) => {}
                 Err(e) => {
@@ -1039,7 +1063,6 @@ fn elide_middle_keep_ext(
 fn path_field_id() -> egui::Id {
     egui::Id::unique("k-dirsize-path-field")
 }
-
 
 impl eframe::App for DirectorySizeApp {
     /// In der Split-Ansicht gehört Tab dem Panelwechsel (wie im MC). Das Event wird hier vor

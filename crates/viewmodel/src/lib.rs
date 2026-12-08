@@ -161,6 +161,11 @@ pub enum CommandOutcome {
         refresh_dirs: Vec<NodeId>,
     },
     ViewUpdated,
+    /// Live view: a newer copy of the tree scanned so far was loaded (`first` = first one of
+    /// this scan, which replaced the previous tree).
+    LiveSnapshot {
+        first: bool,
+    },
 }
 
 /// Laufender asynchroner Hintergrund-Scan (bereit für 60-FPS-GUI-Polling in Meilenstein 2).
@@ -223,6 +228,13 @@ pub struct ViewModel {
     last_projection_elapsed: Duration,
     active_scan: Option<AsyncScanHandle>,
     active_refresh: Option<AsyncRefreshHandle>,
+    /// Show the tree while a full scan is still running (copies of the partial tree).
+    live_scan: bool,
+    /// A partial tree of the running scan is loaded (node ids stay valid until it ends).
+    live_shown: bool,
+    last_snapshot_request: Option<Instant>,
+    last_scan_stopped: bool,
+    last_scan_live: bool,
 }
 
 impl Default for ViewModel {
@@ -252,7 +264,62 @@ impl ViewModel {
             last_projection_elapsed: Duration::ZERO,
             active_scan: None,
             active_refresh: None,
+            live_scan: false,
+            live_shown: false,
+            last_snapshot_request: None,
+            last_scan_stopped: false,
+            last_scan_live: false,
         }
+    }
+
+    /// Turns the live view of running full scans on or off (off by default).
+    pub fn set_live_scan(&mut self, on: bool) {
+        self.live_scan = on;
+    }
+
+    /// `true` if the last finished full scan was stopped early (the tree is partial).
+    pub fn last_scan_stopped(&self) -> bool {
+        self.last_scan_stopped
+    }
+
+    /// `true` if the last finished full scan had been shown live (the view was kept).
+    pub fn last_scan_was_live(&self) -> bool {
+        self.last_scan_live
+    }
+
+    /// `true` while the tree shown is a partial copy of a scan that is still running.
+    pub fn is_live_partial(&self) -> bool {
+        self.live_shown && self.active_scan.is_some()
+    }
+
+    /// Pauses or resumes the running scan or refresh.
+    pub fn set_scan_paused(&mut self, paused: bool) {
+        if let Some(h) = &self.active_scan {
+            h.progress.set_paused(paused);
+        }
+        if let Some(h) = &self.active_refresh {
+            h.progress.set_paused(paused);
+        }
+    }
+
+    pub fn scan_paused(&self) -> bool {
+        self.active_scan_progress()
+            .is_some_and(|(p, _)| p.is_paused())
+    }
+
+    /// Loads a newer tree of the same scan; node ids are stable while a scan only adds
+    /// entries, so expanded folders and the selection stay as they are.
+    fn install_same_scan_tree(&mut self, mut store: TreeStore) {
+        if let Some(old) = &self.store {
+            store.ensure_generation_above(old.generation());
+        }
+        let len = store.len();
+        self.expanded.retain(|id| (id.0 as usize) < len);
+        if self.selected.is_some_and(|id| (id.0 as usize) >= len) {
+            self.selected = Some(NodeId::ROOT);
+        }
+        self.store = Some(store);
+        self.invalidate_rows();
     }
 
     /// Ändert sich bei jeder Änderung am Baum selbst (Scan, Refresh, Löschen …), nicht bei Ansichtswechseln.
@@ -335,6 +402,8 @@ impl ViewModel {
     ) {
         self.cancel_active_job();
         self.active_refresh = None;
+        self.live_shown = false;
+        self.last_snapshot_request = None;
         let progress = Arc::new(ScanProgress::default());
         let known_bytes = expected_bytes.or_else(|| {
             self.store
@@ -408,9 +477,16 @@ impl ViewModel {
     /// Pollt laufende Hintergrund-Jobs (Full-Scan oder Subtree-Refresh).
     pub fn poll_async_jobs(&mut self) -> Option<Result<CommandOutcome, String>> {
         if let Some(done) = self.active_scan.as_ref().and_then(|h| h.try_finish()) {
-            self.active_scan = None;
+            let stopped = self.active_scan.take().is_some_and(|h| {
+                h.progress
+                    .cancelled
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            });
+            let was_live = std::mem::take(&mut self.live_shown);
             return Some(match done {
                 Ok(res) => {
+                    self.last_scan_stopped = stopped;
+                    self.last_scan_live = was_live;
                     let outcome = CommandOutcome::Scanned {
                         backend: res.backend_name,
                         threads: res.threads_used,
@@ -419,11 +495,19 @@ impl ViewModel {
                         errors: res.errors,
                         error_samples: res.error_samples,
                     };
-                    self.load_store(res.store);
+                    if was_live {
+                        self.install_same_scan_tree(res.store);
+                    } else {
+                        self.load_store(res.store);
+                    }
                     Ok(outcome)
                 }
                 Err(e) => Err(e),
             });
+        }
+
+        if let Some(outcome) = self.poll_live_snapshot() {
+            return Some(Ok(outcome));
         }
 
         if let Some(done) = self.active_refresh.as_ref().and_then(|h| h.try_finish()) {
@@ -448,6 +532,51 @@ impl ViewModel {
             });
         }
 
+        None
+    }
+
+    /// Live view of a running full scan: loads the newest partial tree and asks for the next one.
+    /// Copies are spaced out by their cost (at most ~5 % of the scan time goes into copying).
+    fn poll_live_snapshot(&mut self) -> Option<CommandOutcome> {
+        if !self.live_scan {
+            return None;
+        }
+        let progress = Arc::clone(&self.active_scan.as_ref()?.progress);
+        if let Some(store) = progress.take_snapshot() {
+            let first = !self.live_shown;
+            if first {
+                // Caches keyed on the generation must see a new tree, not the previous scan's.
+                let mut store = store;
+                if let Some(old) = &self.store {
+                    store.ensure_generation_above(old.generation());
+                }
+                self.load_store(store);
+                self.live_shown = true;
+            } else {
+                self.install_same_scan_tree(store);
+            }
+            return Some(CommandOutcome::LiveSnapshot { first });
+        }
+        if progress.is_paused() {
+            return None;
+        }
+        let cost = Duration::from_micros(
+            progress
+                .snapshot_cost_us
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        let interval = (cost * 20).max(Duration::from_millis(if self.live_shown {
+            500
+        } else {
+            250
+        }));
+        if self
+            .last_snapshot_request
+            .is_none_or(|t| t.elapsed() >= interval)
+        {
+            progress.request_snapshot();
+            self.last_snapshot_request = Some(Instant::now());
+        }
         None
     }
 

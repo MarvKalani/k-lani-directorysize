@@ -25,8 +25,8 @@
 | **Linux** x64 | **[⬇ k-dirsize-linux-x64.tar.gz](https://github.com/MarvKalani/k-lani-directorysize/releases/latest/download/k-dirsize-linux-x64.tar.gz)** |
 | **Linux** ARM64 | [⬇ k-dirsize-linux-arm64.tar.gz](https://github.com/MarvKalani/k-lani-directorysize/releases/latest/download/k-dirsize-linux-arm64.tar.gz) |
 
-Unpack and start **`k-dirsize-gui`** (desktop app) or **`k-dirsize`** (terminal). No installer.
-The builds are not code-signed yet: on Windows click *More info → Run anyway*, on macOS right-click → *Open* the first time.
+Unpack and start the desktop app: **`K-LANI DirectorySize.app`** on macOS (drag it to *Applications* if you like), **`k-dirsize-gui`** on Windows and Linux. **`k-dirsize`** is the terminal version. No installer.
+The macOS app is signed and notarized by Apple. The Windows build is not code-signed yet: click *More info → Run anyway* the first time.
 [All releases & checksums](https://github.com/MarvKalani/k-lani-directorysize/releases)
 
 **With npm** (all systems): `npm i -g @k-lani/k-dirsize`
@@ -53,6 +53,18 @@ k-dirsize scan . --top 20   # plain text output for scripts
 ```
 
 `F8` moves to the trash, `Ctrl+Z` (terminal: `u`) undoes it, `F9` opens a second pane. The desktop app shows its keys in the bottom bar, the terminal UI lists them all on `F1`.
+
+## Sync folders
+
+```bash
+k-dirsize sync D:\Photos E:\Backup\Photos             # copy new and changed files
+k-dirsize sync ~/Photos /mnt/backup/Photos --mirror    # also remove files that are gone from the source
+k-dirsize sync ~/Photos /mnt/backup/Photos --dry-run   # only show what would happen
+```
+
+It always shows a preview first and asks before changing anything. Files are written to a temporary file and renamed when complete, and `--mirror` moves extra files in the target to the trash instead of deleting them. Every run is recorded in `k-dirsize log`.
+
+> **No warranty.** k-dirsize copies carefully, but it cannot detect failing drives, bad cables, memory errors or a file system that loses data. It does not guarantee that files arrive intact on the other side. Check important backups yourself, and keep more than one copy of data you cannot lose. The software is provided "as is", without warranty of any kind (see [LICENSE-MIT](LICENSE-MIT) / [LICENSE-APACHE](LICENSE-APACHE)).
 
 ## For AI agents (MCP)
 

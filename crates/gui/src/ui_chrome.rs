@@ -122,6 +122,21 @@ impl DirectorySizeApp {
                     }
 
                     if self.vm.is_busy() {
+                        let paused = self.vm.scan_paused();
+                        if icon_text_button(
+                            ui,
+                            if paused { Icon::Play } else { Icon::Pause },
+                            if paused { tr.resume } else { tr.pause },
+                            pal.text_primary,
+                            pal.text_primary,
+                            pal.bar_track,
+                            pal.bar_track,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            self.vm.set_scan_paused(!paused);
+                        }
                         if icon_text_button(
                             ui,
                             Icon::Stop,
@@ -304,20 +319,32 @@ impl DirectorySizeApp {
                             },
                         );
 
-                        ui.label(
+                        let paused = prog.is_paused();
+                        let resp = ui.label(
                             RichText::new(format!(
-                                "{}… {} {}, {} {}, {} ({:.0} ms)",
-                                tr.scanning_label,
+                                "{}… {} {}, {} {}, {} ({})",
+                                if paused {
+                                    tr.scan_paused
+                                } else {
+                                    tr.scanning_label
+                                },
                                 format_int_locale(files, self.settings.lang),
                                 tr.files_unit,
                                 format_int_locale(dirs, self.settings.lang),
                                 tr.dirs_unit,
                                 self.fmt_size(alloc),
-                                elapsed.as_secs_f64() * 1000.0
+                                if elapsed.as_secs() >= 10 {
+                                    format!("{:.0} s", elapsed.as_secs_f64())
+                                } else {
+                                    format!("{:.0} ms", elapsed.as_secs_f64() * 1000.0)
+                                }
                             ))
                             .size(12.0)
                             .color(pal.text_secondary),
                         );
+                        if self.vm.is_live_partial() {
+                            resp.on_hover_text(tr.live_partial_hint);
+                        }
                     });
                 }
             });
@@ -1582,7 +1609,6 @@ impl DirectorySizeApp {
         }
     }
 
-
     /// Optionale Commander-Funktionsleiste (nur sichtbar bei Split oder aktivierten MC-Modulen).
     pub(super) fn show_mc_bar(&mut self, ui: &mut egui::Ui) {
         let mc = self.settings.mc_features;
@@ -1647,10 +1673,7 @@ impl DirectorySizeApp {
                         }
                     }
                     if ui
-                        .add_enabled(
-                            is_file,
-                            egui::Button::new("F4 Edit").small(),
-                        )
+                        .add_enabled(is_file, egui::Button::new("F4 Edit").small())
                         .clicked()
                     {
                         if rk {

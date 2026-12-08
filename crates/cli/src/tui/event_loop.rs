@@ -97,9 +97,9 @@ pub fn run_tui(
                     let vis = editor_visual_rows(ed, text_w, text_h, true);
                     let cur_r = ed.doc.cursor_row;
                     let cur_c = ed.doc.cursor_col.min(ed.doc.line_char_len(cur_r));
-                    let visible = vis.iter().any(|&(r, s, e, last)| {
-                        r == cur_r && cur_c >= s && (cur_c < e || last)
-                    });
+                    let visible = vis
+                        .iter()
+                        .any(|&(r, s, e, last)| r == cur_r && cur_c >= s && (cur_c < e || last));
                     if visible || ed.scroll_row >= cur_r {
                         break;
                     }
@@ -354,8 +354,7 @@ pub fn run_tui(
                     ed.scroll_row = ed.scroll_row.saturating_sub(3);
                 }
                 InputEvent::MouseWheelDown => {
-                    ed.scroll_row =
-                        (ed.scroll_row + 3).min(ed.doc.lines.len().saturating_sub(1));
+                    ed.scroll_row = (ed.scroll_row + 3).min(ed.doc.lines.len().saturating_sub(1));
                 }
                 InputEvent::F3 => {
                     editor_word_wrap = !editor_word_wrap;
@@ -373,8 +372,7 @@ pub fn run_tui(
                 InputEvent::MouseClick { col, row } => {
                     if row >= 2 && row < 2 + text_h {
                         let vis = editor_visual_rows(ed, text_w, text_h, editor_word_wrap);
-                        if let Some(&(target_row, seg_start, seg_end, last)) = vis.get(row - 2)
-                        {
+                        if let Some(&(target_row, seg_start, seg_end, last)) = vis.get(row - 2) {
                             let mut target_col = seg_start + col.saturating_sub(gutter_w + 1);
                             if !last {
                                 target_col = target_col.min(seg_end.saturating_sub(1));
@@ -483,8 +481,7 @@ pub fn run_tui(
                             6 => {
                                 default_sort = default_sort.next();
                                 for p in panes.iter_mut().flatten() {
-                                    let _ =
-                                        p.vm.dispatch(default_sort.command(p.vm.size_mode()));
+                                    let _ = p.vm.dispatch(default_sort.command(p.vm.size_mode()));
                                 }
                                 changed = true;
                             }
@@ -676,8 +673,7 @@ pub fn run_tui(
                     InputEvent::Enter => {
                         if let Some(bm) = bookmarks.get(bov.cursor).cloned() {
                             if bm.path.is_dir() {
-                                match PaneState::scan(bm.path.clone(), &scan_opts, default_sort)
-                                {
+                                match PaneState::scan(bm.path.clone(), &scan_opts, default_sort) {
                                     Ok(np) => {
                                         panes[active_pane] = Some(np);
                                         status_msg = format!("-> {}", bm.path.display());
@@ -710,10 +706,8 @@ pub fn run_tui(
                     InputEvent::Char('a') | InputEvent::Char('A') => {
                         let cur_dir = panes[active_pane].as_mut().unwrap().current_dir_path();
                         if cur_dir.is_dir() {
-                            let bm = MoveTarget::new(
-                                MoveTarget::default_label_for(&cur_dir),
-                                cur_dir,
-                            );
+                            let bm =
+                                MoveTarget::new(MoveTarget::default_label_for(&cur_dir), cur_dir);
                             if !bookmarks.iter().any(|x| x.path == bm.path) {
                                 bookmarks.push(bm.clone());
                                 let _ = save_shared_settings_patch(&SharedSettingsPatch {
@@ -1011,10 +1005,7 @@ pub fn run_tui(
                                     }
                                     if dual_pane {
                                         if let Some(other) = panes[1 - active_pane].as_mut() {
-                                            other.refresh_dir_if_in_tree(
-                                                &parent_dir,
-                                                &scan_opts,
-                                            );
+                                            other.refresh_dir_if_in_tree(&parent_dir, &scan_opts);
                                         }
                                     }
                                     status_msg = if lang == Lang::De {
@@ -1055,8 +1046,7 @@ pub fn run_tui(
                                                 .store()
                                                 .and_then(|s| s.find_node_by_path(&new_path))
                                             {
-                                                let _ =
-                                                    pane.vm.dispatch(Command::RevealNode(nid));
+                                                let _ = pane.vm.dispatch(Command::RevealNode(nid));
                                                 if let Some(pos) = pane
                                                     .vm
                                                     .visible_rows()
@@ -1068,8 +1058,7 @@ pub fn run_tui(
                                             }
                                         }
                                         if dual_pane {
-                                            if let Some(other) = panes[1 - active_pane].as_mut()
-                                            {
+                                            if let Some(other) = panes[1 - active_pane].as_mut() {
                                                 other.refresh_dir_if_in_tree(par, &scan_opts);
                                             }
                                         }
@@ -1220,9 +1209,7 @@ pub fn run_tui(
                                     .current_dir(&work_dir)
                                     .status();
                                 if is_de {
-                                    eprint!(
-                                        "\n--- Enter drücken für Rückkehr zu k-dirsize ---"
-                                    );
+                                    eprint!("\n--- Enter drücken für Rückkehr zu k-dirsize ---");
                                 } else {
                                     eprint!("\n--- Press Enter to return to k-dirsize ---");
                                 }
@@ -1337,8 +1324,7 @@ pub fn run_tui(
                         continue;
                     }
 
-                    let mt =
-                        MoveTarget::new(MoveTarget::default_label_for(&expanded), expanded);
+                    let mt = MoveTarget::new(MoveTarget::default_label_for(&expanded), expanded);
                     if let Some(pos) = move_targets.iter().position(|t| t.path == mt.path) {
                         active_move_target = pos;
                     } else if matches!(pending, PendingAfterTarget::AddInSettings)
@@ -1428,10 +1414,10 @@ pub fn run_tui(
                                             ..
                                         }) => {
                                             ok_count += 1;
-                                            total_freed = total_freed
-                                                .saturating_add(delta.freed_allocated);
-                                            total_removed = total_removed
-                                                .saturating_add(delta.removed_nodes);
+                                            total_freed =
+                                                total_freed.saturating_add(delta.freed_allocated);
+                                            total_removed =
+                                                total_removed.saturating_add(delta.removed_nodes);
                                             total_os += os_elapsed;
                                             total_tree += tree_elapsed;
                                         }
@@ -1454,12 +1440,8 @@ pub fn run_tui(
                                     let action_lbl = match (del_mode, lang) {
                                         (DeleteMode::Trash, Lang::De) => "In Papierkorb",
                                         (DeleteMode::Trash, Lang::En) => "Moved to Trash",
-                                        (DeleteMode::Permanent, Lang::De) => {
-                                            "Endgültig gelöscht"
-                                        }
-                                        (DeleteMode::Permanent, Lang::En) => {
-                                            "Permanently deleted"
-                                        }
+                                        (DeleteMode::Permanent, Lang::De) => "Endgültig gelöscht",
+                                        (DeleteMode::Permanent, Lang::En) => "Permanently deleted",
                                     };
                                     let (freed_w, entries_w, err_w) = match lang {
                                         Lang::De => ("frei", "Eintr.", "Fehler"),
@@ -1512,8 +1494,8 @@ pub fn run_tui(
                                             ..
                                         }) => {
                                             ok_count += 1;
-                                            total_bytes = total_bytes
-                                                .saturating_add(delta.freed_allocated);
+                                            total_bytes =
+                                                total_bytes.saturating_add(delta.freed_allocated);
                                             total_os += os_elapsed;
                                             total_tree += tree_elapsed;
                                             last_dest = Some(destination);
@@ -1551,9 +1533,7 @@ pub fn run_tui(
                                     let dst_display = if ok_count == 1 {
                                         last_dest
                                             .map(|d| d.display().to_string())
-                                            .unwrap_or_else(|| {
-                                                target.path.display().to_string()
-                                            })
+                                            .unwrap_or_else(|| target.path.display().to_string())
                                     } else {
                                         target.path.display().to_string()
                                     };
@@ -1641,9 +1621,7 @@ pub fn run_tui(
                                     let dst_display = if ok_count == 1 {
                                         last_dest
                                             .map(|d| d.display().to_string())
-                                            .unwrap_or_else(|| {
-                                                target.path.display().to_string()
-                                            })
+                                            .unwrap_or_else(|| target.path.display().to_string())
                                     } else {
                                         target.path.display().to_string()
                                     };
@@ -1699,10 +1677,9 @@ pub fn run_tui(
         };
 
         match ev {
-            InputEvent::CtrlQ
-            | InputEvent::F10
-            | InputEvent::Char('q')
-            | InputEvent::Char('Q') => break,
+            InputEvent::CtrlQ | InputEvent::F10 | InputEvent::Char('q') | InputEvent::Char('Q') => {
+                break
+            }
             InputEvent::CtrlC => {
                 if !ctrl_c_copy {
                     break;
@@ -2141,8 +2118,7 @@ pub fn run_tui(
                                         None => true,
                                         Some(&(o_sz, o_mt)) => {
                                             !n.is_dir()
-                                                && (n.logical_size != o_sz
-                                                    || n.mtime_secs > o_mt)
+                                                && (n.logical_size != o_sz || n.mtime_secs > o_mt)
                                         }
                                     };
                                     if differs {
@@ -2178,9 +2154,15 @@ pub fn run_tui(
                 let is_de = lang == Lang::De;
                 guard.suspend_and_run(|| {
                     if is_de {
-                        eprintln!("--- k-dirsize Subshell in {} (beenden mit 'exit' oder Strg+D) ---", cur_dir.display());
+                        eprintln!(
+                            "--- k-dirsize Subshell in {} (beenden mit 'exit' oder Strg+D) ---",
+                            cur_dir.display()
+                        );
                     } else {
-                        eprintln!("--- k-dirsize Subshell in {} (type 'exit' or Ctrl+D to return) ---", cur_dir.display());
+                        eprintln!(
+                            "--- k-dirsize Subshell in {} (type 'exit' or Ctrl+D to return) ---",
+                            cur_dir.display()
+                        );
                     }
                     let _ = ProcessCommand::new(&shell).current_dir(&cur_dir).status();
                 });
@@ -2240,11 +2222,9 @@ pub fn run_tui(
                     },
                     (_, None) => {
                         status_msg = if lang == Lang::De {
-                            "Für Symlink (L) Zielordner setzen (z) oder Split öffnen (F9)."
-                                .into()
+                            "Für Symlink (L) Zielordner setzen (z) oder Split öffnen (F9).".into()
                         } else {
-                            "Set a target folder (z) or open split (F9) to create a symlink."
-                                .into()
+                            "Set a target folder (z) or open split (F9) to create a symlink.".into()
                         };
                     }
                     _ => {}
@@ -2261,8 +2241,7 @@ pub fn run_tui(
                     };
                     (sp, t)
                 };
-                if let Some(p) = single_path.filter(|p| p.is_file() && is_supported_archive(p))
-                {
+                if let Some(p) = single_path.filter(|p| p.is_file() && is_supported_archive(p)) {
                     let default_dest = other_pane_dir.clone().unwrap_or_else(|| {
                         let stem = p
                             .file_stem()
@@ -2342,8 +2321,8 @@ pub fn run_tui(
             InputEvent::PageDown => {
                 let pane = panes[active_pane].as_mut().unwrap();
                 let total = pane.total_items();
-                pane.cursor = (pane.cursor + active_list_h.saturating_sub(2))
-                    .min(total.saturating_sub(1));
+                pane.cursor =
+                    (pane.cursor + active_list_h.saturating_sub(2)).min(total.saturating_sub(1));
             }
             InputEvent::Home | InputEvent::Char('g') => {
                 panes[active_pane].as_mut().unwrap().cursor = 0;
@@ -2391,14 +2370,11 @@ pub fn run_tui(
                     if clicked_idx < total {
                         if !switched_pane && clicked_idx == pane.cursor {
                             if pane.tab == Tab::Details {
-                                if let Some(r) =
-                                    pane.vm.visible_rows().get(pane.cursor).copied()
-                                {
+                                if let Some(r) = pane.vm.visible_rows().get(pane.cursor).copied() {
                                     if r.is_dir && r.has_children {
                                         let _ = pane.vm.dispatch(Command::ToggleExpand(r.id));
                                     } else if !r.is_dir {
-                                        if let Some(p) =
-                                            pane.vm.store().map(|s| s.full_path(r.id))
+                                        if let Some(p) = pane.vm.store().map(|s| s.full_path(r.id))
                                         {
                                             match read_file_preview(&p, 64 * 1024) {
                                                 Ok(prev) => {
@@ -2482,9 +2458,7 @@ pub fn run_tui(
                     if let Some(&fid) = pane.top_files_cache.get(pane.cursor) {
                         let _ = pane.vm.dispatch(Command::RevealNode(fid));
                         pane.tab = Tab::Details;
-                        if let Some(pos) =
-                            pane.vm.visible_rows().iter().position(|r| r.id == fid)
-                        {
+                        if let Some(pos) = pane.vm.visible_rows().iter().position(|r| r.id == fid) {
                             pane.cursor = pos;
                         }
                     }
@@ -2619,8 +2593,7 @@ pub fn run_tui(
                             .copied()
                             .and_then(|fid| {
                                 pane.vm.store().map(|s| {
-                                    let pid =
-                                        s.get(fid).map(|n| n.parent).filter(|p| p.is_some());
+                                    let pid = s.get(fid).map(|n| n.parent).filter(|p| p.is_some());
                                     (s.full_path(fid), pid)
                                 })
                             })
@@ -2771,22 +2744,22 @@ pub fn run_tui(
             InputEvent::Char('r') | InputEvent::CtrlR => {
                 let pane = panes[active_pane].as_mut().unwrap();
                 if pane.tab == Tab::Details {
-                    let target =
-                        pane.vm
-                            .visible_rows()
-                            .get(pane.cursor)
-                            .copied()
-                            .and_then(|row| {
-                                if row.is_dir {
-                                    Some(row.id)
-                                } else {
-                                    pane.vm
-                                        .store()
-                                        .and_then(|s| s.get(row.id))
-                                        .map(|n| n.parent)
-                                        .filter(|p| p.is_some())
-                                }
-                            });
+                    let target = pane
+                        .vm
+                        .visible_rows()
+                        .get(pane.cursor)
+                        .copied()
+                        .and_then(|row| {
+                            if row.is_dir {
+                                Some(row.id)
+                            } else {
+                                pane.vm
+                                    .store()
+                                    .and_then(|s| s.get(row.id))
+                                    .map(|n| n.parent)
+                                    .filter(|p| p.is_some())
+                            }
+                        });
                     if let Some(dir_id) = target {
                         let anchor = capture_cursor_anchor(
                             &mut pane.vm,
@@ -2887,8 +2860,7 @@ pub fn run_tui(
                     descending: desc,
                 });
                 let arrow = if desc { "▼" } else { "▲" };
-                status_msg =
-                    format!("Sort: {} {arrow}  (s: Spalte)", sort_key_label(key, lang));
+                status_msg = format!("Sort: {} {arrow}  (s: Spalte)", sort_key_label(key, lang));
             }
             InputEvent::Char('E') => {
                 let pane = panes[active_pane].as_mut().unwrap();

@@ -21,6 +21,17 @@ impl DirectorySizeApp {
         }
     }
 
+    /// While a scan is still running the tree is a partial copy: file operations wait until
+    /// it is done (the next copy would otherwise bring removed entries back).
+    pub(super) fn block_while_live_scan(&mut self) -> bool {
+        if self.vm.is_live_partial() {
+            let tr = self.settings.lang.strings();
+            self.status_toast = Some((tr.live_partial_hint.to_string(), true));
+            return true;
+        }
+        false
+    }
+
     pub(super) fn start_scan(&mut self, path: PathBuf) {
         self.start_scan_with(path, true);
     }
@@ -124,6 +135,7 @@ impl DirectorySizeApp {
 
     pub(super) fn fresh_vm(&self) -> ViewModel {
         let mut vm = ViewModel::default();
+        vm.set_live_scan(true);
         let _ = vm.dispatch(Command::SetSizeMode(self.settings.percent_mode));
         let _ = vm.dispatch(
             self.settings
@@ -418,7 +430,12 @@ impl DirectorySizeApp {
         let _ = self.vm.dispatch(Command::Select(Some(id)));
     }
 
-    pub(super) fn select_range_in_list(&mut self, ordered: &[NodeId], target_id: NodeId, keep_existing: bool) {
+    pub(super) fn select_range_in_list(
+        &mut self,
+        ordered: &[NodeId],
+        target_id: NodeId,
+        keep_existing: bool,
+    ) {
         let Some(end_idx) = ordered.iter().position(|&x| x == target_id) else {
             self.select_single(target_id);
             return;
@@ -510,6 +527,9 @@ impl DirectorySizeApp {
     }
 
     pub(super) fn trigger_trash_nodes(&mut self, ids: Vec<NodeId>) {
+        if self.block_while_live_scan() {
+            return;
+        }
         let tr = self.settings.lang.strings();
         let deduped = match self.vm.store() {
             Some(store) => store.dedup_selection(&ids),
@@ -724,6 +744,9 @@ impl DirectorySizeApp {
     }
 
     pub(super) fn confirm_permanent_delete(&mut self) {
+        if self.block_while_live_scan() {
+            return;
+        }
         let tr = self.settings.lang.strings();
         let Some(pending) = self.pending_perm_delete.take() else {
             return;
@@ -807,6 +830,9 @@ impl DirectorySizeApp {
     }
 
     pub(super) fn trigger_move_nodes(&mut self, ids: Vec<NodeId>, slot_idx: Option<usize>) {
+        if self.block_while_live_scan() {
+            return;
+        }
         let tr = self.settings.lang.strings();
         let deduped = match self.vm.store() {
             Some(store) => store.dedup_selection(&ids),
@@ -960,6 +986,9 @@ impl DirectorySizeApp {
     }
 
     pub(super) fn trigger_copy_nodes(&mut self, ids: Vec<NodeId>, slot_idx: Option<usize>) {
+        if self.block_while_live_scan() {
+            return;
+        }
         let tr = self.settings.lang.strings();
         let deduped = match self.vm.store() {
             Some(store) => store.dedup_selection(&ids),
@@ -1162,6 +1191,12 @@ impl DirectorySizeApp {
             self.right_active = false;
             return;
         }
+        if self.secondary_pane.is_none() && self.vm.is_busy() {
+            // Would read the same folders a second time, blocking the window.
+            let tr = self.settings.lang.strings();
+            self.status_toast = Some((tr.split_after_scan.to_string(), true));
+            return;
+        }
         if self.secondary_pane.is_none() {
             let start = self
                 .active_move_target()
@@ -1170,7 +1205,22 @@ impl DirectorySizeApp {
                 .or_else(|| self.vm.store().map(|s| s.full_path(self.nav_dir)))
                 .unwrap_or_else(|| PathBuf::from(self.path_input.trim()));
             let opts = self.scan_options();
-            match SecondaryPane::open(start, &opts, self.pane_setup()) {
+            // Folder already in the left tree: reuse that scan instead of reading it again
+            // (an F9 on `C:\` used to scan the whole drive a second time, blocking the window).
+            let reused = (!self.vm.is_busy())
+                .then(|| self.vm.store())
+                .flatten()
+                .and_then(|s| {
+                    let id = s
+                        .find_node_by_path(&start)
+                        .filter(|&id| s.get(id).is_some_and(|n| n.is_dir() && !n.is_deleted()))?;
+                    Some((s.clone(), id))
+                });
+            let opened = match reused {
+                Some((store, dir)) => Ok(SecondaryPane::from_store(store, dir, self.pane_setup())),
+                None => SecondaryPane::open(start, &opts, self.pane_setup()),
+            };
+            match opened {
                 Ok(sp) => self.secondary_pane = Some(sp),
                 Err(e) => {
                     self.status_toast = Some((e, true));
@@ -1223,6 +1273,9 @@ impl DirectorySizeApp {
     }
 
     pub(super) fn trigger_move_to_dir(&mut self, ids: Vec<NodeId>, target_dir: PathBuf) {
+        if self.block_while_live_scan() {
+            return;
+        }
         let tr = self.settings.lang.strings();
         let deduped = match self.vm.store() {
             Some(store) => store.dedup_selection(&ids),
@@ -1282,6 +1335,9 @@ impl DirectorySizeApp {
     }
 
     pub(super) fn trigger_copy_to_dir(&mut self, ids: Vec<NodeId>, target_dir: PathBuf) {
+        if self.block_while_live_scan() {
+            return;
+        }
         let tr = self.settings.lang.strings();
         let deduped = match self.vm.store() {
             Some(store) => store.dedup_selection(&ids),
@@ -1347,6 +1403,9 @@ impl DirectorySizeApp {
     }
 
     pub(super) fn open_mkdir_prompt(&mut self) {
+        if self.block_while_live_scan() {
+            return;
+        }
         let is_de = self.settings.lang == Lang::De;
         let dir = self.current_nav_dir_path();
         self.prompt_modal = Some(GuiPromptModal {
@@ -1365,6 +1424,9 @@ impl DirectorySizeApp {
     }
 
     pub(super) fn open_rename_prompt(&mut self, id: NodeId) {
+        if self.block_while_live_scan() {
+            return;
+        }
         if id == NodeId::ROOT {
             return;
         }

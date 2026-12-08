@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 publish.workspace = true
 authors.workspace = true
 description = "Moderne, schlanke Desktop-GUI (eframe/egui Glow, 60+ FPS virtueller Baum & Treemap) für K-LANI DirectorySize"

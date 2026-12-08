@@ -3,6 +3,8 @@ pub mod linux_iouring;
 #[cfg(target_os = "linux")]
 pub mod linux_posix;
 pub mod portable;
+#[cfg(windows)]
+pub mod windows;
 
 use std::path::{Path, PathBuf};
 

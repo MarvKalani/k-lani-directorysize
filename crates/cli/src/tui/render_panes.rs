@@ -137,12 +137,7 @@ pub(super) fn draw_dual_frame(
     );
 }
 
-fn format_dual_pane_title(
-    pane: &PaneState,
-    is_active: bool,
-    width: usize,
-    lang: Lang,
-) -> String {
+fn format_dual_pane_title(pane: &PaneState, is_active: bool, width: usize, lang: Lang) -> String {
     let tab_tag = match (pane.tab, lang) {
         (Tab::Details, _) => "",
         (Tab::TopFiles, Lang::De) => "[Top] ",
@@ -723,9 +718,7 @@ pub(super) fn draw_bottom_chrome(
             (PendingAfterTarget::Filter, Lang::De) => {
                 "Live-Filter (leer = zurücksetzen): ".to_string()
             }
-            (PendingAfterTarget::Filter, Lang::En) => {
-                "Live filter (empty = clear): ".to_string()
-            }
+            (PendingAfterTarget::Filter, Lang::En) => "Live filter (empty = clear): ".to_string(),
             (PendingAfterTarget::TreeSearch, Lang::De) => {
                 "Baum-Suche (Name oder Muster wie *.log): ".to_string()
             }
@@ -765,9 +758,7 @@ pub(super) fn draw_bottom_chrome(
             (PendingAfterTarget::ExtractArchive(_), Lang::De) => {
                 "Archiv entpacken nach: ".to_string()
             }
-            (PendingAfterTarget::ExtractArchive(_), Lang::En) => {
-                "Extract archive to: ".to_string()
-            }
+            (PendingAfterTarget::ExtractArchive(_), Lang::En) => "Extract archive to: ".to_string(),
             (PendingAfterTarget::CreateArchive { .. }, Lang::De) => {
                 "Archiv erstellen (.tar.gz / .zip): ".to_string()
             }
@@ -973,7 +964,9 @@ pub(super) fn draw_bottom_chrome(
                 } else {
                     format!(
                         "  |  {st}  |  {}",
-                        dirsize_core::sanitize_terminal_text(target_badge.trim_end_matches("  |  "))
+                        dirsize_core::sanitize_terminal_text(
+                            target_badge.trim_end_matches("  |  ")
+                        )
                     )
                 }
             } else if !parent_str.is_empty() {
@@ -982,11 +975,16 @@ pub(super) fn draw_bottom_chrome(
                 } else {
                     format!(
                         "  ·  {parent_str}  |  {}",
-                        dirsize_core::sanitize_terminal_text(target_badge.trim_end_matches("  |  "))
+                        dirsize_core::sanitize_terminal_text(
+                            target_badge.trim_end_matches("  |  ")
+                        )
                     )
                 }
             } else if !target_badge.is_empty() {
-                format!("  |  {}", dirsize_core::sanitize_terminal_text(target_badge.trim_end_matches("  |  ")))
+                format!(
+                    "  |  {}",
+                    dirsize_core::sanitize_terminal_text(target_badge.trim_end_matches("  |  "))
+                )
             } else {
                 String::new()
             };
@@ -1003,7 +1001,10 @@ pub(super) fn draw_bottom_chrome(
                 } else if !status_msg.is_empty() {
                     truncate_chars(&suffix_raw, rem).trim_end().to_string()
                 } else if rem > 6 {
-                    format!("  ·  {}", truncate_path_left(&parent_str, rem.saturating_sub(5)))
+                    format!(
+                        "  ·  {}",
+                        truncate_path_left(&parent_str, rem.saturating_sub(5))
+                    )
                 } else {
                     String::new()
                 };

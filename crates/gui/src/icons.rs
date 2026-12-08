@@ -18,6 +18,8 @@ pub enum Icon {
     Drive,
     Scan,
     Stop,
+    Pause,
+    Play,
     OpenExternal,
     Copy,
     Filter,
@@ -170,6 +172,19 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Stop => {
             let r = Rect::from_min_max(pt(6.0, 6.0), pt(18.0, 18.0));
             painter.rect_filled(r, CornerRadius::same(2), color);
+        }
+        Icon::Pause => {
+            for x in [6.5, 13.5] {
+                let r = Rect::from_min_max(pt(x, 5.5), pt(x + 4.0, 18.5));
+                painter.rect_filled(r, CornerRadius::same(1), color);
+            }
+        }
+        Icon::Play => {
+            painter.add(Shape::convex_polygon(
+                vec![pt(7.0, 5.0), pt(19.0, 12.0), pt(7.0, 19.0)],
+                color,
+                Stroke::NONE,
+            ));
         }
         Icon::OpenExternal => {
             painter.add(Shape::line(

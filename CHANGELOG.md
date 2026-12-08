@@ -4,6 +4,17 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+## [0.1.2612085] – Schneller Windows-Scan, NTFS-MFT-Modus, Live-Baum mit Pause/Stopp, macOS-App
+
+### Verbessert
+- **Windows-Scan:** Eigenes Backend mit `FindFirstFileExW` (`FindExInfoBasic`, `LARGE_FETCH`): Größe, Datum und Typ kommen direkt aus der Ordnerliste, keine Datei wird mehr einzeln geöffnet (vorher ein `CreateFileW` plus Virenscanner-Prüfung pro Datei). „Belegt“ wird auf die Clustergröße gerundet, nur in der Cloud liegende OneDrive-Dateien zählen 0 Bytes
+- **NTFS-MFT-Modus (Windows, als Administrator, ganzes Laufwerk):** liest die Master File Table in einem Durchgang statt Ordner für Ordner. Ohne Adminrechte, auf anderen Dateisystemen oder bei unbekanntem Aufbau wird automatisch normal gescannt. Mit `mkntfs`/`ntfs-3g`-Abbildern getestet (4K-Sektoren, 512-Byte- bis 64-KiB-Cluster) und gegen beschädigte MFTs abgesichert
+- **Live-Baum:** Der Baum baut sich während des Scans sichtbar auf und lässt sich schon durchsehen; aufgeklappte Ordner und Auswahl bleiben erhalten
+- **Pause / Weiter / Stopp:** Stopp behält das Teilergebnis („Scan gestoppt, Teilergebnis“). Löschen, Verschieben und Umbenennen warten, bis der Scan fertig ist
+- **F9 (zweites Panel):** übernimmt den Ordner aus dem bereits gescannten Baum, statt ihn im GUI-Thread neu einzulesen; während eines laufenden Scans erscheint ein Hinweis statt eines Einfrierens
+- **macOS:** Die Desktop-App kommt als signierte, notarisierte und „gestaplte“ `K-LANI DirectorySize.app` mit Icon; Gatekeeper lässt sie per Doppelklick starten (ein nacktes Programm wurde abgelehnt). `k-dirsize` findet die GUI in der App
+- **README:** Abschnitt „Sync folders“ mit Haftungsausschluss
+
 ## [0.1.2612084] – Apple Developer ID Signierung & Notarisierung, TUI-Dateinamen-Fußzeile, ClamAV & Gitleaks
 
 ### Verbessert

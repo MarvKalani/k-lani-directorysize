@@ -88,7 +88,10 @@ mod imp {
     }
 
     fn reject_control_chars(p: &Path) -> Result<(), String> {
-        if p.to_string_lossy().chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
+        if p.to_string_lossy()
+            .chars()
+            .any(|c| matches!(c, '\n' | '\r' | '\0'))
+        {
             return Err("Programmpfad enthält unzulässige Steuerzeichen.".into());
         }
         Ok(())

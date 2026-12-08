@@ -7,15 +7,6 @@ mod render_panes;
 #[cfg(any(unix, windows))]
 mod term;
 
-use render_overlays::{
-    draw_bookmarks_frame, draw_editor_frame, draw_help_frame, draw_preview_frame,
-    draw_search_frame, draw_settings_frame, editor_visual_rows, preview_total_lines,
-};
-use render_panes::{draw_dual_frame, draw_frame};
-use term::{
-    clipboard_copy, clipboard_paste, open_external_detached, read_event, terminal_size,
-    InputEvent, RawTerminalGuard,
-};
 use dirsize_core::{
     apply_chmod, create_archive, create_symlink_in_dir, extract_archive, format_unix_mode,
     is_supported_archive, read_file_preview, rename_entry, save_shared_settings_patch,
@@ -25,12 +16,20 @@ use dirsize_core::{
 };
 use dirsize_scanner::{BackendKind, ScanErrorEntry, ScanOptions};
 use dirsize_viewmodel::{Command, CommandOutcome, DefaultSort, SizeMode, SortKey, ViewModel};
+use render_overlays::{
+    draw_bookmarks_frame, draw_editor_frame, draw_help_frame, draw_preview_frame,
+    draw_search_frame, draw_settings_frame, editor_visual_rows, preview_total_lines,
+};
+use render_panes::{draw_dual_frame, draw_frame};
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::Duration;
-
+use term::{
+    clipboard_copy, clipboard_paste, open_external_detached, read_event, terminal_size, InputEvent,
+    RawTerminalGuard,
+};
 
 #[derive(Copy, Clone, Eq, PartialEq)]
 enum Lang {
@@ -277,18 +276,18 @@ impl PaneState {
             path: path.clone(),
             options: scan_opts.clone(),
         })?;
-        let (backend_name, threads_used, scan_elapsed, total_errors, error_samples) =
-            match outcome {
-                CommandOutcome::Scanned {
-                    backend,
-                    threads,
-                    elapsed,
-                    errors,
-                    error_samples,
-                    ..
-                } => (backend, threads, elapsed, errors, error_samples),
-                _ => unreachable!(),
-            };
+        let (backend_name, threads_used, scan_elapsed, total_errors, error_samples) = match outcome
+        {
+            CommandOutcome::Scanned {
+                backend,
+                threads,
+                elapsed,
+                errors,
+                error_samples,
+                ..
+            } => (backend, threads, elapsed, errors, error_samples),
+            _ => unreachable!(),
+        };
         let mut pane = Self {
             vm,
             root_path: path,
@@ -387,7 +386,6 @@ impl PaneState {
     }
 }
 
-
 fn load_tui_prefs() -> TuiPrefs {
     let mut default_mode = "auto".to_string();
     let mut lang = detect_lang();
@@ -402,8 +400,7 @@ fn load_tui_prefs() -> TuiPrefs {
     let mut move_targets = Vec::new();
     let mut active_move_target = 0usize;
     let mut bookmarks = Vec::new();
-    let parse_b =
-        |v: &str| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes");
+    let parse_b = |v: &str| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes");
     if let Some(path) = settings_conf_path() {
         if let Ok(content) = std::fs::read_to_string(path) {
             for line in content.lines() {
@@ -486,7 +483,6 @@ fn load_tui_prefs() -> TuiPrefs {
     }
 }
 
-
 fn detect_lang() -> Lang {
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(var) {
@@ -538,7 +534,6 @@ fn fmt_int(n: u64, lang: Lang) -> String {
     }
     out
 }
-
 
 fn fmt_date(unix_secs: i64, lang: Lang) -> String {
     if unix_secs <= 0 {
@@ -860,7 +855,6 @@ fn current_dir_path_for_cursor(
     fallback.clone()
 }
 
-
 fn expand_tilde_path(raw: &str) -> PathBuf {
     dirsize_core::expand_tilde_path(raw)
 }
@@ -874,7 +868,6 @@ pub fn run_tui(
 ) -> Result<(), String> {
     event_loop::run_tui(path, backend, threads, one_file_system)
 }
-
 
 #[cfg(not(any(unix, windows)))]
 pub fn run_tui(

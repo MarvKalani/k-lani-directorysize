@@ -120,6 +120,9 @@ fn has_graphical_display() -> bool {
     }
 }
 
+#[cfg(target_os = "macos")]
+const MACOS_APP: &str = "K-LANI DirectorySize.app";
+
 fn find_gui_binary() -> Option<PathBuf> {
     let exe_name = if cfg!(windows) {
         "k-dirsize-gui.exe"
@@ -141,6 +144,28 @@ fn find_gui_binary() -> Option<PathBuf> {
                 if sibling.is_file() {
                     return Some(sibling);
                 }
+            }
+        }
+        // macOS-Release: die GUI liegt als signierte App neben dem CLI-Binary
+        #[cfg(target_os = "macos")]
+        if let Some(dir) = cur.parent() {
+            let in_app = dir.join(MACOS_APP).join("Contents/MacOS").join(exe_name);
+            if in_app.is_file() {
+                return Some(in_app);
+            }
+        }
+    }
+    // macOS: in den Programme-Ordner verschobene App
+    #[cfg(target_os = "macos")]
+    {
+        let mut roots = vec![PathBuf::from("/Applications")];
+        if let Some(home) = std::env::var_os("HOME") {
+            roots.push(PathBuf::from(home).join("Applications"));
+        }
+        for root in roots {
+            let in_app = root.join(MACOS_APP).join("Contents/MacOS").join(exe_name);
+            if in_app.is_file() {
+                return Some(in_app);
             }
         }
     }

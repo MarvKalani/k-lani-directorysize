@@ -79,8 +79,7 @@ impl RawTerminalGuard {
             }
             let orig = orig.assume_init();
             let mut raw = orig;
-            raw.c_iflag &=
-                !(libc::IXON | libc::ICRNL | libc::BRKINT | libc::INPCK | libc::ISTRIP);
+            raw.c_iflag &= !(libc::IXON | libc::ICRNL | libc::BRKINT | libc::INPCK | libc::ISTRIP);
             raw.c_lflag &= !(libc::ECHO | libc::ICANON | libc::ISIG | libc::IEXTEN);
             raw.c_cflag |= libc::CS8;
             raw.c_cc[libc::VMIN] = 1;
@@ -90,9 +89,8 @@ impl RawTerminalGuard {
             }
             let mut out = io::stdout();
             // Alternate Screen + Cursor verstecken + SGR Mouse + Bracketed Paste aktivieren
-            let _ = out.write_all(
-                b"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[2J\x1b[H",
-            );
+            let _ = out
+                .write_all(b"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[2J\x1b[H");
             let _ = out.flush();
             Ok(Self { orig })
         }
@@ -103,25 +101,22 @@ impl RawTerminalGuard {
     pub(super) fn suspend_and_run<F: FnOnce()>(&self, f: F) {
         unsafe {
             let mut out = io::stdout();
-            let _ =
-                out.write_all(b"\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l");
+            let _ = out.write_all(b"\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l");
             let _ = out.flush();
             let _ = libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.orig);
         }
         f();
         unsafe {
             let mut raw = self.orig;
-            raw.c_iflag &=
-                !(libc::IXON | libc::ICRNL | libc::BRKINT | libc::INPCK | libc::ISTRIP);
+            raw.c_iflag &= !(libc::IXON | libc::ICRNL | libc::BRKINT | libc::INPCK | libc::ISTRIP);
             raw.c_lflag &= !(libc::ECHO | libc::ICANON | libc::ISIG | libc::IEXTEN);
             raw.c_cflag |= libc::CS8;
             raw.c_cc[libc::VMIN] = 1;
             raw.c_cc[libc::VTIME] = 0;
             let _ = libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &raw);
             let mut out = io::stdout();
-            let _ = out.write_all(
-                b"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[2J\x1b[H",
-            );
+            let _ = out
+                .write_all(b"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[2J\x1b[H");
             let _ = out.flush();
         }
     }
@@ -132,8 +127,7 @@ impl Drop for RawTerminalGuard {
     fn drop(&mut self) {
         unsafe {
             let mut out = io::stdout();
-            let _ =
-                out.write_all(b"\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l");
+            let _ = out.write_all(b"\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l");
             let _ = out.flush();
             let _ = libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.orig);
         }
@@ -341,20 +335,16 @@ impl RawTerminalGuard {
             let h_out = GetStdHandle(STD_OUTPUT_HANDLE);
             let mut orig_in = 0u32;
             let mut orig_out = 0u32;
-            if GetConsoleMode(h_in, &mut orig_in) == 0
-                || GetConsoleMode(h_out, &mut orig_out) == 0
+            if GetConsoleMode(h_in, &mut orig_in) == 0 || GetConsoleMode(h_out, &mut orig_out) == 0
             {
-                return Err(
-                    "Interaktive TUI benötigt ein echtes Windows-Terminal/Konsole.".into(),
-                );
+                return Err("Interaktive TUI benötigt ein echtes Windows-Terminal/Konsole.".into());
             }
             let orig_in_cp = GetConsoleCP();
             let orig_out_cp = GetConsoleOutputCP();
             let _ = SetConsoleCP(CP_UTF8);
             let _ = SetConsoleOutputCP(CP_UTF8);
 
-            let raw_out =
-                orig_out | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+            let raw_out = orig_out | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
             let _ = SetConsoleMode(h_out, raw_out);
             let raw_in = (orig_in
                 & !(ENABLE_LINE_INPUT
@@ -469,8 +459,7 @@ pub(super) fn read_event() -> Option<InputEvent> {
                 } else if delta < 0 {
                     return Some(InputEvent::MouseWheelDown);
                 }
-            } else if m.event_flags == 0 && (m.button_state & FROM_LEFT_1ST_BUTTON_PRESSED) != 0
-            {
+            } else if m.event_flags == 0 && (m.button_state & FROM_LEFT_1ST_BUTTON_PRESSED) != 0 {
                 let col = (m.pos.x.max(0) as usize) + 1;
                 let row = (m.pos.y.max(0) as usize) + 1;
                 return Some(InputEvent::MouseClick { col, row });
@@ -787,8 +776,7 @@ pub(super) fn read_event() -> Option<InputEvent> {
 }
 
 fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
@@ -867,7 +855,6 @@ pub(super) fn clipboard_paste(internal: &str) -> String {
     internal.to_string()
 }
 
-
 pub(super) fn open_external_detached(path: &std::path::Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -905,7 +892,6 @@ pub(super) fn open_external_detached(path: &std::path::Path) -> Result<(), Strin
             .map_err(|e| format!("xdg-open fehlgeschlagen: {e}"))
     }
 }
-
 
 #[cfg(test)]
 mod tests {

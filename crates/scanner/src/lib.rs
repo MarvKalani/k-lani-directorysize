@@ -1,4 +1,5 @@
 pub mod backend;
+pub mod ntfs;
 
 pub use backend::ScanErrorEntry;
 use backend::{DirBatch, FsBackend};
@@ -73,11 +74,59 @@ pub struct ScanProgress {
     pub errors: AtomicU64,
     pub finished: AtomicBool,
     pub cancelled: AtomicBool,
+    /// Workers stop taking new folders while set (the folder in progress is finished first).
+    pub paused: AtomicBool,
+    /// Set by the UI: the next worker that commits a folder copies the partial tree into `snapshot`.
+    pub snapshot_wanted: AtomicBool,
+    pub snapshot: Mutex<Option<TreeStore>>,
+    /// How long the last snapshot copy took (µs), so the UI can space out its requests.
+    pub snapshot_cost_us: AtomicU64,
 }
 
 impl ScanProgress {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    /// Asks the scanner for a copy of the tree scanned so far (picked up with `take_snapshot`).
+    pub fn request_snapshot(&self) {
+        self.snapshot_wanted.store(true, Ordering::Release);
+    }
+
+    pub fn take_snapshot(&self) -> Option<TreeStore> {
+        self.snapshot.lock().ok()?.take()
+    }
+
+    /// Blocks while paused; returns `false` once the scan was cancelled.
+    fn wait_while_paused(&self) -> bool {
+        while self.paused.load(Ordering::Relaxed) {
+            if self.cancelled.load(Ordering::Relaxed) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        !self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// Called with the store lock held, right after a folder was committed.
+    fn maybe_snapshot(&self, store: &TreeStore) {
+        if self.snapshot_wanted.swap(false, Ordering::AcqRel) {
+            let t = Instant::now();
+            let copy = store.clone();
+            if let Ok(mut slot) = self.snapshot.lock() {
+                *slot = Some(copy);
+            }
+            self.snapshot_cost_us
+                .store(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
     }
 
     /// Schätzt den laufenden Fortschritt in `0.0..=1.0` (0 Extra-Kosten, lock-frei).
@@ -232,7 +281,14 @@ pub fn resolve_backend(kind: BackendKind) -> Arc<dyn FsBackend> {
         BackendKind::Portable => Arc::new(backend::portable::PortableStdBackend),
     }
 
-    #[cfg(not(target_os = "linux"))]
+    // Windows: native `FindFirstFileExW` listing (no per-file open), `portable` stays selectable.
+    #[cfg(windows)]
+    match kind {
+        BackendKind::Portable => Arc::new(backend::portable::PortableStdBackend),
+        _ => Arc::new(backend::windows::WindowsFindBackend),
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = kind;
         Arc::new(backend::portable::PortableStdBackend)
@@ -282,6 +338,30 @@ pub fn scan_path_with_progress(
         }
         _ => path,
     };
+    // Windows, whole drive, run as administrator: NTFS master file table instead of listing.
+    #[cfg(windows)]
+    if options.backend == BackendKind::Auto {
+        if let Some(store) = backend::windows::try_mft_scan(path, &progress) {
+            progress.finished.store(true, Ordering::Release);
+            return Ok(ScanResult {
+                store,
+                backend_name: "windows-ntfs-mft",
+                threads_used: 1,
+                elapsed: started.elapsed(),
+                errors: 0,
+                error_samples: Vec::new(),
+            });
+        }
+        // Counters may hold a partial read: start over for the folder-by-folder scan.
+        for c in [
+            &progress.files,
+            &progress.dirs,
+            &progress.allocated_bytes,
+            &progress.logical_bytes,
+        ] {
+            c.store(0, Ordering::Relaxed);
+        }
+    }
     let backend = resolve_backend(options.backend);
     let root_meta = backend.stat_root(path)?;
     let root_dev = if options.one_file_system {
@@ -336,7 +416,7 @@ pub fn scan_path_with_progress(
         let mut st = store.lock().unwrap();
 
         while let Some((dir_id, dir_path)) = local_queue.pop_front() {
-            if progress.cancelled.load(Ordering::Relaxed) {
+            if !progress.wait_while_paused() {
                 break;
             }
             worker.scan_dir(&dir_path, root_dev, skip_pseudo, &mut batch);
@@ -357,6 +437,7 @@ pub fn scan_path_with_progress(
                 &progress,
                 &mut local_queue,
             );
+            progress.maybe_snapshot(&st);
             let added_dirs = (local_queue.len() - prev_len) as u64;
             if added_dirs > 0 {
                 progress
@@ -386,6 +467,12 @@ pub fn scan_path_with_progress(
                 let mut child_dirs: Vec<(NodeId, PathBuf)> = Vec::with_capacity(64);
 
                 loop {
+                    if !progress_ref.wait_while_paused() {
+                        let (lock, cvar) = &*work_ref;
+                        lock.lock().unwrap().done = true;
+                        cvar.notify_all();
+                        return;
+                    }
                     let (dir_id, dir_path) = {
                         let (lock, cvar) = &*work_ref;
                         let mut wq = lock.lock().unwrap();
@@ -432,6 +519,7 @@ pub fn scan_path_with_progress(
                             &progress_ref,
                             &mut child_dirs,
                         );
+                        progress_ref.maybe_snapshot(&st);
                     }
 
                     // Entdeckte Unterverzeichnisse einreihen & Worker-Status aktualisieren
@@ -647,6 +735,69 @@ fn bytes_to_os_str(bytes: &[u8]) -> &OsStr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_tree(tag: &str, dirs: usize) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("dirsize-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for d in 0..dirs {
+            let dir = base.join(format!("d{d}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("f.bin"), vec![1u8; 1000]).unwrap();
+        }
+        base
+    }
+
+    #[test]
+    fn pause_holds_workers_and_stop_returns_partial_tree() {
+        let base = temp_tree("pause", 40);
+        for threads in [1, 4] {
+            let progress = Arc::new(ScanProgress::default());
+            progress.set_paused(true);
+            let p2 = Arc::clone(&progress);
+            let b2 = base.clone();
+            let opts = ScanOptions {
+                threads,
+                ..ScanOptions::default()
+            };
+            let h = std::thread::spawn(move || scan_path_with_progress(&b2, &opts, p2));
+            std::thread::sleep(Duration::from_millis(150));
+            assert_eq!(progress.dirs_completed.load(Ordering::Relaxed), 0, "paused");
+            progress.cancel();
+            let res = h
+                .join()
+                .unwrap()
+                .expect("stopped scan still returns a tree");
+            assert_eq!(res.store.root().file_count, 0);
+            assert!(progress.cancelled.load(Ordering::Relaxed));
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn snapshot_is_a_prefix_of_the_final_tree() {
+        let base = temp_tree("snap", 30);
+        for threads in [1, 4] {
+            let progress = Arc::new(ScanProgress::default());
+            progress.request_snapshot();
+            let opts = ScanOptions {
+                threads,
+                ..ScanOptions::default()
+            };
+            let res = scan_path_with_progress(&base, &opts, Arc::clone(&progress)).unwrap();
+            let snap = progress
+                .take_snapshot()
+                .expect("snapshot taken after first folder");
+            assert!(snap.len() <= res.store.len());
+            // Node ids of the copy point at the same entries in the final tree.
+            for i in 0..snap.len() as u32 {
+                let id = NodeId(i);
+                assert_eq!(snap.full_path(id), res.store.full_path(id));
+            }
+            assert_eq!(res.store.root().file_count, 30);
+            assert!(progress.take_snapshot().is_none());
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[cfg(unix)]
     #[test]

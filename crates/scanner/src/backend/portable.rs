@@ -76,7 +76,9 @@ impl WorkerScanner for PortableWorker {
                 continue;
             }
 
-            match fs::symlink_metadata(&child_path) {
+            // `DirEntry::metadata` does not follow symlinks; on Windows it comes straight from
+            // the directory listing (no extra open per file), on Unix it is an `fstatat`.
+            match entry.metadata() {
                 Ok(meta) => {
                     let (allocated, dev) = meta_alloc_and_dev(&meta);
                     let ft = meta.file_type();

@@ -534,6 +534,15 @@ impl TreeStore {
         self.generation = self.generation.wrapping_add(1);
     }
 
+    /// Makes this tree's generation newer than `other` (a later copy of a scan replaces an
+    /// earlier one, and caches keyed on the generation must see the change).
+    #[inline]
+    pub fn ensure_generation_above(&mut self, other: u64) {
+        if self.generation <= other {
+            self.generation = other.wrapping_add(1);
+        }
+    }
+
     #[inline]
     pub fn len(&self) -> usize {
         self.nodes.len()

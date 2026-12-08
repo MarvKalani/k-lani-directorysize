@@ -83,7 +83,6 @@ impl EditorLayoutCache {
     }
 }
 
-
 impl DirectorySizeApp {
     pub(super) fn show_editor_modal(&mut self, ctx: &egui::Context) {
         if self.editor_modal.is_none() {
@@ -915,7 +914,6 @@ impl DirectorySizeApp {
             self.editor_modal = None;
         }
     }
-
 }
 
 /// Byte-Offset des `char_idx`-ten Zeichens (oder `s.len()`).
@@ -925,4 +923,3 @@ pub(super) fn char_to_byte(s: &str, char_idx: usize) -> usize {
         .map(|(b, _)| b)
         .unwrap_or(s.len())
 }
-

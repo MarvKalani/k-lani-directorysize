@@ -836,7 +836,6 @@ impl DirectorySizeApp {
         }
     }
 
-
     pub(super) fn show_top_files_table(&mut self, ui: &mut egui::Ui) {
         self.ensure_lists_cache();
         let pal = self.palette;

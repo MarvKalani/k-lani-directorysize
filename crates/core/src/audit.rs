@@ -79,10 +79,7 @@ pub fn expand_tilde_path(raw: &str) -> PathBuf {
         if let Some(h) = home_dir() {
             return h;
         }
-    } else if let Some(rest) = raw
-        .strip_prefix("~/")
-        .or_else(|| raw.strip_prefix("~\\"))
-    {
+    } else if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
         if let Some(h) = home_dir() {
             return h.join(rest);
         }

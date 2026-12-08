@@ -630,7 +630,13 @@ pub(super) fn draw_bookmarks_frame(
     );
 }
 
-pub(super) fn draw_help_frame(buf: &mut String, cols: usize, rows: usize, lang: Lang, mc: McFeatures) {
+pub(super) fn draw_help_frame(
+    buf: &mut String,
+    cols: usize,
+    rows: usize,
+    lang: Lang,
+    mc: McFeatures,
+) {
     use std::fmt::Write;
     buf.clear();
     buf.push_str("\x1b[H");
@@ -908,9 +914,11 @@ pub(super) fn draw_preview_frame(
             }
             if *truncated {
                 rendered.push(if lang == Lang::De {
-                    " --- Vorschau gekürzt (erste 64 KiB) – drücke 'o' zum vollständigen Öffnen ---".into()
+                    " --- Vorschau gekürzt (erste 64 KiB) – drücke 'o' zum vollständigen Öffnen ---"
+                        .into()
                 } else {
-                    " --- Preview truncated (first 64 KiB) – press 'o' to open externally ---".into()
+                    " --- Preview truncated (first 64 KiB) – press 'o' to open externally ---"
+                        .into()
                 });
             }
         }
@@ -1012,4 +1020,3 @@ pub(super) fn draw_preview_frame(
         truncate_chars(&foot, cols)
     );
 }
-

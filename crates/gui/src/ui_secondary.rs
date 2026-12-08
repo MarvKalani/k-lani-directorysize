@@ -79,7 +79,11 @@ pub(super) struct PaneSetup {
 }
 
 impl SecondaryPane {
-    pub(super) fn open(path: PathBuf, opts: &ScanOptions, setup: PaneSetup) -> Result<Self, String> {
+    pub(super) fn open(
+        path: PathBuf,
+        opts: &ScanOptions,
+        setup: PaneSetup,
+    ) -> Result<Self, String> {
         let mut vm = ViewModel::default();
         let _ = vm.dispatch(Command::SetSizeMode(setup.size_mode));
         let _ = vm.dispatch(setup.sort.command(setup.size_mode));
@@ -99,6 +103,33 @@ impl SecondaryPane {
             view_h: 0.0,
             history: NavHistory::default(),
         })
+    }
+
+    /// Opens the panel on a copy of an existing scan (no disk access), showing folder `dir`.
+    pub(super) fn from_store(
+        store: dirsize_core::TreeStore,
+        dir: NodeId,
+        setup: PaneSetup,
+    ) -> Self {
+        let mut vm = ViewModel::default();
+        let _ = vm.dispatch(Command::SetSizeMode(setup.size_mode));
+        let _ = vm.dispatch(setup.sort.command(setup.size_mode));
+        let root_path = store.root_path().to_path_buf();
+        vm.load_store(store);
+        let mut sp = Self {
+            vm,
+            path_input: String::new(),
+            root_path,
+            nav_dir: dir,
+            selected: None,
+            marked: HashSet::new(),
+            scroll_to_sel: false,
+            scroll_y: 0.0,
+            view_h: 0.0,
+            history: NavHistory::default(),
+        };
+        sp.path_input = sp.current_dir_path().to_string_lossy().into_owned();
+        sp
     }
 
     pub(super) fn location(&self) -> NavPoint {
@@ -740,5 +771,4 @@ impl DirectorySizeApp {
             self.swap_panes();
         }
     }
-
 }

@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 publish.workspace = true
 authors.workspace = true
 description = "Zero-dependency CLI, Benchmark- & KPI-Verifikations-Suite für K-LANI DirectorySize"

@@ -130,8 +130,8 @@ mod linux {
     use super::App;
     use std::collections::HashMap;
     use std::path::Path;
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
+    #[cfg(target_os = "linux")]
+    use std::path::PathBuf;
     use std::process::Command;
 
     fn query(args: &[&str]) -> Option<String> {
