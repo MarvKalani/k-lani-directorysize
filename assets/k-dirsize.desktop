@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=K-LANI DirectorySize
+GenericName=Disk Usage Analyzer
+GenericName[de]=Speicherplatz-Analyse
+Comment=Fast, modular open-source disk usage analyzer in Rust
+Comment[de]=Schnelle, modulare Open-Source-Speicheranalyse in Rust
+Exec=k-dirsize %f
+Icon=k-dirsize
+Terminal=false
+Categories=System;Utility;Filesystem;
+Keywords=disk;space;treesize;baobab;storage;dirsize;
+StartupWMClass=k-dirsize

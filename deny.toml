@@ -1,0 +1,39 @@
+# cargo-deny Konfiguration – wird von .github/workflows/security.yml geprüft.
+[graph]
+all-features = true
+
+[advisories]
+# RustSec-Datenbank: bekannte Sicherheitslücken & ungepflegte Crates
+yanked = "deny"
+ignore = []
+
+[licenses]
+confidence-threshold = 0.9
+# Nur freie, mit `MIT OR Apache-2.0` kompatible Lizenzen
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "ISC",
+  "Zlib",
+  "0BSD",
+  "Unlicense",
+  "Unicode-3.0",
+  # Mitgelieferte egui-Standardschriften (epaint default_fonts)
+  "OFL-1.1",
+  "Ubuntu-font-1.0",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+# Eigene Workspace-Crates referenzieren sich per `path` ohne Versionsangabe
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

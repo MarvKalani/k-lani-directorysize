@@ -1,0 +1,555 @@
+use crate::i18n::Lang;
+use dirsize_core::{McFeatures, MoveTarget};
+use dirsize_scanner::BackendKind;
+use dirsize_viewmodel::{DefaultSort, SizeMode};
+use std::fs;
+use std::path::PathBuf;
+
+/// Einheitensystem für die Größenanzeige.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum SizeUnitStyle {
+    /// 1024er-Basis als KB / MB / GB / TB (klassisch wie TreeSize / Windows)
+    BinaryShort,
+    /// 1024er-Basis als KiB / MiB / GiB / TiB (IEC)
+    BinaryIec,
+    /// 1000er-Basis als kB / MB / GB / TB (SI-Dezimal wie Linux/macOS/SSD-Hersteller)
+    DecimalSi,
+}
+
+impl SizeUnitStyle {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::BinaryShort => "binary_short",
+            Self::BinaryIec => "binary_iec",
+            Self::DecimalSi => "decimal_si",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "binary_short" => Some(Self::BinaryShort),
+            "binary_iec" => Some(Self::BinaryIec),
+            "decimal_si" => Some(Self::DecimalSi),
+            _ => None,
+        }
+    }
+}
+
+/// Standard-Startmodus für das universelle Kommando `k-dirsize`.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum LaunchMode {
+    /// Auf dem Desktop GUI, über SSH/Headless automatisch Terminal-TUI
+    Auto,
+    /// Immer Desktop-GUI starten
+    Gui,
+    /// Immer Terminal-TUI starten (öffnet bei Klick aufs Desktop-Icon automatisch ein Terminal)
+    Tui,
+}
+
+impl LaunchMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Gui => "gui",
+            Self::Tui => "tui",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "auto" => Some(Self::Auto),
+            "gui" => Some(Self::Gui),
+            "tui" => Some(Self::Tui),
+            _ => None,
+        }
+    }
+}
+
+/// Konfigurierbare Heatmap-Farbpalette (Standard: Gelb → Grün).
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum HeatmapPreset {
+    /// Standard: Warmes Gelb (groß) → Ruhiges Grün (klein)
+    YellowGreen,
+    /// Modern kühl: Cyan (groß) → Slate-Blau (klein)
+    CyanBlue,
+    /// Modern violett: Violett (groß) → Indigo (klein)
+    VioletIndigo,
+    /// Klassisch Ampel: Rot (groß) → Gelb → Grün (klein)
+    RedGreen,
+    /// Benutzerdefinierte Start-/Endfarbe per Color-Picker
+    Custom,
+}
+
+impl HeatmapPreset {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::YellowGreen => "yellow_green",
+            Self::CyanBlue => "cyan_blue",
+            Self::VioletIndigo => "violet_indigo",
+            Self::RedGreen => "red_green",
+            Self::Custom => "custom",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "yellow_green" => Some(Self::YellowGreen),
+            "cyan_blue" => Some(Self::CyanBlue),
+            "violet_indigo" => Some(Self::VioletIndigo),
+            "red_green" => Some(Self::RedGreen),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
+/// Persistente Anwendungseinstellungen (Zero-Dependency `key=value` unter `~/.config/k-dirsize/settings.conf`).
+#[derive(Clone, Debug)]
+pub struct AppSettings {
+    pub default_mode: LaunchMode,
+    pub lang: Lang,
+    pub dark_mode: bool,
+    pub size_unit_style: SizeUnitStyle,
+    pub percent_mode: SizeMode,
+    pub heatmap_preset: HeatmapPreset,
+    pub heatmap_high: [u8; 3],
+    pub heatmap_low: [u8; 3],
+    pub backend: BackendKind,
+    pub threads: usize, // 0 = Auto
+    pub one_file_system: bool,
+    pub skip_pseudo_fs: bool,
+    pub show_col_logical: bool,
+    pub show_col_allocated: bool,
+    pub show_col_files: bool,
+    pub show_col_dirs: bool,
+    pub show_col_percent: bool,
+    pub show_col_mtime: bool,
+    pub show_name_inline_bar: bool,
+    pub ctrl_c_copy: bool,
+    pub editor_line_numbers: bool,
+    pub editor_word_wrap: bool,
+    pub name_col_width: Option<f32>,
+    pub audit_log_enabled: bool,
+    /// Start-Sortierung beider Panels.
+    pub default_sort: DefaultSort,
+    /// Beim Start direkt die Split-Ansicht (F9) öffnen.
+    pub start_split: bool,
+    /// Schnellzugriff (angeheftete Ordner = `bookmarks`) in der Seitenleiste zeigen.
+    pub show_quick_access: bool,
+    /// Geöffneten Ordner auf Änderungen von außen beobachten und automatisch aktualisieren.
+    pub live_refresh: bool,
+    pub mc_features: McFeatures,
+    pub move_targets: Vec<MoveTarget>,
+    pub active_move_target: usize,
+    pub bookmarks: Vec<MoveTarget>,
+}
+
+/// Erkennt beim Erststart automatisch die System-Sprache (`de_*` → DE, sonst internationaler Standard EN).
+pub fn detect_system_lang() -> Lang {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() && trimmed != "c" && trimmed != "posix" {
+                return if trimmed.starts_with("de") {
+                    Lang::De
+                } else {
+                    Lang::En
+                };
+            }
+        }
+    }
+    Lang::En
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            default_mode: LaunchMode::Auto,
+            lang: detect_system_lang(),
+            dark_mode: true,
+            size_unit_style: SizeUnitStyle::BinaryShort,
+            percent_mode: SizeMode::Allocated,
+            heatmap_preset: HeatmapPreset::YellowGreen,
+            heatmap_high: [250, 204, 21], // #FACC15 warmes Gelb
+            heatmap_low: [34, 197, 94],   // #22C55E ruhiges Grün
+            backend: BackendKind::Auto,
+            threads: 0,
+            one_file_system: true,
+            skip_pseudo_fs: true,
+            show_col_logical: true,
+            show_col_allocated: true,
+            show_col_files: true,
+            show_col_dirs: true,
+            show_col_percent: true,
+            show_col_mtime: true,
+            show_name_inline_bar: false,
+            ctrl_c_copy: true,
+            editor_line_numbers: true,
+            editor_word_wrap: false,
+            name_col_width: None,
+            audit_log_enabled: true,
+            default_sort: DefaultSort::Size,
+            start_split: false,
+            show_quick_access: true,
+            live_refresh: true,
+            mc_features: McFeatures::all(),
+            move_targets: Vec::new(),
+            active_move_target: 0,
+            bookmarks: Vec::new(),
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn config_path() -> Option<PathBuf> {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+            if !xdg.is_empty() {
+                return Some(PathBuf::from(xdg).join("k-dirsize/settings.conf"));
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.is_empty() {
+                return Some(PathBuf::from(home).join(".config/k-dirsize/settings.conf"));
+            }
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            if !appdata.is_empty() {
+                return Some(PathBuf::from(appdata).join("k-dirsize/settings.conf"));
+            }
+        }
+        None
+    }
+
+    pub fn load() -> Self {
+        let mut s = Self::default();
+        let Some(path) = Self::config_path() else {
+            return s;
+        };
+        let Ok(content) = fs::read_to_string(path) else {
+            return s;
+        };
+        for line in content.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let k = k.trim();
+            let v = v.trim();
+            match k {
+                "default_mode" => {
+                    if let Some(m) = LaunchMode::parse(v) {
+                        s.default_mode = m;
+                    }
+                }
+                "lang" => {
+                    s.lang = if v.eq_ignore_ascii_case("en") {
+                        Lang::En
+                    } else {
+                        Lang::De
+                    };
+                }
+                "dark_mode" => s.dark_mode = parse_bool(v, s.dark_mode),
+                "size_unit_style" => {
+                    if let Some(u) = SizeUnitStyle::parse(v) {
+                        s.size_unit_style = u;
+                    }
+                }
+                "percent_mode" => {
+                    s.percent_mode = if v == "logical" {
+                        SizeMode::Logical
+                    } else {
+                        SizeMode::Allocated
+                    };
+                }
+                "heatmap_preset" => {
+                    if let Some(p) = HeatmapPreset::parse(v) {
+                        s.heatmap_preset = p;
+                    }
+                }
+                "heatmap_high" => {
+                    if let Some(rgb) = parse_hex_rgb(v) {
+                        s.heatmap_high = rgb;
+                    }
+                }
+                "heatmap_low" => {
+                    if let Some(rgb) = parse_hex_rgb(v) {
+                        s.heatmap_low = rgb;
+                    }
+                }
+                "backend" => {
+                    if let Some(b) = BackendKind::parse(v) {
+                        s.backend = b;
+                    }
+                }
+                "threads" => {
+                    if let Ok(n) = v.parse::<usize>() {
+                        s.threads = n.min(32);
+                    }
+                }
+                "one_file_system" => s.one_file_system = parse_bool(v, s.one_file_system),
+                "skip_pseudo_fs" => s.skip_pseudo_fs = parse_bool(v, s.skip_pseudo_fs),
+                "show_col_logical" => s.show_col_logical = parse_bool(v, s.show_col_logical),
+                "show_col_allocated" => s.show_col_allocated = parse_bool(v, s.show_col_allocated),
+                "show_col_files" => s.show_col_files = parse_bool(v, s.show_col_files),
+                "show_col_dirs" => s.show_col_dirs = parse_bool(v, s.show_col_dirs),
+                "show_col_percent" => s.show_col_percent = parse_bool(v, s.show_col_percent),
+                "show_col_mtime" => s.show_col_mtime = parse_bool(v, s.show_col_mtime),
+                "show_name_inline_bar" => {
+                    s.show_name_inline_bar = parse_bool(v, s.show_name_inline_bar)
+                }
+                "ctrl_c_copy" => s.ctrl_c_copy = parse_bool(v, s.ctrl_c_copy),
+                "editor_line_numbers" => {
+                    s.editor_line_numbers = parse_bool(v, s.editor_line_numbers)
+                }
+                "editor_word_wrap" => s.editor_word_wrap = parse_bool(v, s.editor_word_wrap),
+                "name_col_width" => {
+                    if let Ok(w) = v.parse::<f32>() {
+                        if w >= 120.0 && w <= 1600.0 {
+                            s.name_col_width = Some(w);
+                        }
+                    }
+                }
+                "audit_log_enabled" => s.audit_log_enabled = parse_bool(v, s.audit_log_enabled),
+                "default_sort" => {
+                    if let Some(d) = DefaultSort::parse(v) {
+                        s.default_sort = d;
+                    }
+                }
+                "start_split" => s.start_split = parse_bool(v, s.start_split),
+                "quick_access" => s.show_quick_access = parse_bool(v, s.show_quick_access),
+                "live_refresh" => s.live_refresh = parse_bool(v, s.live_refresh),
+                "feat_file_ops" => s.mc_features.file_ops = parse_bool(v, s.mc_features.file_ops),
+                "feat_search_filter" => {
+                    s.mc_features.search_filter = parse_bool(v, s.mc_features.search_filter)
+                }
+                "feat_batch_select" => {
+                    s.mc_features.batch_select = parse_bool(v, s.mc_features.batch_select)
+                }
+                "feat_shell_tools" => {
+                    s.mc_features.shell_tools = parse_bool(v, s.mc_features.shell_tools)
+                }
+                "feat_pro_extras" => {
+                    s.mc_features.pro_extras = parse_bool(v, s.mc_features.pro_extras)
+                }
+                "active_move_target" => {
+                    if let Ok(idx) = v.parse::<usize>() {
+                        s.active_move_target = idx;
+                    }
+                }
+                "move_target" => {
+                    if let Some(t) = MoveTarget::from_config_value(v) {
+                        s.move_targets.push(t);
+                    }
+                }
+                "bookmark" => {
+                    if let Some(bm) = MoveTarget::from_config_value(v) {
+                        s.bookmarks.push(bm);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !s.move_targets.is_empty() && s.active_move_target >= s.move_targets.len() {
+            s.active_move_target = 0;
+        }
+        s
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let Some(path) = Self::config_path() else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let backend_str = match self.backend {
+            BackendKind::Auto => "auto",
+            BackendKind::LinuxPosix => "posix",
+            BackendKind::LinuxIoUring => "io-uring",
+            BackendKind::Portable => "portable",
+        };
+        let percent_str = match self.percent_mode {
+            SizeMode::Allocated => "allocated",
+            SizeMode::Logical => "logical",
+        };
+        let mut body = format!(
+            "# K-LANI DirectorySize (k-dirsize) Einstellungen\n\
+             default_mode={}\n\
+             lang={}\n\
+             dark_mode={}\n\
+             size_unit_style={}\n\
+             percent_mode={percent_str}\n\
+             heatmap_preset={}\n\
+             heatmap_high=#{:02X}{:02X}{:02X}\n\
+             heatmap_low=#{:02X}{:02X}{:02X}\n\
+             backend={backend_str}\n\
+             threads={}\n\
+             one_file_system={}\n\
+             skip_pseudo_fs={}\n\
+             show_col_logical={}\n\
+             show_col_allocated={}\n\
+             show_col_files={}\n\
+             show_col_dirs={}\n\
+             show_col_percent={}\n\
+             show_col_mtime={}\n\
+             show_name_inline_bar={}\n\
+             ctrl_c_copy={}\n\
+             editor_line_numbers={}\n\
+             editor_word_wrap={}\n\
+             audit_log_enabled={}\n\
+             default_sort={}\n\
+             start_split={}\n\
+             quick_access={}\n\
+             feat_file_ops={}\n\
+             feat_search_filter={}\n\
+             feat_batch_select={}\n\
+             feat_shell_tools={}\n\
+             feat_pro_extras={}\n\
+             active_move_target={}\n",
+            self.default_mode.as_str(),
+            self.lang.code().to_ascii_lowercase(),
+            self.dark_mode,
+            self.size_unit_style.as_str(),
+            self.heatmap_preset.as_str(),
+            self.heatmap_high[0],
+            self.heatmap_high[1],
+            self.heatmap_high[2],
+            self.heatmap_low[0],
+            self.heatmap_low[1],
+            self.heatmap_low[2],
+            self.threads,
+            self.one_file_system,
+            self.skip_pseudo_fs,
+            self.show_col_logical,
+            self.show_col_allocated,
+            self.show_col_files,
+            self.show_col_dirs,
+            self.show_col_percent,
+            self.show_col_mtime,
+            self.show_name_inline_bar,
+            self.ctrl_c_copy,
+            self.editor_line_numbers,
+            self.editor_word_wrap,
+            self.audit_log_enabled,
+            self.default_sort.as_str(),
+            self.start_split,
+            self.show_quick_access,
+            self.mc_features.file_ops,
+            self.mc_features.search_filter,
+            self.mc_features.batch_select,
+            self.mc_features.shell_tools,
+            self.mc_features.pro_extras,
+            self.active_move_target,
+        );
+        body.push_str(&format!("live_refresh={}\n", self.live_refresh));
+        if let Some(w) = self.name_col_width {
+            body.push_str(&format!("name_col_width={:.0}\n", w));
+        }
+        for target in &self.move_targets {
+            body.push_str(&format!("move_target={}\n", target.to_config_value()));
+        }
+        for bm in &self.bookmarks {
+            body.push_str(&format!("bookmark={}\n", bm.to_config_value()));
+        }
+        fs::write(path, body).map_err(|e| e.to_string())
+    }
+}
+
+fn parse_bool(v: &str, fallback: bool) -> bool {
+    match v.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => true,
+        "false" | "0" | "no" => false,
+        _ => fallback,
+    }
+}
+
+fn parse_hex_rgb(s: &str) -> Option<[u8; 3]> {
+    let hex = s.trim().strip_prefix('#').unwrap_or(s.trim());
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+/// Lokalisierte Größenformatierung (z. B. DE: `23,3 GB`, `645 Bytes` | EN: `23.3 GB`, `645 Bytes`).
+pub fn format_size_locale(bytes: u64, style: SizeUnitStyle, lang: Lang) -> String {
+    let (base, units): (f64, &[&str]) = match style {
+        SizeUnitStyle::BinaryShort => (1024.0, &["Bytes", "KB", "MB", "GB", "TB", "PB"]),
+        SizeUnitStyle::BinaryIec => (1024.0, &["Bytes", "KiB", "MiB", "GiB", "TiB", "PiB"]),
+        SizeUnitStyle::DecimalSi => (1000.0, &["Bytes", "kB", "MB", "GB", "TB", "PB"]),
+    };
+    if (bytes as f64) < base {
+        return format!("{bytes} Bytes");
+    }
+    let mut val = bytes as f64;
+    let mut idx = 0usize;
+    while val >= base && idx + 1 < units.len() {
+        val /= base;
+        idx += 1;
+    }
+    let formatted = format!("{val:.1} {}", units[idx]);
+    match lang {
+        Lang::De => formatted.replace('.', ","),
+        Lang::En => formatted,
+    }
+}
+
+/// Lokalisierte Prozentzahl (`64,9 %` auf DE, `64.9 %` auf EN).
+pub fn format_percent_locale(ratio: f32, lang: Lang) -> String {
+    let s = format!("{:.1} %", ratio * 100.0);
+    match lang {
+        Lang::De => s.replace('.', ","),
+        Lang::En => s,
+    }
+}
+
+/// Lokalisierte Ganzzahl mit Tausendertrennzeichen (`83.682` auf DE, `83,682` auf EN).
+pub fn format_int_locale(n: u64, lang: Lang) -> String {
+    let sep = match lang {
+        Lang::De => '.',
+        Lang::En => ',',
+    };
+    let digits = n.to_string();
+    let len = digits.len();
+    if len <= 3 {
+        return digits;
+    }
+    let mut out = String::with_capacity(len + len / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            out.push(sep);
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Zero-Dep Datumsformatierung aus Unix-Sekunden (DE: `01.10.2024`, EN: `2024-10-01`).
+pub fn format_date_locale(unix_secs: i64, lang: Lang) -> String {
+    if unix_secs <= 0 {
+        return "-".to_string();
+    }
+    let days = unix_secs.div_euclid(86_400);
+    // Howard Hinnant civil-from-days Algorithmus
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+
+    match lang {
+        Lang::De => format!("{d:02}.{m:02}.{year:04}"),
+        Lang::En => format!("{year:04}-{m:02}-{d:02}"),
+    }
+}

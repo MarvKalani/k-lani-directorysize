@@ -1,0 +1,20 @@
+[package]
+name = "dirsize-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+description = "Moderne, schlanke Desktop-GUI (eframe/egui Glow, 60+ FPS virtueller Baum & Treemap) für K-LANI DirectorySize"
+
+[[bin]]
+name = "k-dirsize-gui"
+path = "src/main.rs"
+
+[dependencies]
+dirsize-core = { path = "../core" }
+dirsize-scanner = { path = "../scanner" }
+dirsize-viewmodel = { path = "../viewmodel" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "clipboard"] }

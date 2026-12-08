@@ -1,0 +1,13 @@
+/target
+*.swp
+.DS_Store
+.ducheck.*
+/npm/.dist
+/npm/dist
+*.tgz
+/npm/platforms/*/bin
+node_modules
+# Interne Planungsdokumente (nur lokal)
+/docs/internal/
+# Demo-Medien (GIFs + MP4s) bleiben lokal und werden per GitHub Release (`media`) ausgeliefert
+/assets/demo/

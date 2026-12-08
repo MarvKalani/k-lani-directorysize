@@ -1,0 +1,14 @@
+[package]
+name = "dirsize-viewmodel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+description = "Zero-dependency Read-Optimized ViewModel (Unidirectional Data Flow + visible_rows Projection) für K-LANI DirectorySize"
+
+[dependencies]
+dirsize-core = { path = "../core" }
+dirsize-scanner = { path = "../scanner" }
+# Strikt 0 externe Abhängigkeiten (100 % Rust std)

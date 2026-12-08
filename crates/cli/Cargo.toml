@@ -1,0 +1,29 @@
+[package]
+name = "dirsize-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+description = "Zero-dependency CLI, Benchmark- & KPI-Verifikations-Suite für K-LANI DirectorySize"
+
+[[bin]]
+name = "k-dirsize"
+path = "src/main.rs"
+
+[features]
+# Standard: voller Funktionsumfang (inkl. MCP-Server & Ordner-Sync).
+# Minimaler Kern ohne Extras: `cargo build --release -p dirsize-cli --no-default-features`
+default = ["mcp", "sync"]
+mcp = []
+sync = []
+
+[dependencies]
+dirsize-core = { path = "../core" }
+dirsize-scanner = { path = "../scanner" }
+dirsize-viewmodel = { path = "../viewmodel" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+# Kein einziges zusätzliches externes Crate (libc ist bereits einzige Workspace-Engine-Dep)

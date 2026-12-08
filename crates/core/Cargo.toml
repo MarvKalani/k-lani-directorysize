@@ -1,0 +1,12 @@
+[package]
+name = "dirsize-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+authors.workspace = true
+description = "Zero-dependency arena tree, hardlink deduplication, delta engine, and safe deletion for K-LANI DirectorySize"
+
+[dependencies]
+# Strikt 0 externe Abhängigkeiten (100 % Rust std)

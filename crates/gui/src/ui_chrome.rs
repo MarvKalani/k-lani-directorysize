@@ -1,0 +1,1893 @@
+use super::*;
+
+impl DirectorySizeApp {
+    pub(super) fn show_top_bar(&mut self, ui: &mut egui::Ui) {
+        let pal = self.palette;
+        let tr = self.settings.lang.strings();
+        let mut settings_changed = false;
+
+        egui::Panel::top("top_bar")
+            .frame(
+                egui::Frame::NONE
+                    .fill(pal.bg_panel)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .stroke(Stroke::new(1.0, pal.border)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    paint_icon(ui.painter(), logo_rect, Icon::FolderOpen, pal.accent);
+                    ui.label(
+                        RichText::new("k-dirsize")
+                            .strong()
+                            .size(15.0)
+                            .color(pal.text_primary),
+                    );
+                    ui.add_space(6.0);
+
+                    let path_id = path_field_id();
+                    let path_resp = ui.add(
+                        TextEdit::singleline(&mut self.path_input)
+                            .id(path_id)
+                            .desired_width((ui.available_width() - 475.0).max(140.0))
+                            .hint_text(tr.path_hint),
+                    );
+                    path_resp.clone().on_hover_text(tr.path_tip);
+                    if path_resp.changed() {
+                        self.path_suggestions.clear();
+                    }
+                    if std::mem::take(&mut self.pending_path_complete) && path_resp.has_focus() {
+                        let c = path_complete::complete(&self.path_input);
+                        self.path_input = c.text;
+                        self.path_suggestions = c.candidates;
+                        self.focus_path = Some(false);
+                    }
+                    if let Some(select_all) = self.focus_path.take() {
+                        path_resp.request_focus();
+                        let len = self.path_input.chars().count();
+                        let mut st = TextEdit::load_state(ui.ctx(), path_id).unwrap_or_default();
+                        st.cursor
+                            .set_char_range(Some(egui::text_selection::CCursorRange::two(
+                                egui::text::CCursor::new(if select_all { 0 } else { len }),
+                                egui::text::CCursor::new(len),
+                            )));
+                        st.store(ui.ctx(), path_id);
+                    }
+                    if path_resp.has_focus() && !self.path_suggestions.is_empty() {
+                        let mut picked: Option<String> = None;
+                        egui::Area::new(egui::Id::unique("path_suggestions"))
+                            .order(egui::Order::Foreground)
+                            .fixed_pos(path_resp.rect.left_bottom() + Vec2::new(0.0, 2.0))
+                            .show(ui.ctx(), |ui| {
+                                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                    ui.set_min_width(path_resp.rect.width());
+                                    for name in self.path_suggestions.iter().take(14) {
+                                        let resp = ui.add(
+                                            egui::Button::new(name.as_str()).frame(false).min_size(
+                                                Vec2::new(path_resp.rect.width() - 12.0, 0.0),
+                                            ),
+                                        );
+                                        // Vor dem Klick fokussiert lassen, sonst verliert das Feld den Fokus.
+                                        if resp.is_pointer_button_down_on() || resp.clicked() {
+                                            picked = Some(name.clone());
+                                        }
+                                    }
+                                    if self.path_suggestions.len() > 14 {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "… +{}",
+                                                self.path_suggestions.len() - 14
+                                            ))
+                                            .color(pal.text_muted),
+                                        );
+                                    }
+                                });
+                            });
+                        if let Some(name) = picked {
+                            self.path_input = path_complete::pick(&self.path_input, &name);
+                            self.path_suggestions.clear();
+                            self.focus_path = Some(false);
+                        }
+                    }
+                    if path_resp.lost_focus() {
+                        self.path_suggestions.clear();
+                        if ui.input(|i| i.key_pressed(Key::Escape)) {
+                            // Esc verwirft die Eingabe (wie in der Explorer-Adressleiste).
+                            if let Some(root) = self.vm.store().map(|s| s.root_path().to_path_buf())
+                            {
+                                self.path_input = root.to_string_lossy().into_owned();
+                            }
+                        }
+                    }
+                    if path_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        self.open_typed_path();
+                    }
+
+                    if icon_text_button(
+                        ui,
+                        Icon::Folder,
+                        tr.browse_folder,
+                        pal.folder_tint,
+                        pal.text_primary,
+                        pal.bg_elevated,
+                        pal.border,
+                        None,
+                    )
+                    .clicked()
+                    {
+                        let cur = PathBuf::from(self.path_input.trim());
+                        if let Some(picked) = pick_folder_dialog(Some(&cur)) {
+                            self.start_scan(picked);
+                        }
+                    }
+
+                    if self.vm.is_busy() {
+                        if icon_text_button(
+                            ui,
+                            Icon::Stop,
+                            tr.stop,
+                            Color32::WHITE,
+                            Color32::WHITE,
+                            pal.danger,
+                            pal.danger,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            self.vm.cancel_active_job();
+                        }
+                    } else if icon_text_button(
+                        ui,
+                        Icon::Scan,
+                        tr.scan,
+                        Color32::from_rgb(12, 16, 24),
+                        Color32::from_rgb(12, 16, 24),
+                        pal.accent,
+                        pal.accent,
+                        None,
+                    )
+                    .clicked()
+                    {
+                        let p = PathBuf::from(self.path_input.trim());
+                        self.start_scan(p);
+                    }
+
+                    ui.separator();
+
+                    let split_lbl = if self.settings.lang == Lang::De {
+                        if self.dual_pane {
+                            "Split: An (F9)"
+                        } else {
+                            "Split (F9)"
+                        }
+                    } else if self.dual_pane {
+                        "Split: On (F9)"
+                    } else {
+                        "Split (F9)"
+                    };
+                    if ui
+                        .selectable_label(
+                            self.dual_pane,
+                            RichText::new(split_lbl).strong().size(12.0),
+                        )
+                        .on_hover_text(if self.settings.lang == Lang::De {
+                            "Optionale Commander-Doppelansicht ein-/ausblenden (F9)"
+                        } else {
+                            "Toggle optional Commander dual-pane view (F9)"
+                        })
+                        .clicked()
+                    {
+                        self.toggle_dual_pane();
+                    }
+
+                    if ui
+                        .checkbox(&mut self.settings.one_file_system, "-x")
+                        .on_hover_text(tr.one_fs_tip)
+                        .changed()
+                    {
+                        settings_changed = true;
+                    }
+
+                    if icon_text_button(
+                        ui,
+                        Icon::Globe,
+                        self.settings.lang.code(),
+                        pal.accent,
+                        pal.text_primary,
+                        pal.bg_elevated,
+                        pal.border,
+                        Some(tr.lang_tip),
+                    )
+                    .clicked()
+                    {
+                        self.settings.lang = self.settings.lang.toggle();
+                        settings_changed = true;
+                    }
+
+                    if icon_only_button(
+                        ui,
+                        if self.settings.dark_mode {
+                            Icon::Sun
+                        } else {
+                            Icon::Moon
+                        },
+                        pal.text_primary,
+                        pal,
+                        true,
+                        tr.theme_tip,
+                    )
+                    .clicked()
+                    {
+                        self.settings.dark_mode = !self.settings.dark_mode;
+                        settings_changed = true;
+                    }
+
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Ko-fi")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(Color32::from_rgb(41, 171, 224))
+                            .corner_radius(CornerRadius::same(6)),
+                        )
+                        .on_hover_text(if self.settings.lang == Lang::De {
+                            format!("k-dirsize unterstützen: {}", dirsize_core::KO_FI_URL)
+                        } else {
+                            format!("Support k-dirsize: {}", dirsize_core::KO_FI_URL)
+                        })
+                        .clicked()
+                    {
+                        if let Err(e) = platform::open_url(dirsize_core::KO_FI_URL) {
+                            self.status_toast = Some((e, true));
+                        }
+                    }
+
+                    // Einstellungen & Protokoll nur hier oben (selten gebraucht, keine Tabs).
+                    for (view, icon, tip) in [
+                        (MainView::Settings, Icon::Settings, tr.settings_tip),
+                        (MainView::Log, Icon::History, tr.log_tip),
+                    ] {
+                        let active = self.main_view == view;
+                        if icon_only_button(
+                            ui,
+                            icon,
+                            if active { pal.accent } else { pal.text_primary },
+                            pal,
+                            true,
+                            tip,
+                        )
+                        .clicked()
+                        {
+                            self.toggle_side_view(view);
+                        }
+                    }
+                });
+
+                // Live-Scan-Fortschrittsbalken mit % (erscheint nur während aktivem Scan/Refresh)
+                if let Some((prog, elapsed)) = self.vm.active_scan_progress() {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let ratio = prog.progress_ratio();
+                        let pct = (ratio * 100.0).round() as u32;
+                        let files = prog.files.load(Ordering::Relaxed);
+                        let dirs = prog.dirs.load(Ordering::Relaxed);
+                        let alloc = prog.allocated_bytes.load(Ordering::Relaxed);
+
+                        let bar_size = Vec2::new(180.0, 16.0);
+                        let (bar_rect, _) = ui.allocate_exact_size(bar_size, Sense::hover());
+                        let p = ui.painter();
+                        p.rect_filled(bar_rect, CornerRadius::same(4), pal.bar_track);
+                        let fill_w = (bar_rect.width() * ratio.clamp(0.0, 1.0)).max(3.0);
+                        p.rect_filled(
+                            Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height())),
+                            CornerRadius::same(4),
+                            pal.accent,
+                        );
+                        p.rect_stroke(
+                            bar_rect,
+                            CornerRadius::same(4),
+                            Stroke::new(1.0, pal.border),
+                            egui::StrokeKind::Inside,
+                        );
+                        p.text(
+                            bar_rect.center(),
+                            Align2::CENTER_CENTER,
+                            format!("{pct}%"),
+                            FontId::monospace(11.0),
+                            if ratio > 0.45 {
+                                Color32::from_rgb(12, 16, 24)
+                            } else {
+                                pal.text_primary
+                            },
+                        );
+
+                        ui.label(
+                            RichText::new(format!(
+                                "{}… {} {}, {} {}, {} ({:.0} ms)",
+                                tr.scanning_label,
+                                format_int_locale(files, self.settings.lang),
+                                tr.files_unit,
+                                format_int_locale(dirs, self.settings.lang),
+                                tr.dirs_unit,
+                                self.fmt_size(alloc),
+                                elapsed.as_secs_f64() * 1000.0
+                            ))
+                            .size(12.0)
+                            .color(pal.text_secondary),
+                        );
+                    });
+                }
+            });
+
+        if settings_changed {
+            self.save_settings();
+        }
+    }
+
+    /// Linke Navigations-Sidebar (wie TreeSize-Dark):
+    /// Oben = Verzeichnisbaum mit Größenbalken (steuert den rechten Bereich),
+    /// Unten = Laufwerke-Tabelle (Name | Gesamt | Frei | % Frei).
+    pub(super) fn show_left_navbar(&mut self, ui: &mut egui::Ui) {
+        let pal = self.palette;
+        let lang = self.settings.lang;
+        let tr = lang.strings();
+        let unit_style = self.settings.size_unit_style;
+        let percent_mode = self.settings.percent_mode;
+        let settings_snap = self.settings.clone();
+
+        enum NavAction {
+            SelectDir(NodeId),
+            ToggleDir(NodeId),
+            Refresh(NodeId),
+            ToggleMultiSelect(NodeId),
+            Trash(NodeId),
+            Permanent(NodeId),
+            Open(NodeId),
+            CopyPath(NodeId),
+            ScanMount(PathBuf),
+            TogglePin(PathBuf),
+            QuickOpen(PathBuf),
+            QuickOpenRight(PathBuf),
+            QuickMove(usize, usize),
+        }
+        let mut action: Option<NavAction> = None;
+        let pinned: Vec<PathBuf> = self
+            .settings
+            .bookmarks
+            .iter()
+            .map(|b| b.path.clone())
+            .collect();
+        let show_qa = self.settings.show_quick_access;
+
+        egui::Panel::left("nav_sidebar")
+            .resizable(true)
+            .default_size(325.0)
+            .min_size(230.0)
+            .max_size(560.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(pal.bg_panel)
+                    .inner_margin(egui::Margin::same(8))
+                    .stroke(Stroke::new(1.0, pal.border)),
+            )
+            .show(ui, |ui| {
+                let total_h = ui.available_height();
+                let drives_h = ((self.mounts.len() as f32 * 23.0) + 52.0).clamp(115.0, 210.0);
+                let qa_h = if show_qa {
+                    ((pinned.len().max(1) as f32 * 23.0) + 34.0).clamp(58.0, 190.0)
+                } else {
+                    0.0
+                };
+                let tree_h = (total_h - drives_h - qa_h - 14.0).max(120.0);
+
+                // --- OBERER TEIL: Verzeichnisbaum-Navbar ---
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr.nav_tree_title)
+                            .strong()
+                            .size(12.5)
+                            .color(pal.text_secondary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("3").on_hover_text(tr.depth_3_tip).clicked() {
+                            let _ = self.vm.dispatch(Command::ExpandToDepth(3));
+                        }
+                        if ui.small_button("2").on_hover_text(tr.depth_2_tip).clicked() {
+                            let _ = self.vm.dispatch(Command::ExpandToDepth(2));
+                        }
+                        if ui.small_button("1").on_hover_text(tr.depth_1_tip).clicked() {
+                            let _ = self.vm.dispatch(Command::ExpandToDepth(1));
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+
+                let nav_rows = self.vm.nav_dir_rows();
+                let cur_nav = self.nav_dir;
+
+                ui.allocate_ui(Vec2::new(ui.available_width(), tree_h), |ui| {
+                    if nav_rows.is_empty() {
+                        ui.label(RichText::new("—").size(12.0).color(pal.text_muted));
+                        return;
+                    }
+
+                    ScrollArea::vertical()
+                        .id_salt("nav_dir_tree_scroll")
+                        .auto_shrink([false, false])
+                        .show_rows(ui, NAV_ROW_HEIGHT, nav_rows.len(), |ui, range| {
+                            let store = self.vm.store().unwrap();
+                            for row in &nav_rows[range] {
+                                let is_active = row.id == cur_nav;
+                                let is_marked = self.multi_selected.contains(&row.id);
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), NAV_ROW_HEIGHT),
+                                    Sense::click(),
+                                );
+
+                                let painter = ui.painter_at(rect);
+                                if is_active || is_marked {
+                                    painter.rect_filled(
+                                        rect,
+                                        CornerRadius::same(4),
+                                        pal.bg_row_selected,
+                                    );
+                                    if is_marked && self.multi_selected.len() > 1 {
+                                        painter.rect_stroke(
+                                            rect,
+                                            CornerRadius::same(4),
+                                            Stroke::new(1.0, pal.accent),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
+                                } else if resp.hovered() {
+                                    painter.rect_filled(
+                                        rect,
+                                        CornerRadius::same(4),
+                                        pal.bg_row_hover,
+                                    );
+                                }
+
+                                let indent = (row.depth as f32 * 13.0).min(120.0);
+                                let chev_x = rect.left() + 3.0 + indent;
+                                let chev_rect = Rect::from_min_size(
+                                    Pos2::new(chev_x, rect.top()),
+                                    Vec2::new(14.0, NAV_ROW_HEIGHT),
+                                );
+
+                                if row.has_children {
+                                    paint_icon(
+                                        &painter,
+                                        Rect::from_center_size(
+                                            chev_rect.center(),
+                                            Vec2::splat(11.5),
+                                        ),
+                                        if row.is_expanded {
+                                            Icon::ChevronDown
+                                        } else {
+                                            Icon::ChevronRight
+                                        },
+                                        pal.text_secondary,
+                                    );
+                                }
+
+                                let icon_rect = Rect::from_center_size(
+                                    Pos2::new(chev_x + 20.0, rect.center().y),
+                                    Vec2::splat(13.5),
+                                );
+                                paint_icon(
+                                    &painter,
+                                    icon_rect,
+                                    if row.is_expanded {
+                                        Icon::FolderOpen
+                                    } else {
+                                        Icon::Folder
+                                    },
+                                    pal.folder_tint,
+                                );
+
+                                // TreeSize-Signatur in der linken Navbar:
+                                // Dezenter Heatmap-Balken direkt hinter [Größe] + Ordnername!
+                                let content_x = chev_x + 30.0;
+                                let content_max = (rect.right() - 4.0).max(content_x + 20.0);
+                                let ratio = row.percent_of_parent.clamp(0.0, 1.0);
+                                if row.depth > 0 && ratio > 0.002 {
+                                    let bar_w = ((content_max - content_x) * ratio).max(3.0);
+                                    let (fill_c, line_c) = inline_bar_colors(ratio, &settings_snap);
+                                    painter.rect_filled(
+                                        Rect::from_min_max(
+                                            Pos2::new(content_x - 2.0, rect.top() + 2.0),
+                                            Pos2::new(
+                                                (content_x - 2.0 + bar_w).min(content_max),
+                                                rect.bottom() - 2.0,
+                                            ),
+                                        ),
+                                        CornerRadius::same(3),
+                                        fill_c,
+                                    );
+                                    painter.rect_filled(
+                                        Rect::from_min_max(
+                                            Pos2::new(content_x - 2.0, rect.bottom() - 3.0),
+                                            Pos2::new(
+                                                (content_x - 2.0 + bar_w).min(content_max),
+                                                rect.bottom() - 1.5,
+                                            ),
+                                        ),
+                                        CornerRadius::same(1),
+                                        line_c,
+                                    );
+                                }
+
+                                let sz = match percent_mode {
+                                    SizeMode::Allocated => row.allocated_size,
+                                    SizeMode::Logical => row.logical_size,
+                                };
+                                let sz_str = format_size_locale(sz, unit_style, lang);
+                                let sz_col_w = 64.0f32;
+                                let clip = Rect::from_min_max(
+                                    Pos2::new(content_x, rect.top()),
+                                    Pos2::new(content_max, rect.bottom()),
+                                );
+                                let cp = painter.with_clip_rect(clip);
+                                cp.text(
+                                    Pos2::new(content_x + sz_col_w - 4.0, rect.center().y),
+                                    Align2::RIGHT_CENTER,
+                                    sz_str,
+                                    FontId::monospace(11.5),
+                                    if is_active {
+                                        pal.accent
+                                    } else {
+                                        pal.text_secondary
+                                    },
+                                );
+                                cp.text(
+                                    Pos2::new(content_x + sz_col_w + 3.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    store.name_lossy(row.id),
+                                    FontId::proportional(12.5),
+                                    if is_active {
+                                        pal.text_primary
+                                    } else {
+                                        pal.text_secondary
+                                    },
+                                );
+
+                                if resp.double_clicked() && row.has_children {
+                                    action = Some(NavAction::ToggleDir(row.id));
+                                } else if resp.clicked() {
+                                    let ctrl =
+                                        ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                                    let hit_chev = resp
+                                        .interact_pointer_pos()
+                                        .map(|p| chev_rect.expand(4.0).contains(p))
+                                        .unwrap_or(false);
+                                    if ctrl && row.id != NodeId::ROOT {
+                                        action = Some(NavAction::ToggleMultiSelect(row.id));
+                                    } else if hit_chev && row.has_children {
+                                        action = Some(NavAction::ToggleDir(row.id));
+                                    } else {
+                                        action = Some(NavAction::SelectDir(row.id));
+                                    }
+                                }
+
+                                resp.context_menu(|ui| {
+                                    let nm = store.name_lossy(row.id);
+                                    ui.label(RichText::new(nm.as_ref()).strong());
+                                    ui.separator();
+                                    if ui.button(tr.ctx_refresh).clicked() {
+                                        action = Some(NavAction::Refresh(row.id));
+                                        ui.close();
+                                    }
+                                    if row.has_children
+                                        && ui
+                                            .button(if row.is_expanded {
+                                                tr.ctx_collapse
+                                            } else {
+                                                tr.ctx_expand
+                                            })
+                                            .clicked()
+                                    {
+                                        action = Some(NavAction::ToggleDir(row.id));
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button(tr.ctx_open).clicked() {
+                                        action = Some(NavAction::Open(row.id));
+                                        ui.close();
+                                    }
+                                    if ui.button(tr.ctx_copy).clicked() {
+                                        action = Some(NavAction::CopyPath(row.id));
+                                        ui.close();
+                                    }
+                                    let fp = store.full_path(row.id);
+                                    let pin_lbl = if pinned.contains(&fp) {
+                                        tr.ctx_unpin
+                                    } else {
+                                        tr.ctx_pin
+                                    };
+                                    if ui.button(pin_lbl).clicked() {
+                                        action = Some(NavAction::TogglePin(fp));
+                                        ui.close();
+                                    }
+                                    if row.id != NodeId::ROOT {
+                                        ui.separator();
+                                        if ui.button(tr.ctx_trash).clicked() {
+                                            action = Some(NavAction::Trash(row.id));
+                                            ui.close();
+                                        }
+                                        if ui
+                                            .button(
+                                                RichText::new(tr.ctx_permanent).color(pal.danger),
+                                            )
+                                            .clicked()
+                                        {
+                                            action = Some(NavAction::Permanent(row.id));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                });
+
+                ui.separator();
+
+                // --- MITTE: Schnellzugriff (angeheftete Ordner, per Drag sortierbar) ---
+                if show_qa {
+                    ui.label(
+                        RichText::new(tr.qa_title)
+                            .strong()
+                            .size(12.0)
+                            .color(pal.text_secondary),
+                    );
+                    ui.add_space(2.0);
+                    if pinned.is_empty() {
+                        ui.label(
+                            RichText::new(tr.qa_empty_hint)
+                                .size(11.5)
+                                .color(pal.text_muted),
+                        );
+                    } else {
+                        let cur_path = self.vm.store().map(|s| s.full_path(self.nav_dir));
+                        let labels: Vec<String> = self
+                            .settings
+                            .bookmarks
+                            .iter()
+                            .map(|b| b.label.clone())
+                            .collect();
+                        let dual = self.dual_pane;
+                        let mut drag = self.qa_drag;
+                        ScrollArea::vertical()
+                            .id_salt("quick_access_scroll")
+                            .max_height(qa_h - 26.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                let mut rects: Vec<Rect> = Vec::with_capacity(pinned.len());
+                                let n = pinned.len();
+                                for (i, path) in pinned.iter().enumerate() {
+                                    let (r, resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), 22.0),
+                                        Sense::click_and_drag(),
+                                    );
+                                    rects.push(r);
+                                    let p = ui.painter_at(r);
+                                    let is_cur = cur_path.as_deref() == Some(path.as_path());
+                                    let exists = path.is_dir();
+                                    if is_cur {
+                                        p.rect_filled(
+                                            r,
+                                            CornerRadius::same(4),
+                                            pal.bg_row_selected,
+                                        );
+                                    } else if resp.hovered() || drag == Some(i) {
+                                        p.rect_filled(r, CornerRadius::same(4), pal.bg_row_hover);
+                                    }
+                                    paint_icon(
+                                        &p,
+                                        Rect::from_center_size(
+                                            Pos2::new(r.left() + 9.0, r.center().y),
+                                            Vec2::splat(13.0),
+                                        ),
+                                        Icon::Folder,
+                                        if is_cur {
+                                            pal.accent
+                                        } else {
+                                            pal.text_secondary
+                                        },
+                                    );
+                                    p.with_clip_rect(r.shrink2(Vec2::new(4.0, 0.0))).text(
+                                        Pos2::new(r.left() + 19.0, r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        &labels[i],
+                                        FontId::proportional(11.5),
+                                        if exists {
+                                            pal.text_primary
+                                        } else {
+                                            pal.text_muted
+                                        },
+                                    );
+                                    if resp.drag_started() {
+                                        drag = Some(i);
+                                    }
+                                    let resp = resp.on_hover_text(path.to_string_lossy().as_ref());
+                                    if resp.clicked() {
+                                        action = Some(NavAction::QuickOpen(path.clone()));
+                                    }
+                                    resp.context_menu(|ui| {
+                                        ui.label(RichText::new(&labels[i]).strong());
+                                        ui.separator();
+                                        if ui.button(tr.qa_open).clicked() {
+                                            action = Some(NavAction::QuickOpen(path.clone()));
+                                            ui.close();
+                                        }
+                                        if dual && ui.button(tr.qa_open_right).clicked() {
+                                            action = Some(NavAction::QuickOpenRight(path.clone()));
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                        if i > 0 && ui.button(tr.qa_move_up).clicked() {
+                                            action = Some(NavAction::QuickMove(i, i - 1));
+                                            ui.close();
+                                        }
+                                        if i + 1 < n && ui.button(tr.qa_move_down).clicked() {
+                                            action = Some(NavAction::QuickMove(i, i + 2));
+                                            ui.close();
+                                        }
+                                        if ui
+                                            .button(RichText::new(tr.ctx_unpin).color(pal.danger))
+                                            .clicked()
+                                        {
+                                            action = Some(NavAction::TogglePin(path.clone()));
+                                            ui.close();
+                                        }
+                                    });
+                                }
+                                // Drag & Drop: Einfügelinie zeigen, beim Loslassen umsortieren.
+                                if let Some(from) = drag {
+                                    if let Some(pos) = ui.ctx().pointer_interact_pos() {
+                                        let to = rects
+                                            .iter()
+                                            .position(|r| pos.y < r.center().y)
+                                            .unwrap_or(rects.len());
+                                        if to != from && to != from + 1 {
+                                            let y = rects
+                                                .get(to)
+                                                .map(|r| r.top())
+                                                .or_else(|| rects.last().map(|r| r.bottom()))
+                                                .unwrap_or(0.0);
+                                            let x0 = rects.first().map(|r| r.left()).unwrap_or(0.0);
+                                            let x1 =
+                                                rects.first().map(|r| r.right()).unwrap_or(0.0);
+                                            ui.painter().line_segment(
+                                                [Pos2::new(x0, y), Pos2::new(x1, y)],
+                                                Stroke::new(2.0, pal.accent),
+                                            );
+                                        }
+                                        if ui.input(|i| i.pointer.any_released()) {
+                                            if to != from && to != from + 1 {
+                                                action = Some(NavAction::QuickMove(from, to));
+                                            }
+                                            drag = None;
+                                        }
+                                    } else {
+                                        drag = None;
+                                    }
+                                }
+                            });
+                        self.qa_drag = drag;
+                    }
+                    ui.separator();
+                }
+
+                // --- UNTERER TEIL: Laufwerke-Tabelle (Name | Gesamt | Frei | % Frei) ---
+                ui.label(
+                    RichText::new(tr.nav_drives_title)
+                        .strong()
+                        .size(12.0)
+                        .color(pal.text_secondary),
+                );
+                ui.add_space(3.0);
+
+                let avail_w = ui.available_width();
+                let w_pct_free = 64.0f32;
+                let w_free = 64.0f32;
+                let w_tot = 64.0f32;
+                let w_drv = (avail_w - w_pct_free - w_free - w_tot - 4.0).max(58.0);
+
+                let (dh_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 18.0), Sense::hover());
+                let dp = ui.painter_at(dh_rect);
+                dp.text(
+                    Pos2::new(dh_rect.left() + 2.0, dh_rect.center().y),
+                    Align2::LEFT_CENTER,
+                    tr.col_name,
+                    FontId::proportional(11.0),
+                    pal.text_muted,
+                );
+                dp.text(
+                    Pos2::new(dh_rect.left() + w_drv + w_tot - 4.0, dh_rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    tr.drv_total,
+                    FontId::proportional(11.0),
+                    pal.text_muted,
+                );
+                dp.text(
+                    Pos2::new(
+                        dh_rect.left() + w_drv + w_tot + w_free - 4.0,
+                        dh_rect.center().y,
+                    ),
+                    Align2::RIGHT_CENTER,
+                    tr.drv_free,
+                    FontId::proportional(11.0),
+                    pal.text_muted,
+                );
+                dp.text(
+                    Pos2::new(dh_rect.right() - 2.0, dh_rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    tr.drv_pct_free,
+                    FontId::proportional(11.0),
+                    pal.text_muted,
+                );
+
+                let mounts = self.mounts.clone();
+                ScrollArea::vertical()
+                    .id_salt("nav_drives_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for m in &mounts {
+                            let is_cur = self.path_input == m.path.to_string_lossy();
+                            let (r, resp) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 22.0),
+                                Sense::click(),
+                            );
+                            let p = ui.painter_at(r);
+                            if is_cur {
+                                p.rect_filled(r, CornerRadius::same(4), pal.bg_row_selected);
+                            } else if resp.hovered() {
+                                p.rect_filled(r, CornerRadius::same(4), pal.bg_row_hover);
+                            }
+
+                            paint_icon(
+                                &p,
+                                Rect::from_center_size(
+                                    Pos2::new(r.left() + 9.0, r.center().y),
+                                    Vec2::splat(13.0),
+                                ),
+                                if m.label == "Home" {
+                                    Icon::Folder
+                                } else {
+                                    Icon::Drive
+                                },
+                                if is_cur {
+                                    pal.accent
+                                } else {
+                                    pal.text_secondary
+                                },
+                            );
+
+                            let name_clip = Rect::from_min_max(
+                                Pos2::new(r.left() + 19.0, r.top()),
+                                Pos2::new(r.left() + w_drv, r.bottom()),
+                            );
+                            p.with_clip_rect(name_clip).text(
+                                Pos2::new(r.left() + 19.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                &m.label,
+                                FontId::proportional(11.5),
+                                pal.text_primary,
+                            );
+
+                            if let Some(sp) = m.space {
+                                p.text(
+                                    Pos2::new(r.left() + w_drv + w_tot - 4.0, r.center().y),
+                                    Align2::RIGHT_CENTER,
+                                    format_size_locale(sp.total_bytes, unit_style, lang),
+                                    FontId::monospace(10.5),
+                                    pal.text_secondary,
+                                );
+                                p.text(
+                                    Pos2::new(
+                                        r.left() + w_drv + w_tot + w_free - 4.0,
+                                        r.center().y,
+                                    ),
+                                    Align2::RIGHT_CENTER,
+                                    format_size_locale(sp.free_bytes, unit_style, lang),
+                                    FontId::monospace(10.5),
+                                    pal.text_secondary,
+                                );
+
+                                // % Frei Balken (Grün >20 %, Gelb 10–20 %, Rot <10 %)
+                                let free_r = sp.free_ratio();
+                                let bar_r = Rect::from_min_size(
+                                    Pos2::new(
+                                        r.left() + w_drv + w_tot + w_free + 3.0,
+                                        r.center().y - 7.0,
+                                    ),
+                                    Vec2::new((w_pct_free - 6.0).max(32.0), 14.0),
+                                );
+                                p.rect_filled(bar_r, CornerRadius::same(3), pal.bar_track);
+                                let bar_col = if free_r > 0.20 {
+                                    Color32::from_rgb(34, 197, 94)
+                                } else if free_r > 0.10 {
+                                    Color32::from_rgb(250, 204, 21)
+                                } else {
+                                    Color32::from_rgb(239, 68, 68)
+                                };
+                                let fw = (bar_r.width() * free_r).max(2.0);
+                                p.rect_filled(
+                                    Rect::from_min_size(bar_r.min, Vec2::new(fw, bar_r.height())),
+                                    CornerRadius::same(3),
+                                    Color32::from_rgba_unmultiplied(
+                                        bar_col.r(),
+                                        bar_col.g(),
+                                        bar_col.b(),
+                                        155,
+                                    ),
+                                );
+                                p.rect_stroke(
+                                    bar_r,
+                                    CornerRadius::same(3),
+                                    Stroke::new(1.0, pal.border),
+                                    egui::StrokeKind::Inside,
+                                );
+                                p.text(
+                                    bar_r.center(),
+                                    Align2::CENTER_CENTER,
+                                    format!("{:.0} %", free_r * 100.0),
+                                    FontId::monospace(10.5),
+                                    pal.text_primary,
+                                );
+                            }
+
+                            if resp
+                                .on_hover_text(m.path.to_string_lossy().as_ref())
+                                .clicked()
+                            {
+                                action = Some(NavAction::ScanMount(m.path.clone()));
+                            }
+                        }
+                    });
+            });
+
+        if let Some(act) = action {
+            match act {
+                NavAction::SelectDir(id) => self.navigate_to_dir(id, true),
+                NavAction::ToggleDir(id) => {
+                    let _ = self.vm.dispatch(Command::ToggleExpand(id));
+                    self.navigate_to_dir(id, true);
+                }
+                NavAction::Refresh(id) => self.trigger_subtree_refresh(id),
+                NavAction::ToggleMultiSelect(id) => self.toggle_multi_select(id),
+                NavAction::Trash(id) => self.trigger_trash(id),
+                NavAction::Permanent(id) => self.ask_permanent_delete(id),
+                NavAction::Open(id) => {
+                    if let Some(path) = self.vm.store().map(|s| s.full_path(id)) {
+                        if let Err(e) = open_in_file_manager(&path) {
+                            self.status_toast = Some((e, true));
+                        }
+                    }
+                }
+                NavAction::CopyPath(id) => {
+                    if let Some(path) = self.vm.store().map(|s| s.full_path(id)) {
+                        ui.ctx().copy_text(path.to_string_lossy().into_owned());
+                        self.status_toast =
+                            Some((self.settings.lang.strings().toast_copied.into(), false));
+                    }
+                }
+                NavAction::ScanMount(p) => self.start_scan(p),
+                NavAction::TogglePin(p) => self.toggle_pin(p),
+                NavAction::QuickOpen(p) => self.open_quick_access(p),
+                NavAction::QuickOpenRight(p) => {
+                    let opts = self.scan_options();
+                    match SecondaryPane::open(p, &opts, self.pane_setup()) {
+                        Ok(sp) => self.secondary_pane = Some(sp),
+                        Err(e) => self.status_toast = Some((e, true)),
+                    }
+                }
+                NavAction::QuickMove(from, to) => {
+                    // `to` ist eine Einfügeposition 0..=len in der alten Liste.
+                    let len = self.settings.bookmarks.len();
+                    if from < len && to <= len && to != from && to != from + 1 {
+                        let item = self.settings.bookmarks.remove(from);
+                        let at = if to > from { to - 1 } else { to };
+                        self.settings.bookmarks.insert(at, item);
+                        self.save_settings();
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn show_status_bar(&mut self, ui: &mut egui::Ui) {
+        let pal = self.palette;
+        let tr = self.settings.lang.strings();
+        egui::Panel::bottom("status_bar")
+            .frame(
+                egui::Frame::NONE
+                    .fill(pal.bg_panel)
+                    .inner_margin(egui::Margin::symmetric(12, 5))
+                    .stroke(Stroke::new(1.0, pal.border)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some((msg, is_err)) = &self.status_toast {
+                        ui.label(RichText::new(msg).size(12.0).color(if *is_err {
+                            pal.danger
+                        } else {
+                            pal.success
+                        }));
+                    } else {
+                        ui.label(
+                            RichText::new(tr.status_shortcuts)
+                                .size(12.0)
+                                .color(pal.text_muted),
+                        );
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(store) = self.vm.store() {
+                            let mem = store.memory_stats();
+                            let proj_us =
+                                self.vm.last_projection_elapsed().as_secs_f64() * 1_000_000.0;
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} Nodes • {:.1} B/Node ({}) • Proj {:.0} µs",
+                                    format_int_locale(mem.live_nodes as u64, self.settings.lang),
+                                    mem.bytes_per_node,
+                                    self.fmt_size(mem.total_bytes as u64),
+                                    proj_us,
+                                ))
+                                .size(11.5)
+                                .color(pal.text_secondary),
+                            );
+
+                            if let Some(s) = &self.last_scan {
+                                ui.label(RichText::new("•").size(11.5).color(pal.text_muted));
+                                let err_text = format!(
+                                    "{} {}",
+                                    format_int_locale(s.errors, self.settings.lang),
+                                    tr.errors_label
+                                );
+                                if s.errors > 0 {
+                                    let tip = if self.settings.lang == Lang::De {
+                                        "Übersprungene Pfade / Zugriffsfehler – Klicken für Details"
+                                    } else {
+                                        "Skipped paths / access errors – Click for details"
+                                    };
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(err_text)
+                                                    .size(11.5)
+                                                    .color(pal.danger)
+                                                    .underline(),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .on_hover_text(tip)
+                                        .clicked()
+                                    {
+                                        self.show_errors_modal = true;
+                                    }
+                                } else {
+                                    ui.label(
+                                        RichText::new(err_text)
+                                            .size(11.5)
+                                            .color(pal.text_secondary),
+                                    );
+                                }
+
+                                let eps_m = (s.nodes as f64 / s.elapsed.as_secs_f64().max(1e-9))
+                                    / 1_000_000.0;
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} ({}T) • {:.1} ms ({eps_m:.2}M/s) •",
+                                        s.backend,
+                                        s.threads,
+                                        s.elapsed.as_secs_f64() * 1000.0,
+                                    ))
+                                    .size(11.5)
+                                    .color(pal.text_secondary),
+                                );
+                            }
+                        }
+                    });
+                });
+            });
+    }
+
+    pub(super) fn show_right_main_panel(&mut self, ui: &mut egui::Ui) {
+        let pal = self.palette;
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(pal.bg_base)
+                    .inner_margin(egui::Margin::same(10)),
+            )
+            .show(ui, |ui| {
+                if self.main_view == MainView::Settings {
+                    self.show_settings_page(ui);
+                    return;
+                }
+                if self.vm.store().is_none() {
+                    if self.main_view == MainView::Log {
+                        self.show_action_log_page(ui);
+                    } else {
+                        self.show_welcome(ui);
+                    }
+                    return;
+                }
+
+                self.ensure_valid_nav_dir();
+                self.show_tab_bar(ui);
+                self.show_right_header(ui);
+                ui.add_space(4.0);
+
+                match self.main_view {
+                    MainView::Details => {
+                        if self.dual_pane && self.secondary_pane.is_some() {
+                            // Beide Panels liegen fest nebeneinander (bzw. übereinander) in derselben
+                            // Ebene: jedes bekommt ein eigenes, hart geclipptes Rechteck. Was nicht
+                            // passt, scrollt innerhalb des eigenen Panels – nichts wird überdeckt.
+                            let full = ui.available_rect_before_wrap();
+                            let gap = 8.0;
+                            let side_by_side = full.width() >= 900.0;
+                            let (first, second) = if side_by_side {
+                                let mid = full.left() + (full.width() - gap) * 0.5;
+                                (
+                                    Rect::from_min_max(full.min, Pos2::new(mid, full.bottom())),
+                                    Rect::from_min_max(Pos2::new(mid + gap, full.top()), full.max),
+                                )
+                            } else {
+                                let mid = full.top() + (full.height() - gap) * 0.5;
+                                (
+                                    Rect::from_min_max(full.min, Pos2::new(full.right(), mid)),
+                                    Rect::from_min_max(Pos2::new(full.left(), mid + gap), full.max),
+                                )
+                            };
+                            let mut left_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .id_salt("split_primary")
+                                    .max_rect(first)
+                                    .layout(Layout::top_down(Align::Min)),
+                            );
+                            left_ui.set_clip_rect(first.intersect(ui.clip_rect()));
+                            self.show_details_table(&mut left_ui);
+
+                            let mut right_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .id_salt("split_secondary")
+                                    .max_rect(second)
+                                    .layout(Layout::top_down(Align::Min)),
+                            );
+                            right_ui.set_clip_rect(second.intersect(ui.clip_rect()));
+                            self.show_secondary_pane(&mut right_ui);
+
+                            // Klick (links/rechts) in ein Panel macht es zum aktiven Panel.
+                            if let Some(p) = ui.input(|i| {
+                                if i.pointer.primary_pressed() || i.pointer.secondary_pressed() {
+                                    i.pointer.interact_pos()
+                                } else {
+                                    None
+                                }
+                            }) {
+                                // Klicks auf Dialoge/Popups über den Panels zählen nicht.
+                                let on_panels = ui.ctx().layer_id_at(p) == Some(ui.layer_id());
+                                if on_panels && second.contains(p) {
+                                    self.right_active = true;
+                                } else if on_panels && first.contains(p) {
+                                    self.right_active = false;
+                                }
+                            }
+                            let active_rect = if self.right_active { second } else { first };
+                            ui.painter().rect_stroke(
+                                active_rect,
+                                CornerRadius::same(6),
+                                Stroke::new(2.0, self.palette.accent),
+                                egui::StrokeKind::Inside,
+                            );
+
+                            let sep_col = self.palette.border;
+                            if side_by_side {
+                                let x = first.right() + gap * 0.5;
+                                ui.painter()
+                                    .vline(x, full.y_range(), Stroke::new(1.0, sep_col));
+                            } else {
+                                let y = first.bottom() + gap * 0.5;
+                                ui.painter()
+                                    .hline(full.x_range(), y, Stroke::new(1.0, sep_col));
+                            }
+                            ui.allocate_rect(full, Sense::hover());
+                        } else {
+                            self.show_details_table(ui);
+                        }
+                    }
+                    MainView::TopFiles => self.show_top_files_table(ui),
+                    MainView::Extensions => self.show_extensions_table(ui),
+                    MainView::Log => self.show_action_log_page(ui),
+                    MainView::Settings => self.show_settings_page(ui),
+                }
+            });
+    }
+
+    /// Kopfzeile des rechten Bereichs: Zurück/Hoch + Breadcrumbs + Ordner-Summary + Tabs + Aktionen.
+    pub(super) fn show_right_header(&mut self, ui: &mut egui::Ui) {
+        let pal = self.palette;
+        let lang = self.settings.lang;
+        let tr = lang.strings();
+        let unit_style = self.settings.size_unit_style;
+        let nav_dir = self.nav_dir;
+        let action_node = self.active_action_node();
+
+        let (breadcrumbs, nav_summary, action_path, can_delete, can_preview) = {
+            let store = self.vm.store().unwrap();
+            let chain: Vec<(NodeId, String)> = store
+                .ancestors(nav_dir)
+                .into_iter()
+                .map(|id| (id, store.name_lossy(id).into_owned()))
+                .collect();
+            let n = store.get(nav_dir).unwrap();
+            let summary = format!(
+                "{}: {}  •  {}: {}  •  {}: {}  •  {}: {}  •  {}: {}",
+                tr.col_size,
+                format_size_locale(n.logical_size, unit_style, lang),
+                tr.col_allocated,
+                format_size_locale(n.allocated_size, unit_style, lang),
+                tr.col_files,
+                format_int_locale(n.file_count as u64, lang),
+                tr.col_dirs,
+                format_int_locale(n.dir_count as u64, lang),
+                tr.col_mtime,
+                format_date_locale(n.mtime_secs, lang),
+            );
+            let full = store.full_path(action_node);
+            let is_file = store.get(action_node).map(|x| !x.is_dir()).unwrap_or(false);
+            (chain, summary, full, action_node != NodeId::ROOT, is_file)
+        };
+
+        let mut nav_target: Option<NodeId> = None;
+
+        // Zeile 1: Navigation (← ↑) + Breadcrumbs + kompakte Ordner-Fakten
+        ui.horizontal_wrapped(|ui| {
+            let can_back = self.history.can_back();
+            let can_fwd = self.history.can_forward();
+            let can_up = nav_dir != NodeId::ROOT;
+            if icon_only_button(
+                ui,
+                Icon::ArrowLeft,
+                pal.text_primary,
+                pal,
+                can_back,
+                tr.nav_back_tip,
+            )
+            .clicked()
+            {
+                self.history_step(false);
+            }
+            if icon_only_button(
+                ui,
+                Icon::ArrowRight,
+                pal.text_primary,
+                pal,
+                can_fwd,
+                tr.nav_fwd_tip,
+            )
+            .clicked()
+            {
+                self.history_step(true);
+            }
+            if icon_only_button(
+                ui,
+                Icon::ArrowUp,
+                pal.text_primary,
+                pal,
+                can_up,
+                tr.nav_up_tip,
+            )
+            .clicked()
+            {
+                self.navigate_up();
+            }
+            ui.add_space(4.0);
+
+            for (idx, (id, name)) in breadcrumbs.iter().enumerate() {
+                if idx > 0 {
+                    ui.label(RichText::new("/").color(pal.text_muted));
+                }
+                let is_last = idx + 1 == breadcrumbs.len();
+                let txt = RichText::new(name).size(12.5).color(if is_last {
+                    pal.text_primary
+                } else {
+                    pal.text_secondary
+                });
+                if ui.add(egui::Button::new(txt).frame(false)).clicked() {
+                    nav_target = Some(*id);
+                }
+            }
+        });
+
+        ui.label(
+            RichText::new(nav_summary)
+                .size(11.5)
+                .color(pal.text_secondary),
+        );
+        ui.add_space(4.0);
+
+        // Zeile 2: Tabs + Kontext-Aktions-Icons + Filter
+        ui.horizontal(|ui| {
+            if ui
+                .selectable_label(self.main_view == MainView::Details, tr.tab_details)
+                .clicked()
+            {
+                self.main_view = MainView::Details;
+            }
+            if ui
+                .selectable_label(self.main_view == MainView::TopFiles, tr.tab_top_files)
+                .clicked()
+            {
+                self.main_view = MainView::TopFiles;
+            }
+            if ui
+                .selectable_label(self.main_view == MainView::Extensions, tr.tab_extensions)
+                .clicked()
+            {
+                self.main_view = MainView::Extensions;
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let filter_resp = ui.add(
+                    TextEdit::singleline(&mut self.filter_input)
+                        .desired_width(135.0)
+                        .hint_text(tr.filter_hint),
+                );
+                if filter_resp.changed() {
+                    let _ = self
+                        .vm
+                        .dispatch(Command::SetFilter(self.filter_input.clone()));
+                }
+                let (fl_rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                paint_icon(ui.painter(), fl_rect, Icon::Filter, pal.text_muted);
+
+                ui.separator();
+
+                if icon_only_button(ui, Icon::Copy, pal.text_primary, pal, true, tr.copy_tip)
+                    .clicked()
+                {
+                    ui.ctx()
+                        .copy_text(action_path.to_string_lossy().into_owned());
+                    self.status_toast = Some((tr.toast_copied.into(), false));
+                }
+
+                if icon_only_button(
+                    ui,
+                    Icon::OpenExternal,
+                    pal.text_primary,
+                    pal,
+                    true,
+                    tr.open_tip,
+                )
+                .clicked()
+                {
+                    if let Err(e) = open_in_file_manager(&action_path) {
+                        self.status_toast = Some((e, true));
+                    }
+                }
+
+                let batch_targets = self.selected_action_nodes();
+                let can_act = can_delete || !batch_targets.is_empty();
+
+                if icon_only_button(
+                    ui,
+                    Icon::DeleteForever,
+                    pal.danger,
+                    pal,
+                    can_act,
+                    tr.permanent_tip,
+                )
+                .clicked()
+                {
+                    let targets = self.selected_action_nodes();
+                    self.ask_permanent_delete_nodes(targets);
+                }
+
+                if icon_only_button(
+                    ui,
+                    Icon::Trash,
+                    pal.text_primary,
+                    pal,
+                    can_act,
+                    tr.trash_tip,
+                )
+                .clicked()
+                {
+                    let targets = self.selected_action_nodes();
+                    self.trigger_trash_nodes(targets);
+                }
+
+                let has_move_target = !self.settings.move_targets.is_empty();
+                if icon_only_button(
+                    ui,
+                    Icon::MoveTo,
+                    pal.success,
+                    pal,
+                    can_act && has_move_target,
+                    tr.move_tip,
+                )
+                .clicked()
+                {
+                    let targets = self.selected_action_nodes();
+                    self.trigger_move_nodes(targets, None);
+                }
+
+                if icon_only_button(
+                    ui,
+                    Icon::Preview,
+                    pal.text_primary,
+                    pal,
+                    can_preview,
+                    tr.preview_tip,
+                )
+                .clicked()
+                {
+                    self.open_preview(action_node);
+                }
+
+                if icon_only_button(ui, Icon::Refresh, pal.accent, pal, true, tr.refresh_tip)
+                    .clicked()
+                {
+                    self.trigger_subtree_refresh(action_node);
+                }
+            });
+        });
+
+        // Zeile 3 (Adaptiv): Mehrfachauswahl-Badge (falls >1) + Zielverzeichnis-Leiste
+        let mut target_settings_changed = false;
+        let sel_summary: Option<(usize, u64)> = if self.multi_selected.len() > 1 {
+            self.vm.store().map(|store| {
+                let raw: Vec<NodeId> = self.multi_selected.iter().copied().collect();
+                let dedup = store.dedup_selection(&raw);
+                let total_b: u64 = dedup
+                    .iter()
+                    .filter_map(|&id| store.get(id).map(|n| n.allocated_size))
+                    .sum();
+                (dedup.len(), total_b)
+            })
+        } else {
+            None
+        };
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            if let Some((sel_cnt, sel_bytes)) = sel_summary {
+                if sel_cnt > 1 {
+                    let lbl = if lang == Lang::De {
+                        format!(
+                            "{sel_cnt} ausgewählt ({})",
+                            format_size_locale(sel_bytes, unit_style, lang)
+                        )
+                    } else {
+                        format!(
+                            "{sel_cnt} selected ({})",
+                            format_size_locale(sel_bytes, unit_style, lang)
+                        )
+                    };
+                    ui.label(
+                        RichText::new(lbl)
+                            .size(11.5)
+                            .strong()
+                            .color(Color32::from_rgb(250, 204, 21)),
+                    );
+                    if ui
+                        .small_button(RichText::new("×").size(11.0).color(pal.text_secondary))
+                        .on_hover_text(if lang == Lang::De {
+                            "Mehrfachauswahl leeren (Esc)"
+                        } else {
+                            "Clear selection (Esc)"
+                        })
+                        .clicked()
+                    {
+                        self.multi_selected.clear();
+                    }
+                    ui.separator();
+                }
+            }
+            let count = self.settings.move_targets.len();
+            if count == 0 {
+                if ui
+                    .small_button(
+                        RichText::new(tr.move_set_target)
+                            .size(11.5)
+                            .color(pal.text_secondary),
+                    )
+                    .clicked()
+                {
+                    if let Some(p) = pick_folder_dialog(None) {
+                        let lbl = MoveTarget::default_label_for(&p);
+                        self.settings.move_targets.push(MoveTarget::new(lbl, p));
+                        self.settings.active_move_target = 0;
+                        target_settings_changed = true;
+                    }
+                }
+            } else if count == 1 {
+                let target_path_str = self.settings.move_targets[0].path.display().to_string();
+                let target_label = self.settings.move_targets[0].label.clone();
+                ui.label(
+                    RichText::new(tr.move_target_label)
+                        .size(11.5)
+                        .strong()
+                        .color(pal.success),
+                );
+                ui.label(
+                    RichText::new(format!("{target_label} ({target_path_str})"))
+                        .monospace()
+                        .size(11.5)
+                        .color(pal.text_primary),
+                );
+                if ui.small_button(tr.move_change).clicked() {
+                    if let Some(p) = pick_folder_dialog(None) {
+                        let lbl = MoveTarget::default_label_for(&p);
+                        self.settings.move_targets[0] = MoveTarget::new(lbl, p);
+                        target_settings_changed = true;
+                    }
+                }
+                if ui.small_button(tr.move_add_slot).clicked() {
+                    if let Some(p) = pick_folder_dialog(None) {
+                        let lbl = MoveTarget::default_label_for(&p);
+                        self.settings.move_targets.push(MoveTarget::new(lbl, p));
+                        self.settings.active_move_target = self.settings.move_targets.len() - 1;
+                        target_settings_changed = true;
+                    }
+                }
+            } else {
+                ui.label(
+                    RichText::new(tr.move_target_label)
+                        .size(11.5)
+                        .strong()
+                        .color(pal.success),
+                );
+                let active_idx = self
+                    .settings
+                    .active_move_target
+                    .min(self.settings.move_targets.len() - 1);
+                let targets_snap = self.settings.move_targets.clone();
+                for (idx, mt) in targets_snap.iter().enumerate() {
+                    let is_active = idx == active_idx;
+                    let text = format!("{}: {}", idx + 1, mt.label);
+                    if ui
+                        .selectable_label(is_active, RichText::new(text).size(11.5))
+                        .on_hover_text(mt.path.to_string_lossy().as_ref())
+                        .clicked()
+                    {
+                        self.settings.active_move_target = idx;
+                        target_settings_changed = true;
+                    }
+                }
+                if ui.small_button(tr.move_add_slot).clicked() {
+                    if let Some(p) = pick_folder_dialog(None) {
+                        let lbl = MoveTarget::default_label_for(&p);
+                        self.settings.move_targets.push(MoveTarget::new(lbl, p));
+                        self.settings.active_move_target = self.settings.move_targets.len() - 1;
+                        target_settings_changed = true;
+                    }
+                }
+            }
+        });
+        if target_settings_changed {
+            self.save_settings();
+        }
+        ui.separator();
+
+        if let Some(id) = nav_target {
+            self.navigate_to_dir(id, true);
+        }
+    }
+
+
+    /// Optionale Commander-Funktionsleiste (nur sichtbar bei Split oder aktivierten MC-Modulen).
+    pub(super) fn show_mc_bar(&mut self, ui: &mut egui::Ui) {
+        let mc = self.settings.mc_features;
+        if !self.dual_pane && !mc.any_enabled() {
+            return;
+        }
+        if self.vm.store().is_none() || self.main_view == MainView::Settings {
+            return;
+        }
+        let pal = self.palette;
+        let is_de = self.settings.lang == Lang::De;
+
+        egui::Panel::bottom("mc_action_bar")
+            .frame(
+                egui::Frame::NONE
+                    .fill(pal.bg_elevated)
+                    .inner_margin(egui::Margin::symmetric(10, 4))
+                    .stroke(Stroke::new(1.0, pal.border)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let act = self.active_action_node();
+                    let is_file = self
+                        .vm
+                        .store()
+                        .and_then(|s| s.get(act))
+                        .map(|n| !n.is_dir())
+                        .unwrap_or(false);
+                    let targets = self.selected_action_nodes();
+                    // Rechtes Panel aktiv (Tab/Klick): Leisten-Aktionen wirken rechts -> links.
+                    let rk = self.dual_pane && self.right_active && self.secondary_pane.is_some();
+                    let (sec_has, sec_is_file) = self
+                        .secondary_pane
+                        .as_ref()
+                        .map(|sp| {
+                            let ids = sp.keyboard_action_ids();
+                            let f = sp
+                                .selected
+                                .and_then(|id| sp.vm.store().and_then(|s| s.get(id)))
+                                .map(|n| !n.is_dir())
+                                .unwrap_or(false);
+                            (!ids.is_empty(), f)
+                        })
+                        .unwrap_or((false, false));
+                    let has_targets = if rk { sec_has } else { !targets.is_empty() };
+                    let is_file = if rk { sec_is_file } else { is_file };
+
+                    if ui
+                        .add_enabled(
+                            is_file,
+                            egui::Button::new(if is_de { "F3 Ansicht" } else { "F3 View" }).small(),
+                        )
+                        .clicked()
+                    {
+                        if rk {
+                            self.handle_secondary_keys(SecKeys {
+                                f3: true,
+                                ..Default::default()
+                            });
+                        } else {
+                            self.open_preview(act);
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            is_file,
+                            egui::Button::new("F4 Edit").small(),
+                        )
+                        .clicked()
+                    {
+                        if rk {
+                            self.handle_secondary_keys(SecKeys {
+                                f4: true,
+                                ..Default::default()
+                            });
+                        } else {
+                            self.open_editor(act);
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            has_targets,
+                            egui::Button::new(match (self.dual_pane, rk, is_de) {
+                                (true, true, true) => "F5 <- Kopieren",
+                                (true, true, false) => "F5 <- Copy",
+                                (true, false, true) => "F5 Kopieren ->",
+                                (true, false, false) => "F5 Copy ->",
+                                (false, _, true) => "Kopieren (C)",
+                                (false, _, false) => "Copy (C)",
+                            })
+                            .small(),
+                        )
+                        .clicked()
+                    {
+                        if rk {
+                            self.handle_secondary_keys(SecKeys {
+                                f5: true,
+                                ..Default::default()
+                            });
+                        } else {
+                            self.trigger_commander_copy(targets.clone());
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            has_targets,
+                            egui::Button::new(match (self.dual_pane, rk, is_de) {
+                                (true, true, true) => "F6 <- Verschieben",
+                                (true, true, false) => "F6 <- Move",
+                                (true, false, true) => "F6 Verschieben ->",
+                                (true, false, false) => "F6 Move ->",
+                                (false, _, true) => "F6 Verschieben",
+                                (false, _, false) => "F6 Move",
+                            })
+                            .small(),
+                        )
+                        .clicked()
+                    {
+                        if rk {
+                            self.handle_secondary_keys(SecKeys {
+                                f6: true,
+                                ..Default::default()
+                            });
+                        } else {
+                            self.trigger_commander_move(targets.clone());
+                        }
+                    }
+                    if ui
+                        .button(
+                            RichText::new(if is_de { "F7 Neuer Ordner" } else { "F7 Mkdir" })
+                                .size(11.5),
+                        )
+                        .clicked()
+                    {
+                        if rk {
+                            self.handle_secondary_keys(SecKeys {
+                                f7: true,
+                                ..Default::default()
+                            });
+                        } else {
+                            self.open_mkdir_prompt();
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            has_targets,
+                            egui::Button::new(
+                                RichText::new(if is_de { "F8 Papierkorb" } else { "F8 Trash" })
+                                    .size(11.5)
+                                    .color(pal.danger),
+                            )
+                            .small(),
+                        )
+                        .clicked()
+                    {
+                        if rk {
+                            self.handle_secondary_keys(SecKeys {
+                                f8: true,
+                                ..Default::default()
+                            });
+                        } else {
+                            self.trigger_trash_nodes(targets.clone());
+                        }
+                    }
+
+                    ui.separator();
+
+                    if mc.file_ops {
+                        if ui
+                            .add_enabled(
+                                if rk { sec_has } else { act != NodeId::ROOT },
+                                egui::Button::new(if is_de { "Umbenennen" } else { "Rename" })
+                                    .small(),
+                            )
+                            .clicked()
+                        {
+                            if rk {
+                                self.handle_secondary_keys(SecKeys {
+                                    shift_f6: true,
+                                    ..Default::default()
+                                });
+                            } else {
+                                self.open_rename_prompt(act);
+                            }
+                        }
+                        if ui
+                            .small_button(if is_de { "Neue Datei" } else { "New File" })
+                            .clicked()
+                        {
+                            if rk {
+                                self.handle_secondary_keys(SecKeys {
+                                    shift_f4: true,
+                                    ..Default::default()
+                                });
+                            } else {
+                                self.open_new_file_prompt();
+                            }
+                        }
+                    }
+                    if mc.search_filter {
+                        if ui
+                            .small_button(if is_de {
+                                "Suche (Strg+F)"
+                            } else {
+                                "Find (Ctrl+F)"
+                            })
+                            .clicked()
+                        {
+                            self.search_modal = Some(GuiSearchModal {
+                                query: String::new(),
+                                results: Vec::new(),
+                            });
+                        }
+                        let hid = self.vm.show_hidden();
+                        if ui
+                            .selectable_label(hid, RichText::new(".dotfiles").size(11.5))
+                            .clicked()
+                        {
+                            let next = !hid;
+                            let _ = self.vm.dispatch(Command::SetShowHidden(next));
+                            if let Some(sp) = &mut self.secondary_pane {
+                                let _ = sp.vm.dispatch(Command::SetShowHidden(next));
+                            }
+                        }
+                    }
+                    if mc.batch_select {
+                        if ui
+                            .small_button(if is_de { "Muster +" } else { "Pattern +" })
+                            .clicked()
+                        {
+                            self.prompt_modal = Some(GuiPromptModal {
+                                title: if is_de {
+                                    "Muster markieren".into()
+                                } else {
+                                    "Select Pattern".into()
+                                },
+                                label: if is_de {
+                                    "Wildcard-Muster (z. B. *.log, *.gguf):".into()
+                                } else {
+                                    "Wildcard pattern (e.g. *.log, *.gguf):".into()
+                                },
+                                input: "*".into(),
+                                kind: GuiPromptKind::PatternSelect(true, rk),
+                            });
+                        }
+                        if ui
+                            .small_button(if is_de { "Muster -" } else { "Pattern -" })
+                            .clicked()
+                        {
+                            self.prompt_modal = Some(GuiPromptModal {
+                                title: if is_de {
+                                    "Muster abwählen".into()
+                                } else {
+                                    "Deselect Pattern".into()
+                                },
+                                label: if is_de {
+                                    "Wildcard-Muster (z. B. *.log):".into()
+                                } else {
+                                    "Wildcard pattern (e.g. *.log):".into()
+                                },
+                                input: "*".into(),
+                                kind: GuiPromptKind::PatternSelect(false, rk),
+                            });
+                        }
+                        if ui
+                            .small_button(if is_de { "Invertieren *" } else { "Invert *" })
+                            .clicked()
+                        {
+                            if rk {
+                                self.invert_selection_right();
+                            } else {
+                                self.invert_selection();
+                            }
+                        }
+                        if self.dual_pane
+                            && ui
+                                .small_button(if is_de { "Vergleichen =" } else { "Compare =" })
+                                .clicked()
+                        {
+                            self.compare_with_secondary_pane();
+                        }
+                    }
+                    if mc.shell_tools
+                        && ui
+                            .small_button(if is_de {
+                                "Terminal hier"
+                            } else {
+                                "Terminal here"
+                            })
+                            .clicked()
+                    {
+                        let dir = match self.secondary_pane.as_ref() {
+                            Some(sp) if rk => sp.current_dir_path(),
+                            _ => self.current_nav_dir_path(),
+                        };
+                        self.open_terminal_in_dir(&dir);
+                    }
+                    if mc.pro_extras
+                        && ui
+                            .small_button(if is_de { "Lesezeichen" } else { "Bookmarks" })
+                            .clicked()
+                    {
+                        self.show_bookmarks_modal = true;
+                    }
+                });
+            });
+    }
+}

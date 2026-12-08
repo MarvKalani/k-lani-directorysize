@@ -1,0 +1,1148 @@
+// Kein Konsolenfenster, wenn die GUI aus dem Explorer/Startmenü gestartet wird.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app_actions;
+mod fm_integration;
+mod i18n;
+mod icons;
+mod live;
+mod open_with;
+mod path_complete;
+mod platform;
+mod settings;
+mod theme;
+mod ui_chrome;
+mod ui_details;
+mod ui_editor;
+mod ui_modals;
+mod ui_secondary;
+mod ui_settings;
+
+use ui_editor::{EditorLayoutCache, GuiEditorModal};
+use ui_secondary::{scroll_offset_for_row, PaneSetup, SecKeys, SecondaryOp, SecondaryPane};
+
+use dirsize_core::{
+    apply_chmod, create_archive, create_symlink_in_dir, extract_archive, format_unix_mode,
+    is_supported_archive, read_file_preview, rename_entry, search_store, wildcard_match,
+    ActionKind, ActionLog, ActionLogEntry, DeleteMode, EditorDoc, ExtensionStat, FilePreview,
+    FilePreviewKind, McFeatures, MoveTarget, NavHistory, NodeId,
+};
+use dirsize_scanner::{
+    filesystem_used_bytes, io_uring_available, BackendKind, ScanErrorEntry, ScanOptions,
+};
+use dirsize_viewmodel::{Command, CommandOutcome, DefaultSort, SizeMode, SortKey, ViewModel};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Pos2, Rect, RichText,
+    ScrollArea, Sense, Stroke, TextEdit, Vec2,
+};
+use i18n::Lang;
+use icons::{icon_only_button, icon_text_button, paint_icon, Icon};
+use platform::{
+    discover_quick_mounts, open_in_file_manager, open_path_externally, pick_folder_dialog,
+    QuickMount,
+};
+use settings::{
+    format_date_locale, format_int_locale, format_percent_locale, format_size_locale, AppSettings,
+    HeatmapPreset, LaunchMode, SizeUnitStyle,
+};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use theme::{apply_theme, heatmap_color, inline_bar_colors, paint_percent_bar, Palette};
+
+const ROW_HEIGHT: f32 = 25.0;
+const NAME_COL_MIN_W: f32 = 80.0;
+const NAME_COL_MAX_W: f32 = 2400.0;
+const NAV_ROW_HEIGHT: f32 = 23.0;
+
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+enum MainView {
+    Details,
+    TopFiles,
+    Extensions,
+    Log,
+    Settings,
+}
+
+#[derive(Default)]
+struct ListsCache {
+    generation: u64,
+    focus_dir: Option<NodeId>,
+    size_mode: Option<SizeMode>,
+    top_files: Vec<NodeId>,
+    extensions: Vec<(String, ExtensionStat)>,
+}
+
+struct PendingPermanentDelete {
+    ids: Vec<NodeId>,
+    /// true = Knoten gehören zum rechten Panel (Split-Ansicht).
+    right: bool,
+    headline: String,
+    preview_paths: Vec<String>,
+    total_size_label: String,
+}
+
+struct ScanTelemetry {
+    backend: &'static str,
+    threads: usize,
+    elapsed: Duration,
+    nodes: usize,
+    errors: u64,
+    error_samples: Vec<ScanErrorEntry>,
+}
+
+/// Ein Ort im Verlauf: welcher Ordner wurde gescannt und welcher Unterordner war offen.
+/// Zurück über einen Neu-Scan hinweg stellt so die frühere Ansicht samt Elternordnern wieder her.
+#[derive(Clone, Debug, PartialEq)]
+struct NavPoint {
+    root: PathBuf,
+    dir: PathBuf,
+}
+
+impl NavPoint {
+    fn at(root: &std::path::Path, dir: PathBuf) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            dir,
+        }
+    }
+
+    fn still_there(&self) -> bool {
+        self.dir.is_dir()
+    }
+
+    /// Ordner, der für diesen Ort neu eingelesen wird (die frühere Wurzel, falls es sie noch gibt).
+    fn scan_root(&self) -> PathBuf {
+        if self.root.is_dir() && self.dir.starts_with(&self.root) {
+            self.root.clone()
+        } else {
+            self.dir.clone()
+        }
+    }
+}
+
+/// Ein geparkter Tab des Hauptbereichs (der aktive Tab lebt in den App-Feldern).
+struct TabState {
+    vm: ViewModel,
+    nav_dir: NodeId,
+    history: NavHistory<NavPoint>,
+    path_input: String,
+    pending_nav: Option<PathBuf>,
+}
+
+enum GuiPromptKind {
+    Mkdir {
+        parent_dir: PathBuf,
+        parent_id: Option<NodeId>,
+    },
+    Rename {
+        src: PathBuf,
+        parent_id: Option<NodeId>,
+    },
+    NewFile {
+        parent_dir: PathBuf,
+        parent_id: Option<NodeId>,
+    },
+    /// (markieren?, rechtes Panel?)
+    PatternSelect(bool, bool),
+    Chmod(PathBuf),
+    ExtractArchive(PathBuf),
+    CreateArchive {
+        base_dir: PathBuf,
+        rel_names: Vec<String>,
+    },
+}
+
+struct GuiPromptModal {
+    title: String,
+    label: String,
+    input: String,
+    kind: GuiPromptKind,
+}
+
+struct GuiSearchModal {
+    query: String,
+    results: Vec<(NodeId, u64, PathBuf)>,
+}
+
+struct DirectorySizeApp {
+    vm: ViewModel,
+    settings: AppSettings,
+    path_input: String,
+    filter_input: String,
+    mounts: Vec<QuickMount>,
+    main_view: MainView,
+    prev_view: MainView,
+    /// Zustand des Dateimanager-Eintrags (lazy, beim Öffnen der Einstellungen gelesen).
+    fm_status: Option<fm_integration::FmStatus>,
+    /// Der in der linken Navbar fokussierte Ordner – steuert den gesamten rechten Bereich!
+    nav_dir: NodeId,
+    nav_dir_path: Option<PathBuf>,
+    /// Zurück/Vor über Pfade, auch über Neu-Scans hinweg (Schnellzugriff, Laufwerke).
+    history: NavHistory<NavPoint>,
+    /// Fläche des rechten Panels im letzten Frame (Maus-Zurück/Vor wirkt auf das Panel darunter).
+    sec_pane_rect: Option<Rect>,
+    /// Nach Zurück/Vor über einen Neu-Scan: in diesen Ordner navigieren, sobald der Scan fertig ist.
+    pending_nav: Option<PathBuf>,
+    /// Tabs: `None` markiert den aktiven Tab, dessen Zustand in den App-Feldern steht.
+    tabs: Vec<Option<TabState>>,
+    active_tab: usize,
+    multi_selected: HashSet<NodeId>,
+    selection_anchor: Option<NodeId>,
+    lists_cache: ListsCache,
+    log_entries: Vec<ActionLogEntry>,
+    log_dirty: bool,
+    last_scan: Option<ScanTelemetry>,
+    show_errors_modal: bool,
+    preview_modal: Option<(FilePreview, Option<NodeId>)>,
+    /// Bildvorschau (Leertaste/F3 auf PNG/JPEG/GIF/WebP/BMP), einmal pro Datei dekodiert.
+    preview_image: Option<(PathBuf, Result<(egui::TextureHandle, [u32; 2]), String>)>,
+    editor_modal: Option<GuiEditorModal>,
+    dual_pane: bool,
+    secondary_pane: Option<SecondaryPane>,
+    /// Split-Ansicht: rechtes Panel hat den Tastaturfokus (Tab wechselt).
+    right_active: bool,
+    /// Tab wurde vor egui abgefangen (raw_input_hook) und wechselt im nächsten Schritt das Panel.
+    pending_tab: bool,
+    /// Pfadfeld: Tab vervollständigt Ordnernamen; Vorschläge bei mehreren Treffern.
+    pending_path_complete: bool,
+    /// Beobachtet die geöffneten Ordner (links = 0, rechts = 1) auf Änderungen von außen.
+    live: live::LiveWatcher,
+    live_epoch: (u64, u64),
+    path_suggestions: Vec<String>,
+    /// Pfadfeld fokussieren (Strg+L / Alt+D); `true` = Text markieren, sonst Cursor ans Ende.
+    focus_path: Option<bool>,
+    /// Linke Liste: nach Tastaturnavigation zur Auswahl scrollen.
+    kbd_scroll: bool,
+    /// Scroll-Offset & sichtbare Höhe der linken Liste aus dem letzten Frame.
+    details_scroll: (f32, f32),
+    prompt_modal: Option<GuiPromptModal>,
+    search_modal: Option<GuiSearchModal>,
+    show_bookmarks_modal: bool,
+    new_target_label: String,
+    new_target_path: String,
+    status_toast: Option<(String, bool)>,
+    pending_perm_delete: Option<PendingPermanentDelete>,
+    theme_applied: Option<bool>,
+    palette: Palette,
+    iouring_supported: bool,
+    /// Einstellung "Mit Split-Ansicht starten": nach dem ersten Scan F9 auslösen.
+    pending_start_split: bool,
+    /// Schnellzugriff: Index des gerade gezogenen Eintrags (Umsortieren per Drag).
+    qa_drag: Option<usize>,
+}
+
+impl DirectorySizeApp {
+    fn new(initial_path: Option<PathBuf>, ctx: egui::Context) -> Self {
+        let settings = AppSettings::load();
+        let mounts = discover_quick_mounts();
+        let default_path = initial_path
+            .clone()
+            .or_else(|| mounts.first().map(|m| m.path.clone()))
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        // Aus = nur diese Sitzung: Log + Rückgängig im Speicher, keine actions.log.
+        ActionLog::set_persistent(settings.audit_log_enabled);
+        let mut vm = ViewModel::default();
+        let _ = vm.dispatch(Command::SetSizeMode(settings.percent_mode));
+        let _ = vm.dispatch(settings.default_sort.command(settings.percent_mode));
+        let pending_start_split = settings.start_split;
+
+        let mut app = Self {
+            vm,
+            settings,
+            path_input: default_path.to_string_lossy().into_owned(),
+            filter_input: String::new(),
+            mounts,
+            main_view: MainView::Details,
+            prev_view: MainView::Details,
+            fm_status: None,
+            nav_dir: NodeId::ROOT,
+            nav_dir_path: None,
+            history: NavHistory::default(),
+            sec_pane_rect: None,
+            pending_nav: None,
+            tabs: vec![None],
+            active_tab: 0,
+            multi_selected: HashSet::new(),
+            selection_anchor: None,
+            lists_cache: ListsCache::default(),
+            log_entries: Vec::new(),
+            log_dirty: true,
+            last_scan: None,
+            show_errors_modal: false,
+            preview_modal: None,
+            preview_image: None,
+            editor_modal: None,
+            dual_pane: false,
+            secondary_pane: None,
+            right_active: false,
+            pending_tab: false,
+            pending_path_complete: false,
+            live: live::LiveWatcher::spawn(move || ctx.request_repaint()),
+            live_epoch: (0, 0),
+            path_suggestions: Vec::new(),
+            focus_path: None,
+            kbd_scroll: false,
+            details_scroll: (0.0, 0.0),
+            prompt_modal: None,
+            search_modal: None,
+            show_bookmarks_modal: false,
+            new_target_label: String::new(),
+            new_target_path: String::new(),
+            status_toast: None,
+            pending_perm_delete: None,
+            theme_applied: None,
+            palette: Palette::DARK,
+            iouring_supported: io_uring_available(),
+            pending_start_split,
+            qa_drag: None,
+        };
+
+        if let Some(p) = initial_path {
+            app.start_scan(p);
+        }
+        app
+    }
+
+    fn ensure_lists_cache(&mut self) {
+        self.ensure_valid_nav_dir();
+        let focus_dir = self.nav_dir;
+        let size_mode = self.vm.size_mode();
+        let Some(store) = self.vm.store() else {
+            return;
+        };
+        let gen = store.generation();
+        if self.lists_cache.generation == gen
+            && self.lists_cache.focus_dir == Some(focus_dir)
+            && self.lists_cache.size_mode == Some(size_mode)
+        {
+            return;
+        }
+
+        let by_alloc = size_mode == SizeMode::Allocated;
+        self.lists_cache.top_files = store.top_files_in_subtree(focus_dir, 100, by_alloc);
+        self.lists_cache.extensions = store.extensions_in_subtree(focus_dir, 40, by_alloc);
+        self.lists_cache.generation = gen;
+        self.lists_cache.focus_dir = Some(focus_dir);
+        self.lists_cache.size_mode = Some(size_mode);
+    }
+
+    fn poll_jobs(&mut self, ctx: &egui::Context) {
+        let tr = self.settings.lang.strings();
+        if let Some(res) = self.vm.poll_async_jobs() {
+            match res {
+                Ok(CommandOutcome::Scanned {
+                    backend,
+                    threads,
+                    elapsed,
+                    nodes,
+                    errors,
+                    error_samples,
+                }) => {
+                    self.nav_dir = NodeId::ROOT;
+                    self.mounts = discover_quick_mounts();
+                    if let Some(dir) = self.pending_nav.take() {
+                        if let Some(id) = self.vm.store().and_then(|s| s.find_node_by_path(&dir)) {
+                            self.navigate_to_dir(id, false);
+                        }
+                    }
+                    if std::mem::take(&mut self.pending_start_split) && !self.dual_pane {
+                        self.toggle_dual_pane();
+                    }
+                    self.last_scan = Some(ScanTelemetry {
+                        backend,
+                        threads,
+                        elapsed,
+                        nodes,
+                        errors,
+                        error_samples,
+                    });
+                    self.status_toast = Some((
+                        format!(
+                            "{}: {} {} in {:.1} ms ({:.2}M/s)",
+                            tr.toast_scan_done,
+                            format_int_locale(nodes as u64, self.settings.lang),
+                            tr.toast_entries,
+                            elapsed.as_secs_f64() * 1000.0,
+                            (nodes as f64 / elapsed.as_secs_f64().max(1e-9)) / 1_000_000.0
+                        ),
+                        false,
+                    ));
+                }
+                Ok(CommandOutcome::Refreshed {
+                    delta,
+                    scan_elapsed,
+                    merge_elapsed,
+                    ..
+                }) => {
+                    self.ensure_valid_nav_dir();
+                    self.mounts = discover_quick_mounts();
+                    let sign = if delta.delta_allocated >= 0 { "+" } else { "-" };
+                    let delta_str = self.fmt_size(delta.delta_allocated.unsigned_abs());
+                    self.status_toast = Some((
+                        format!(
+                            "{}: {:.2} ms (Merge {:.2} ms) • Delta: {sign}{delta_str}",
+                            tr.toast_refreshed,
+                            (scan_elapsed + merge_elapsed).as_secs_f64() * 1000.0,
+                            merge_elapsed.as_secs_f64() * 1000.0,
+                        ),
+                        false,
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    self.status_toast = Some((e, true));
+                }
+            }
+            ctx.request_repaint();
+        }
+
+        if self.vm.is_busy() {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+    }
+
+    /// Maus-Zurück/Vor-Tasten (Daumentasten) wie im Browser/Explorer; wirken auf das Panel unter dem Zeiger.
+    fn handle_mouse_history(&mut self, ctx: &egui::Context) {
+        if self.editor_modal.is_some()
+            || self.prompt_modal.is_some()
+            || self.search_modal.is_some()
+            || self.preview_modal.is_some()
+            || self.main_view != MainView::Details
+        {
+            return;
+        }
+        let (back, fwd, pos) = ctx.input(|i| {
+            (
+                i.pointer.button_pressed(egui::PointerButton::Extra1),
+                i.pointer.button_pressed(egui::PointerButton::Extra2),
+                i.pointer.latest_pos(),
+            )
+        });
+        if !back && !fwd {
+            return;
+        }
+        let split_on = self.dual_pane && self.secondary_pane.is_some();
+        let right =
+            split_on && matches!((self.sec_pane_rect, pos), (Some(r), Some(p)) if r.contains(p));
+        self.history_step_in(right, fwd);
+    }
+
+    /// Live-Aktualisierung: beobachtete Ordner nachführen und Änderungen von außen einlesen.
+    fn update_live(&mut self) {
+        let on = self.settings.live_refresh && self.main_view == MainView::Details;
+        self.live.set_enabled(on);
+        let left = on.then(|| self.current_location().map(|l| l.dir)).flatten();
+        self.live.watch(0, left);
+        let right = (on && self.dual_pane)
+            .then(|| self.secondary_pane.as_ref().map(|sp| sp.current_dir_path()))
+            .flatten();
+        self.live.watch(1, right);
+
+        // Eigene Änderungen (Löschen, Kopieren, Refresh …) nicht als "von außen" werten.
+        let epochs = (
+            self.vm.tree_generation(),
+            self.secondary_pane
+                .as_ref()
+                .map_or(0, |sp| sp.vm.tree_generation()),
+        );
+        if epochs.0 != self.live_epoch.0 {
+            self.live.rebase(0);
+        }
+        if epochs.1 != self.live_epoch.1 {
+            self.live.rebase(1);
+        }
+        self.live_epoch = epochs;
+
+        if !self.vm.is_busy() && self.live.take_changed(0) {
+            let size = self
+                .vm
+                .store()
+                .and_then(|s| s.get(self.nav_dir))
+                .map_or(0, |n| n.file_count as u64 + n.dir_count as u64);
+            if size <= 300_000 {
+                let opts = self.scan_options();
+                let _ = self.vm.start_refresh_subtree_async(self.nav_dir, opts);
+            } else {
+                let tr = self.settings.lang.strings();
+                self.status_toast = Some((tr.live_changed_hint.into(), false));
+            }
+        }
+        if self.live.take_changed(1) {
+            let opts = self.scan_options();
+            if let Some(sp) = self.secondary_pane.as_mut() {
+                sp.refresh_current(&opts);
+            }
+        }
+    }
+
+    /// Ordner/Dateien aus dem Dateimanager aufs Fenster ziehen: im Panel darunter öffnen.
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let (dropped, hovering, pos) = ctx.input(|i| {
+            (
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .find(|p| !p.as_os_str().is_empty()),
+                !i.raw.hovered_files.is_empty(),
+                i.pointer.latest_pos(),
+            )
+        });
+        let split_on = self.dual_pane && self.secondary_pane.is_some();
+        let over_right =
+            split_on && matches!((self.sec_pane_rect, pos), (Some(r), Some(p)) if r.contains(p));
+        if hovering {
+            let tr = self.settings.lang.strings();
+            let rect = match (over_right, self.sec_pane_rect) {
+                (true, Some(r)) => r,
+                _ => ctx.content_rect(),
+            };
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("drop_overlay"),
+            ));
+            painter.rect_filled(rect, 8.0, self.palette.accent.gamma_multiply(0.18));
+            painter.rect_stroke(
+                rect.shrink(2.0),
+                8.0,
+                Stroke::new(2.0, self.palette.accent),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                tr.drop_hint,
+                FontId::proportional(20.0),
+                self.palette.text_primary,
+            );
+        }
+        let Some(path) = dropped else {
+            return;
+        };
+        if self.editor_modal.is_some() || self.prompt_modal.is_some() {
+            return;
+        }
+        let dir = if path.is_dir() {
+            path.clone()
+        } else {
+            path.parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or(path.clone())
+        };
+        self.main_view = MainView::Details;
+        if over_right {
+            let opts = self.scan_options();
+            let setup = self.pane_setup();
+            if let Some(sp) = self.secondary_pane.as_mut() {
+                match SecondaryPane::open(dir, &opts, setup) {
+                    Ok(new_sp) => sp.replace_with(new_sp, true),
+                    Err(e) => self.status_toast = Some((e, true)),
+                }
+            }
+        } else {
+            self.open_path(path);
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // Ein abgefangenes Tab gilt nur für diesen Frame.
+        let tab_pressed = std::mem::take(&mut self.pending_tab);
+        if self.editor_modal.is_some() || self.prompt_modal.is_some() || self.search_modal.is_some()
+        {
+            return;
+        }
+        // Strg+L / Alt+D: Pfad eintippen (wie Explorer, Dolphin, Browser); Cmd+L auf dem Mac.
+        if ctx.input(|i| {
+            ((i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(Key::L))
+                || (i.modifiers.alt && !i.modifiers.ctrl && i.key_pressed(Key::D))
+        }) {
+            self.focus_path = Some(true);
+            return;
+        }
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        // Tabs: Strg+T neu (aktueller Ordner), Strg+W schließen, Strg+Tab / Strg+Bild auf/ab wechseln.
+        let (t_new, t_close, t_next, t_prev) = ctx.input(|i| {
+            let c = i.modifiers.ctrl || i.modifiers.command;
+            (
+                c && i.key_pressed(Key::T),
+                c && i.key_pressed(Key::W),
+                c && ((i.key_pressed(Key::Tab) && !i.modifiers.shift)
+                    || i.key_pressed(Key::PageDown)),
+                c && ((i.key_pressed(Key::Tab) && i.modifiers.shift) || i.key_pressed(Key::PageUp)),
+            )
+        });
+        if t_new {
+            if let Some(dir) = self.current_location().map(|l| l.dir) {
+                self.new_tab(dir);
+            }
+            return;
+        }
+        if t_close {
+            self.close_tab(self.active_tab);
+            return;
+        }
+        if (t_next || t_prev) && self.tabs.len() > 1 {
+            let n = self.tabs.len();
+            let to = if t_next {
+                (self.active_tab + 1) % n
+            } else {
+                (self.active_tab + n - 1) % n
+            };
+            self.switch_tab(to);
+            return;
+        }
+        let (
+            f3,
+            f4,
+            shift_f4,
+            f5,
+            f6,
+            shift_f6,
+            f7,
+            f8,
+            f9,
+            del,
+            shift_del,
+            esc,
+            up,
+            down,
+            left,
+            right,
+            enter,
+            space,
+            key_m,
+            key_c,
+            ctrl_a,
+            ctrl_f,
+            ctrl_h,
+            ctrl_r,
+            shift_held,
+            ctrl_slot,
+            backsp,
+            pgup,
+            pgdn,
+            home,
+            end,
+        ) = ctx.input(|i| {
+            let ctrl = i.modifiers.ctrl || i.modifiers.command;
+            let shift = i.modifiers.shift;
+            let slot = if ctrl {
+                if i.key_pressed(Key::Num1) {
+                    Some(0)
+                } else if i.key_pressed(Key::Num2) {
+                    Some(1)
+                } else if i.key_pressed(Key::Num3) {
+                    Some(2)
+                } else if i.key_pressed(Key::Num4) {
+                    Some(3)
+                } else if i.key_pressed(Key::Num5) {
+                    Some(4)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            (
+                i.key_pressed(Key::F3),
+                i.key_pressed(Key::F4) && !shift,
+                i.key_pressed(Key::F4) && shift,
+                i.key_pressed(Key::F5),
+                i.key_pressed(Key::F6) && !shift,
+                i.key_pressed(Key::F6) && shift,
+                i.key_pressed(Key::F7),
+                i.key_pressed(Key::F8),
+                i.key_pressed(Key::F9),
+                i.key_pressed(Key::Delete) && !shift,
+                i.key_pressed(Key::Delete) && shift,
+                i.key_pressed(Key::Escape),
+                i.key_pressed(Key::ArrowUp),
+                i.key_pressed(Key::ArrowDown),
+                i.key_pressed(Key::ArrowLeft),
+                i.key_pressed(Key::ArrowRight),
+                i.key_pressed(Key::Enter),
+                i.key_pressed(Key::Space),
+                i.key_pressed(Key::M) && !ctrl && !i.modifiers.alt,
+                i.key_pressed(Key::C) && !ctrl && !i.modifiers.alt,
+                ctrl && i.key_pressed(Key::A),
+                ctrl && i.key_pressed(Key::F),
+                ctrl && i.key_pressed(Key::H),
+                ctrl && i.key_pressed(Key::R),
+                shift,
+                slot,
+                i.key_pressed(Key::Backspace),
+                i.key_pressed(Key::PageUp),
+                i.key_pressed(Key::PageDown),
+                i.key_pressed(Key::Home),
+                i.key_pressed(Key::End),
+            )
+        });
+
+        if esc {
+            if self.preview_modal.is_some() {
+                self.preview_modal = None;
+                return;
+            } else if self.pending_perm_delete.is_some() {
+                self.pending_perm_delete = None;
+            } else if self.show_errors_modal {
+                self.show_errors_modal = false;
+            } else if self.multi_selected.len() > 1 {
+                self.multi_selected.clear();
+                if let Some(sel) = self.vm.selected() {
+                    self.multi_selected.insert(sel);
+                }
+            } else if matches!(self.main_view, MainView::Settings | MainView::Log) {
+                self.main_view = self.prev_view;
+            } else if self.vm.is_busy() {
+                self.vm.cancel_active_job();
+            }
+        }
+        if self.preview_modal.is_some() {
+            if space {
+                self.preview_modal = None;
+            }
+            return;
+        }
+        if self.main_view == MainView::Settings {
+            return;
+        }
+
+        // Strg+Z: letzte umkehrbare Aktion (Papierkorb/Verschieben) rückgängig – wie `u` in der TUI
+        if ctx.input(|i| {
+            (i.modifiers.ctrl || i.modifiers.command) && !i.modifiers.shift && i.key_pressed(Key::Z)
+        }) {
+            self.undo_last_action();
+            return;
+        }
+
+        // Split-Ansicht: Tab wechselt das aktive Panel; alle Tasten wirken dann auf dieses Panel.
+        let split_on =
+            self.dual_pane && self.secondary_pane.is_some() && self.main_view == MainView::Details;
+        if !split_on {
+            self.right_active = false;
+        }
+        if tab_pressed && split_on {
+            self.right_active = !self.right_active;
+            if self.right_active {
+                if let Some(sp) = self.secondary_pane.as_mut() {
+                    if sp.selected.is_none() {
+                        sp.selected = sp.vm.children_rows(sp.nav_dir).first().map(|r| r.id);
+                    }
+                }
+            }
+            return;
+        }
+        // Zurück/Vor: Alt+Links/Rechts (Windows/Linux), Cmd+[ / Cmd+] (macOS) – wirkt im aktiven Panel.
+        let (hist_back, hist_fwd) = ctx.input(|i| {
+            let alt = i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift;
+            let cmd = i.modifiers.mac_cmd && !i.modifiers.shift;
+            (
+                (alt && i.key_pressed(Key::ArrowLeft)) || (cmd && i.key_pressed(Key::OpenBracket)),
+                (alt && i.key_pressed(Key::ArrowRight))
+                    || (cmd && i.key_pressed(Key::CloseBracket)),
+            )
+        });
+        if hist_back || hist_fwd {
+            self.history_step_in(split_on && self.right_active, hist_fwd);
+            return;
+        }
+        if split_on && self.right_active {
+            if f9 {
+                self.toggle_dual_pane();
+                return;
+            }
+            // Globale Tasten, unabhängig vom aktiven Panel
+            if ctrl_h && self.settings.mc_features.search_filter {
+                let next = !self.vm.show_hidden();
+                let _ = self.vm.dispatch(Command::SetShowHidden(next));
+                if let Some(sp) = &mut self.secondary_pane {
+                    let _ = sp.vm.dispatch(Command::SetShowHidden(next));
+                }
+                return;
+            }
+            if ctrl_f && self.settings.mc_features.search_filter {
+                // Suche läuft im linken Scan → Fokus geht nach links
+                self.right_active = false;
+                self.search_modal = Some(GuiSearchModal {
+                    query: String::new(),
+                    results: Vec::new(),
+                });
+                return;
+            }
+            if ctrl_slot.is_some() {
+                self.status_toast = Some((
+                    if self.settings.lang == Lang::De {
+                        "Verschiebeziele (Strg+1..5) gelten für das linke Panel (Tab).".into()
+                    } else {
+                        "Move targets (Ctrl+1..5) apply to the left pane (Tab).".into()
+                    },
+                    true,
+                ));
+                return;
+            }
+            if ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(Key::U)) {
+                self.swap_panes();
+                return;
+            }
+            let insert = ctx.input(|i| i.key_pressed(Key::Insert));
+            self.handle_secondary_keys(SecKeys {
+                up,
+                down,
+                pgup,
+                pgdn,
+                home,
+                end,
+                shift: shift_held,
+                enter,
+                right,
+                left,
+                backsp,
+                space,
+                insert,
+                ctrl_a,
+                esc,
+                f3,
+                f4,
+                f5: f5 || key_c,
+                f6: f6 || key_m,
+                shift_f6,
+                f7,
+                f8: f8 || del,
+                ctrl_r,
+                shift_f4,
+                shift_del,
+            });
+            return;
+        }
+
+        if backsp {
+            self.navigate_up();
+            return;
+        }
+
+        let insert_key = ctx.input(|i| i.key_pressed(Key::Insert));
+        // Volle Explorer-Tastaturnavigation & Mehrfachauswahl (Shift+Pfeile, Ctrl+A, Einfg) in Details
+        if self.main_view == MainView::Details && self.vm.store().is_some() {
+            let rows = self.vm.children_rows(self.nav_dir);
+            if !rows.is_empty() {
+                let ordered: Vec<NodeId> = rows.iter().map(|r| r.id).collect();
+                let cur_idx = self
+                    .vm
+                    .selected()
+                    .and_then(|sel| ordered.iter().position(|&id| id == sel))
+                    .unwrap_or(0);
+
+                if ctrl_a {
+                    self.multi_selected.clear();
+                    for &id in &ordered {
+                        if id != NodeId::ROOT {
+                            self.multi_selected.insert(id);
+                        }
+                    }
+                    self.selection_anchor = ordered.first().copied();
+                } else if insert_key {
+                    let cur = ordered[cur_idx];
+                    let only_cursor =
+                        self.multi_selected.len() == 1 && self.multi_selected.contains(&cur);
+                    if !only_cursor && cur != NodeId::ROOT && !self.multi_selected.remove(&cur) {
+                        self.multi_selected.insert(cur);
+                    }
+                    let nxt = ordered[(cur_idx + 1).min(ordered.len() - 1)];
+                    self.selection_anchor = Some(nxt);
+                    let _ = self.vm.dispatch(Command::Select(Some(nxt)));
+                    self.kbd_scroll = true;
+                } else if up || down || pgup || pgdn || home || end {
+                    let next_idx = if up {
+                        cur_idx.saturating_sub(1)
+                    } else if down {
+                        (cur_idx + 1).min(ordered.len() - 1)
+                    } else if pgup {
+                        cur_idx.saturating_sub(15)
+                    } else if pgdn {
+                        (cur_idx + 15).min(ordered.len() - 1)
+                    } else if home {
+                        0
+                    } else {
+                        ordered.len() - 1
+                    };
+                    let next_id = ordered[next_idx];
+                    self.kbd_scroll = true;
+                    if shift_held {
+                        self.select_range_in_list(&ordered, next_id, false);
+                    } else {
+                        self.select_single(next_id);
+                    }
+                } else if right || enter {
+                    let row = rows[cur_idx];
+                    if row.is_dir {
+                        self.navigate_to_dir(row.id, true);
+                    } else if enter {
+                        self.open_preview(row.id);
+                    }
+                } else if space {
+                    let row = rows[cur_idx];
+                    if !row.is_dir {
+                        self.open_preview(row.id);
+                    }
+                } else if left {
+                    self.navigate_up();
+                }
+            } else if left {
+                self.navigate_up();
+            }
+        }
+
+        if let Some(slot) = ctrl_slot {
+            if self.settings.move_targets.len() > 1 && slot < self.settings.move_targets.len() {
+                let targets = self.selected_action_nodes();
+                self.trigger_move_nodes(targets, Some(slot));
+                return;
+            }
+        }
+        if f9 {
+            self.toggle_dual_pane();
+            return;
+        }
+        let ctrl_u =
+            ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(Key::U));
+        if ctrl_u && self.dual_pane {
+            self.swap_panes();
+            return;
+        }
+        if f3 {
+            let target = self.active_action_node();
+            let is_file = self
+                .vm
+                .store()
+                .and_then(|s| s.get(target))
+                .map(|n| !n.is_dir())
+                .unwrap_or(false);
+            if is_file {
+                self.open_preview(target);
+                return;
+            }
+        }
+        if f4 {
+            let target = self.active_action_node();
+            let is_file = self
+                .vm
+                .store()
+                .and_then(|s| s.get(target))
+                .map(|n| !n.is_dir())
+                .unwrap_or(false);
+            if is_file {
+                self.open_editor(target);
+                return;
+            }
+        }
+        if shift_f4 && self.settings.mc_features.file_ops {
+            self.open_new_file_prompt();
+            return;
+        }
+        if shift_f6 && self.settings.mc_features.file_ops {
+            let target = self.active_action_node();
+            self.open_rename_prompt(target);
+            return;
+        }
+        if f7 {
+            self.open_mkdir_prompt();
+            return;
+        }
+        if ctrl_f && self.settings.mc_features.search_filter && self.vm.store().is_some() {
+            self.search_modal = Some(GuiSearchModal {
+                query: String::new(),
+                results: Vec::new(),
+            });
+            return;
+        }
+        if ctrl_h && self.settings.mc_features.search_filter {
+            let next = !self.vm.show_hidden();
+            let _ = self.vm.dispatch(Command::SetShowHidden(next));
+            if let Some(sp) = &mut self.secondary_pane {
+                let _ = sp.vm.dispatch(Command::SetShowHidden(next));
+            }
+            return;
+        }
+        if key_m || f6 {
+            let targets = self.selected_action_nodes();
+            self.trigger_commander_move(targets);
+        }
+        // F5 = Kopieren nur in der Split-Ansicht (Commander); sonst bleibt F5 = Ordner neu einlesen
+        // (so dokumentiert in Tooltip & Statusleiste). Kopieren ohne Split: Taste C.
+        if key_c || (f5 && self.dual_pane) {
+            let targets = self.selected_action_nodes();
+            self.trigger_commander_copy(targets);
+        }
+        if ctrl_r || (f5 && !self.dual_pane) {
+            let target = self.active_action_node();
+            self.trigger_subtree_refresh(target);
+        }
+        if del || f8 {
+            let targets = self.selected_action_nodes();
+            self.trigger_trash_nodes(targets);
+        }
+        if shift_del {
+            let targets = self.selected_action_nodes();
+            self.ask_permanent_delete_nodes(targets);
+        }
+    }
+}
+
+/// Kürzt einen Dateinamen in der **Mitte** (`sehr_langer_na…me.mp3`), sodass Anfang und
+/// Erweiterung sichtbar bleiben. Liefert `(anzeige, wurde_gekürzt)`.
+fn elide_middle_keep_ext(
+    painter: &egui::Painter,
+    name: &str,
+    font: &FontId,
+    max_w: f32,
+) -> (String, bool) {
+    let measure = |t: &str| {
+        painter
+            .layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    if max_w <= 0.0 || measure(name) <= max_w {
+        return (name.to_string(), false);
+    }
+    let chars: Vec<char> = name.chars().collect();
+    let n = chars.len();
+    // Suffix: Erweiterung (max. 12 Zeichen) + 3 Zeichen davor bleiben immer sichtbar.
+    let ext_len = name
+        .rfind('.')
+        .filter(|&i| i > 0)
+        .map(|i| name[i..].chars().count())
+        .filter(|&l| l <= 12)
+        .unwrap_or(0);
+    let suffix_len = (ext_len + 3).min(n / 2);
+    let suffix: String = chars[n - suffix_len..].iter().collect();
+    // Binärsuche über die Präfix-Länge (O(log n) Layouts, Galleys werden von egui gecacht).
+    let (mut lo, mut hi) = (0usize, n - suffix_len);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let cand: String = chars[..mid].iter().collect::<String>() + "…" + &suffix;
+        if measure(&cand) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let out: String = chars[..lo].iter().collect::<String>() + "…" + &suffix;
+    (out, true)
+}
+
+fn path_field_id() -> egui::Id {
+    egui::Id::unique("k-dirsize-path-field")
+}
+
+
+impl eframe::App for DirectorySizeApp {
+    /// In der Split-Ansicht gehört Tab dem Panelwechsel (wie im MC). Das Event wird hier vor
+    /// egui entfernt, sonst gibt egui den Fokus zusätzlich an das erste Textfeld weiter.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Im Pfadfeld gehört Tab der Ordner-Vervollständigung.
+        if ctx.memory(|m| m.focused()) == Some(path_field_id()) {
+            let mut pressed = false;
+            raw_input.events.retain(|e| match e {
+                egui::Event::Key {
+                    key: Key::Tab,
+                    pressed: p,
+                    modifiers,
+                    ..
+                } if modifiers.is_none() => {
+                    pressed |= *p;
+                    false
+                }
+                _ => true,
+            });
+            if pressed {
+                self.pending_path_complete = true;
+            }
+            return;
+        }
+        let split_on = self.dual_pane
+            && self.secondary_pane.is_some()
+            && self.main_view == MainView::Details
+            && self.editor_modal.is_none()
+            && self.prompt_modal.is_none()
+            && self.search_modal.is_none()
+            && self.preview_modal.is_none();
+        if !split_on || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let mut pressed = false;
+        raw_input.events.retain(|e| match e {
+            egui::Event::Key {
+                key: Key::Tab,
+                pressed: p,
+                modifiers,
+                ..
+            } if modifiers.is_none() => {
+                pressed |= *p;
+                false
+            }
+            _ => true,
+        });
+        if pressed {
+            self.pending_tab = true;
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+
+        if self.theme_applied != Some(self.settings.dark_mode) {
+            self.palette = apply_theme(&ctx, self.settings.dark_mode);
+            self.theme_applied = Some(self.settings.dark_mode);
+        }
+
+        self.poll_jobs(&ctx);
+        self.handle_shortcuts(&ctx);
+        self.handle_mouse_history(&ctx);
+        self.handle_dropped_files(&ctx);
+        self.update_live();
+
+        self.show_top_bar(ui);
+        self.show_status_bar(ui);
+        self.show_mc_bar(ui);
+        self.show_left_navbar(ui);
+        self.show_right_main_panel(ui);
+        self.show_permanent_delete_modal(&ctx);
+        self.show_scan_errors_modal(&ctx);
+        self.show_preview_modal(&ctx);
+        self.show_editor_modal(&ctx);
+        self.show_prompt_modal(&ctx);
+        self.show_search_modal(&ctx);
+        self.show_bookmarks_modal(&ctx);
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let initial_path = std::env::args().nth(1).map(PathBuf::from);
+    let native_options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_drag_and_drop(true)
+            .with_title("K-LANI DirectorySize (k-dirsize)")
+            .with_app_id("k-dirsize")
+            .with_icon(theme::build_window_icon())
+            .with_inner_size([1360.0, 820.0])
+            .with_min_inner_size([920.0, 540.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "k-dirsize",
+        native_options,
+        Box::new(move |cc| {
+            Ok(Box::new(DirectorySizeApp::new(
+                initial_path,
+                cc.egui_ctx.clone(),
+            )))
+        }),
+    )
+}

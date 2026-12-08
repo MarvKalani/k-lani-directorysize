@@ -1,0 +1,60 @@
+{
+  "name": "@k-lani/k-dirsize",
+  "version": "0.1.2612081",
+  "description": "Fast disk usage analyzer with a terminal UI, a desktop GUI, an MCP server for AI agents and Midnight-Commander-style file operations (Rust, prebuilt binaries, no JS dependencies)",
+  "license": "MIT OR Apache-2.0",
+  "author": "K-LANI",
+  "keywords": [
+    "cli",
+    "dirsize",
+    "disk-space",
+    "disk-usage",
+    "du",
+    "filesystem",
+    "gui",
+    "io-uring",
+    "k-dirsize",
+    "midnight-commander",
+    "ncdu",
+    "rust",
+    "storage-analyzer",
+    "treesize",
+    "tui",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol"
+  ],
+  "bin": {
+    "k-dirsize": "bin/k-dirsize.js",
+    "k-dirsize-gui": "bin/k-dirsize-gui.js"
+  },
+  "files": [
+    "bin/k-dirsize.js",
+    "bin/k-dirsize-gui.js",
+    "bin/launch.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "optionalDependencies": {
+    "@k-lani/k-dirsize-linux-x64": "0.1.2612081",
+    "@k-lani/k-dirsize-linux-arm64": "0.1.2612081",
+    "@k-lani/k-dirsize-darwin-arm64": "0.1.2612081",
+    "@k-lani/k-dirsize-darwin-x64": "0.1.2612081",
+    "@k-lani/k-dirsize-win32-x64": "0.1.2612081"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MarvKalani/k-lani-directorysize.git",
+    "directory": "npm/dirsize"
+  },
+  "homepage": "https://github.com/MarvKalani/k-lani-directorysize#readme",
+  "bugs": {
+    "url": "https://github.com/MarvKalani/k-lani-directorysize/issues"
+  },
+  "funding": {
+    "type": "ko-fi",
+    "url": "https://ko-fi.com/mkalani"
+  }
+}

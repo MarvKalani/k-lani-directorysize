@@ -1,0 +1,27 @@
+{
+  "name": "@k-lani/k-dirsize-linux-x64",
+  "version": "0.1.2612081",
+  "description": "Linux x64 native binaries (CLI/TUI + GUI) for @k-lani/k-dirsize",
+  "license": "MIT OR Apache-2.0",
+  "author": "K-LANI",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/k-dirsize",
+    "bin/k-dirsize-gui"
+  ],
+  "preferUnplugged": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MarvKalani/k-lani-directorysize.git",
+    "directory": "npm/platforms/linux-x64"
+  },
+  "homepage": "https://github.com/MarvKalani/k-lani-directorysize#readme",
+  "bugs": {
+    "url": "https://github.com/MarvKalani/k-lani-directorysize/issues"
+  }
+}
