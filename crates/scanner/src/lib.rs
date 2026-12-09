@@ -339,6 +339,8 @@ pub fn io_uring_available() -> bool {
 pub fn max_threads() -> usize {
     if cfg!(target_os = "macos") {
         128
+    } else if cfg!(windows) {
+        cpu_safe_threads().max(64)
     } else {
         cpu_safe_threads()
     }
@@ -350,11 +352,34 @@ pub fn max_threads() -> usize {
 /// ~252 000 bei 16 GB RAM). Ein Scan von `/` mit Millionen Einträgen liest die Metadaten deshalb
 /// jedes Mal neu von der SSD; mehr gleichzeitige Anfragen verkürzen ihn deutlich (gemessen auf
 /// einem M-Mac, 2,1 Mio. Einträge: 8 Threads 22,8 s, 32 Threads 17,7 s, 48 Threads 16,8 s).
+///
+/// Windows: immer 8. Ein Laufwerks-Scan wartet dort meist auf die SSD (877 000 Einträge mit
+/// einem Thread: 33,6 s auf einem Rechner mit 2 Kernen, wo „CPU-Kerne minus einer“ 1 ergab);
+/// die Worker laufen mit niedriger Priorität, der Desktop bleibt flüssig.
 pub fn auto_threads() -> usize {
     if cfg!(target_os = "macos") {
         48
+    } else if cfg!(windows) {
+        8
     } else {
         cpu_safe_threads().min(8)
+    }
+}
+
+/// Senkt die Priorität des aktuellen Threads (Scanner-Worker) unter normal.
+#[cfg(windows)]
+fn lower_thread_priority() {
+    type Handle = *mut core::ffi::c_void;
+    const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> Handle;
+        fn SetThreadPriority(thread: Handle, priority: i32) -> i32;
+    }
+    // SAFETY: GetCurrentThread liefert ein Pseudo-Handle auf den eigenen Thread, das nicht
+    // geschlossen werden muss; SetThreadPriority ändert nur diesen Thread.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }
 
@@ -567,6 +592,10 @@ pub fn scan_path_with_progress(
                 unsafe {
                     let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 5);
                 }
+                // Windows: dasselbe über die Thread-Priorität (der Scan nutzt dort auch auf
+                // kleinen Rechnern 8 Threads, siehe `auto_threads`).
+                #[cfg(windows)]
+                lower_thread_priority();
                 let mut worker = backend_ref.new_worker();
                 let mut batch = DirBatch::with_capacity(256);
                 let mut child_dirs: Vec<(u32, PathBuf)> = Vec::with_capacity(64);

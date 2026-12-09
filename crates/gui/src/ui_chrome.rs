@@ -25,330 +25,341 @@ impl DirectorySizeApp {
                     );
                     ui.add_space(6.0);
 
-                    let path_id = path_field_id();
-                    let path_hint = if platform::MAC_APP_STORE {
-                        tr.browse_folder
-                    } else {
-                        tr.path_hint
-                    };
-                    let path_resp = ui.add(
-                        TextEdit::singleline(&mut self.path_input)
-                            .id(path_id)
-                            .desired_width((ui.available_width() - 475.0).max(140.0))
-                            .hint_text(path_hint),
-                    );
-                    path_resp.clone().on_hover_text(tr.path_tip);
-                    if path_resp.changed() {
-                        self.path_suggestions.clear();
-                    }
-                    if std::mem::take(&mut self.pending_path_complete) && path_resp.has_focus() {
-                        let c = path_complete::complete(&self.path_input);
-                        self.path_input = c.text;
-                        self.path_suggestions = c.candidates;
-                        self.focus_path = Some(false);
-                    }
-                    if let Some(select_all) = self.focus_path.take() {
-                        path_resp.request_focus();
-                        let len = self.path_input.chars().count();
-                        let mut st = TextEdit::load_state(ui.ctx(), path_id).unwrap_or_default();
-                        st.cursor
-                            .set_char_range(Some(egui::text_selection::CCursorRange::two(
-                                egui::text::CCursor::new(if select_all { 0 } else { len }),
-                                egui::text::CCursor::new(len),
-                            )));
-                        st.store(ui.ctx(), path_id);
-                    }
-                    if path_resp.has_focus() && !self.path_suggestions.is_empty() {
-                        let mut picked: Option<String> = None;
-                        egui::Area::new(egui::Id::unique("path_suggestions"))
-                            .order(egui::Order::Foreground)
-                            .fixed_pos(path_resp.rect.left_bottom() + Vec2::new(0.0, 2.0))
-                            .show(ui.ctx(), |ui| {
-                                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                    ui.set_min_width(path_resp.rect.width());
-                                    for name in self.path_suggestions.iter().take(14) {
-                                        let resp = ui.add(
-                                            egui::Button::new(name.as_str()).frame(false).min_size(
-                                                Vec2::new(path_resp.rect.width() - 12.0, 0.0),
-                                            ),
-                                        );
-                                        // Vor dem Klick fokussiert lassen, sonst verliert das Feld den Fokus.
-                                        if resp.is_pointer_button_down_on() || resp.clicked() {
-                                            picked = Some(name.clone());
-                                        }
-                                    }
-                                    if self.path_suggestions.len() > 14 {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "… +{}",
-                                                self.path_suggestions.len() - 14
-                                            ))
-                                            .color(pal.text_muted),
-                                        );
-                                    }
-                                });
-                            });
-                        if let Some(name) = picked {
-                            self.path_input = path_complete::pick(&self.path_input, &name);
-                            self.path_suggestions.clear();
-                            self.focus_path = Some(false);
-                        }
-                    }
-                    if path_resp.lost_focus() {
-                        self.path_suggestions.clear();
-                        if ui.input(|i| i.key_pressed(Key::Escape)) {
-                            // Esc verwirft die Eingabe (wie in der Explorer-Adressleiste).
-                            if let Some(root) = self.vm.store().map(|s| s.root_path().to_path_buf())
-                            {
-                                self.path_input = root.to_string_lossy().into_owned();
-                            }
-                        }
-                    }
-                    if path_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        self.open_typed_path();
-                    }
-
-                    if icon_text_button(
-                        ui,
-                        Icon::Folder,
-                        tr.browse_folder,
-                        pal.folder_tint,
-                        pal.text_primary,
-                        pal.bg_elevated,
-                        pal.border,
-                        None,
-                    )
-                    .clicked()
-                    {
-                        let cur = PathBuf::from(self.path_input.trim());
-                        if let Some(picked) = pick_folder_dialog(Some(&cur)) {
-                            self.start_scan(picked);
-                        }
-                    }
-
-                    if self.vm.is_busy() {
-                        let paused = self.vm.scan_paused();
-                        if icon_text_button(
-                            ui,
-                            if paused { Icon::Play } else { Icon::Pause },
-                            if paused { tr.resume } else { tr.pause },
-                            pal.text_primary,
-                            pal.text_primary,
-                            pal.bar_track,
-                            pal.bar_track,
-                            None,
-                        )
-                        .clicked()
-                        {
-                            self.vm.set_scan_paused(!paused);
-                        }
-                        if icon_text_button(
-                            ui,
-                            Icon::Stop,
-                            tr.stop,
-                            Color32::WHITE,
-                            Color32::WHITE,
-                            pal.danger,
-                            pal.danger,
-                            None,
-                        )
-                        .clicked()
-                        {
-                            self.vm.cancel_active_job();
-                        }
-                    } else if icon_text_button(
-                        ui,
-                        Icon::Scan,
-                        tr.scan,
-                        Color32::from_rgb(12, 16, 24),
-                        Color32::from_rgb(12, 16, 24),
-                        pal.accent,
-                        pal.accent,
-                        None,
-                    )
-                    .clicked()
-                    {
-                        let p = PathBuf::from(self.path_input.trim());
-                        self.start_scan(p);
-                    }
-
-                    ui.separator();
-
-                    let split_lbl = if self.settings.lang == Lang::De {
-                        if self.dual_pane {
-                            "Split: An (F9)"
-                        } else {
-                            "Split (F9)"
-                        }
-                    } else if self.dual_pane {
-                        "Split: On (F9)"
-                    } else {
-                        "Split (F9)"
-                    };
-                    if ui
-                        .selectable_label(
-                            self.dual_pane,
-                            RichText::new(split_lbl).strong().size(12.0),
-                        )
-                        .on_hover_text(if self.settings.lang == Lang::De {
-                            "Optionale Commander-Doppelansicht ein-/ausblenden (F9)"
-                        } else {
-                            "Toggle optional Commander dual-pane view (F9)"
-                        })
-                        .clicked()
-                    {
-                        self.toggle_dual_pane();
-                    }
-
-                    if ui
-                        .checkbox(&mut self.settings.one_file_system, "-x")
-                        .on_hover_text(tr.one_fs_tip)
-                        .changed()
-                    {
-                        settings_changed = true;
-                    }
-
-                    if icon_text_button(
-                        ui,
-                        Icon::Globe,
-                        self.settings.lang.code(),
-                        pal.accent,
-                        pal.text_primary,
-                        pal.bg_elevated,
-                        pal.border,
-                        Some(tr.lang_tip),
-                    )
-                    .clicked()
-                    {
-                        self.settings.lang = self.settings.lang.toggle();
-                        settings_changed = true;
-                    }
-
-                    // Zoom der ganzen Oberfläche: Prozentanzeige, Klick öffnet Stufen.
-                    let zoom_now = self.settings.ui_zoom;
-                    let zoom_resp = icon_text_button(
-                        ui,
-                        Icon::Search,
-                        &format!("{zoom_now} %"),
-                        pal.accent,
-                        pal.text_primary,
-                        pal.bg_elevated,
-                        pal.border,
-                        Some(tr.zoom_tip),
-                    );
-                    let mut zoom_pick: Option<u16> = None;
-                    egui::Popup::menu(&zoom_resp)
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                        .show(|ui| {
-                            ui.horizontal(|ui| {
-                                if icon_only_button(
-                                    ui,
-                                    Icon::Minus,
-                                    pal.text_primary,
-                                    pal,
-                                    zoom_now > zoom::MIN,
-                                    tr.zoom_out_tip,
-                                )
-                                .clicked()
-                                {
-                                    zoom_pick = Some(zoom::step(zoom_now, false));
-                                }
-                                if ui
-                                    .button(format!("{zoom_now} %"))
-                                    .on_hover_text(tr.zoom_reset)
-                                    .clicked()
-                                {
-                                    zoom_pick = Some(zoom::DEFAULT);
-                                }
-                                if icon_only_button(
-                                    ui,
-                                    Icon::Plus,
-                                    pal.text_primary,
-                                    pal,
-                                    zoom_now < zoom::MAX,
-                                    tr.zoom_in_tip,
-                                )
-                                .clicked()
-                                {
-                                    zoom_pick = Some(zoom::step(zoom_now, true));
-                                }
-                            });
-                            ui.separator();
-                            for &z in zoom::STEPS {
-                                if ui
-                                    .selectable_label(z == zoom_now, format!("{z} %"))
-                                    .clicked()
-                                {
-                                    zoom_pick = Some(z);
-                                }
-                            }
-                        });
-                    if let Some(z) = zoom_pick.filter(|&z| z != zoom_now) {
-                        let ctx = ui.ctx().clone();
-                        self.set_ui_zoom(&ctx, z);
-                    }
-
-                    if icon_only_button(
-                        ui,
-                        if self.settings.dark_mode {
-                            Icon::Sun
-                        } else {
-                            Icon::Moon
-                        },
-                        pal.text_primary,
-                        pal,
-                        true,
-                        tr.theme_tip,
-                    )
-                    .clicked()
-                    {
-                        self.settings.dark_mode = !self.settings.dark_mode;
-                        settings_changed = true;
-                    }
-
-                    if !platform::MAC_APP_STORE
-                        && ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Ko-fi")
-                                        .size(12.0)
-                                        .strong()
-                                        .color(Color32::WHITE),
-                                )
-                                .fill(Color32::from_rgb(41, 171, 224))
-                                .corner_radius(CornerRadius::same(6)),
+                    // Rechte Gruppe zuerst (rechts nach links), damit Einstellungen und Ko-fi bei
+                    // schmalem Fenster sichtbar bleiben; das Pfadfeld bekommt den Rest der Breite.
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // Einstellungen & Protokoll nur hier oben (selten gebraucht, keine Tabs).
+                        for (view, icon, tip) in [
+                            (MainView::Log, Icon::History, tr.log_tip),
+                            (MainView::Settings, Icon::Settings, tr.settings_tip),
+                        ] {
+                            let active = self.main_view == view;
+                            if icon_only_button(
+                                ui,
+                                icon,
+                                if active { pal.accent } else { pal.text_primary },
+                                pal,
+                                true,
+                                tip,
                             )
-                            .on_hover_text(if self.settings.lang == Lang::De {
-                                format!("k-dirsize unterstützen: {}", dirsize_core::KO_FI_URL)
-                            } else {
-                                format!("Support k-dirsize: {}", dirsize_core::KO_FI_URL)
-                            })
                             .clicked()
-                    {
-                        if let Err(e) = platform::open_url(dirsize_core::KO_FI_URL) {
-                            self.status_toast = Some((e, true));
+                            {
+                                self.toggle_side_view(view);
+                            }
                         }
-                    }
 
-                    // Einstellungen & Protokoll nur hier oben (selten gebraucht, keine Tabs).
-                    for (view, icon, tip) in [
-                        (MainView::Settings, Icon::Settings, tr.settings_tip),
-                        (MainView::Log, Icon::History, tr.log_tip),
-                    ] {
-                        let active = self.main_view == view;
+                        if !platform::MAC_APP_STORE
+                            && ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Ko-fi")
+                                            .size(12.0)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgb(41, 171, 224))
+                                    .corner_radius(CornerRadius::same(6)),
+                                )
+                                .on_hover_text(if self.settings.lang == Lang::De {
+                                    format!("k-dirsize unterstützen: {}", dirsize_core::KO_FI_URL)
+                                } else {
+                                    format!("Support k-dirsize: {}", dirsize_core::KO_FI_URL)
+                                })
+                                .clicked()
+                        {
+                            if let Err(e) = platform::open_url(dirsize_core::KO_FI_URL) {
+                                self.status_toast = Some((e, true));
+                            }
+                        }
+
                         if icon_only_button(
                             ui,
-                            icon,
-                            if active { pal.accent } else { pal.text_primary },
+                            if self.settings.dark_mode {
+                                Icon::Sun
+                            } else {
+                                Icon::Moon
+                            },
+                            pal.text_primary,
                             pal,
                             true,
-                            tip,
+                            tr.theme_tip,
                         )
                         .clicked()
                         {
-                            self.toggle_side_view(view);
+                            self.settings.dark_mode = !self.settings.dark_mode;
+                            settings_changed = true;
                         }
-                    }
+
+                        // Zoom der ganzen Oberfläche: Prozentanzeige, Klick öffnet Stufen.
+                        let zoom_now = self.settings.ui_zoom;
+                        let zoom_resp = icon_text_button(
+                            ui,
+                            Icon::Search,
+                            &format!("{zoom_now} %"),
+                            pal.accent,
+                            pal.text_primary,
+                            pal.bg_elevated,
+                            pal.border,
+                            Some(tr.zoom_tip),
+                        );
+                        let mut zoom_pick: Option<u16> = None;
+                        egui::Popup::menu(&zoom_resp)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| {
+                                ui.horizontal(|ui| {
+                                    if icon_only_button(
+                                        ui,
+                                        Icon::Minus,
+                                        pal.text_primary,
+                                        pal,
+                                        zoom_now > zoom::MIN,
+                                        tr.zoom_out_tip,
+                                    )
+                                    .clicked()
+                                    {
+                                        zoom_pick = Some(zoom::step(zoom_now, false));
+                                    }
+                                    if ui
+                                        .button(format!("{zoom_now} %"))
+                                        .on_hover_text(tr.zoom_reset)
+                                        .clicked()
+                                    {
+                                        zoom_pick = Some(zoom::DEFAULT);
+                                    }
+                                    if icon_only_button(
+                                        ui,
+                                        Icon::Plus,
+                                        pal.text_primary,
+                                        pal,
+                                        zoom_now < zoom::MAX,
+                                        tr.zoom_in_tip,
+                                    )
+                                    .clicked()
+                                    {
+                                        zoom_pick = Some(zoom::step(zoom_now, true));
+                                    }
+                                });
+                                ui.separator();
+                                for &z in zoom::STEPS {
+                                    if ui
+                                        .selectable_label(z == zoom_now, format!("{z} %"))
+                                        .clicked()
+                                    {
+                                        zoom_pick = Some(z);
+                                    }
+                                }
+                            });
+                        if let Some(z) = zoom_pick.filter(|&z| z != zoom_now) {
+                            let ctx = ui.ctx().clone();
+                            self.set_ui_zoom(&ctx, z);
+                        }
+
+                        if icon_text_button(
+                            ui,
+                            Icon::Globe,
+                            self.settings.lang.code(),
+                            pal.accent,
+                            pal.text_primary,
+                            pal.bg_elevated,
+                            pal.border,
+                            Some(tr.lang_tip),
+                        )
+                        .clicked()
+                        {
+                            self.settings.lang = self.settings.lang.toggle();
+                            settings_changed = true;
+                        }
+
+                        if ui
+                            .checkbox(&mut self.settings.one_file_system, "-x")
+                            .on_hover_text(tr.one_fs_tip)
+                            .changed()
+                        {
+                            settings_changed = true;
+                        }
+
+                        let split_lbl = if self.settings.lang == Lang::De {
+                            if self.dual_pane {
+                                "Split: An (F9)"
+                            } else {
+                                "Split (F9)"
+                            }
+                        } else if self.dual_pane {
+                            "Split: On (F9)"
+                        } else {
+                            "Split (F9)"
+                        };
+                        if ui
+                            .selectable_label(
+                                self.dual_pane,
+                                RichText::new(split_lbl).strong().size(12.0),
+                            )
+                            .on_hover_text(if self.settings.lang == Lang::De {
+                                "Optionale Commander-Doppelansicht ein-/ausblenden (F9)"
+                            } else {
+                                "Toggle optional Commander dual-pane view (F9)"
+                            })
+                            .clicked()
+                        {
+                            self.toggle_dual_pane();
+                        }
+
+                        ui.separator();
+
+                        if self.vm.is_busy() {
+                            let paused = self.vm.scan_paused();
+                            if icon_text_button(
+                                ui,
+                                Icon::Stop,
+                                tr.stop,
+                                Color32::WHITE,
+                                Color32::WHITE,
+                                pal.danger,
+                                pal.danger,
+                                None,
+                            )
+                            .clicked()
+                            {
+                                self.vm.cancel_active_job();
+                            }
+                            if icon_text_button(
+                                ui,
+                                if paused { Icon::Play } else { Icon::Pause },
+                                if paused { tr.resume } else { tr.pause },
+                                pal.text_primary,
+                                pal.text_primary,
+                                pal.bar_track,
+                                pal.bar_track,
+                                None,
+                            )
+                            .clicked()
+                            {
+                                self.vm.set_scan_paused(!paused);
+                            }
+                        } else if icon_text_button(
+                            ui,
+                            Icon::Scan,
+                            tr.scan,
+                            Color32::from_rgb(12, 16, 24),
+                            Color32::from_rgb(12, 16, 24),
+                            pal.accent,
+                            pal.accent,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            let p = PathBuf::from(self.path_input.trim());
+                            self.start_scan(p);
+                        }
+
+                        if icon_text_button(
+                            ui,
+                            Icon::Folder,
+                            tr.browse_folder,
+                            pal.folder_tint,
+                            pal.text_primary,
+                            pal.bg_elevated,
+                            pal.border,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            let cur = PathBuf::from(self.path_input.trim());
+                            if let Some(picked) = pick_folder_dialog(Some(&cur)) {
+                                self.start_scan(picked);
+                            }
+                        }
+
+                        let path_id = path_field_id();
+                        let path_hint = if platform::MAC_APP_STORE {
+                            tr.browse_folder
+                        } else {
+                            tr.path_hint
+                        };
+                        let path_resp = ui.add(
+                            TextEdit::singleline(&mut self.path_input)
+                                .id(path_id)
+                                .desired_width(ui.available_width().max(140.0))
+                                .hint_text(path_hint),
+                        );
+                        path_resp.clone().on_hover_text(tr.path_tip);
+                        if path_resp.changed() {
+                            self.path_suggestions.clear();
+                        }
+                        if std::mem::take(&mut self.pending_path_complete) && path_resp.has_focus()
+                        {
+                            let c = path_complete::complete(&self.path_input);
+                            self.path_input = c.text;
+                            self.path_suggestions = c.candidates;
+                            self.focus_path = Some(false);
+                        }
+                        if let Some(select_all) = self.focus_path.take() {
+                            path_resp.request_focus();
+                            let len = self.path_input.chars().count();
+                            let mut st =
+                                TextEdit::load_state(ui.ctx(), path_id).unwrap_or_default();
+                            st.cursor.set_char_range(Some(
+                                egui::text_selection::CCursorRange::two(
+                                    egui::text::CCursor::new(if select_all { 0 } else { len }),
+                                    egui::text::CCursor::new(len),
+                                ),
+                            ));
+                            st.store(ui.ctx(), path_id);
+                        }
+                        if path_resp.has_focus() && !self.path_suggestions.is_empty() {
+                            let mut picked: Option<String> = None;
+                            egui::Area::new(egui::Id::unique("path_suggestions"))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(path_resp.rect.left_bottom() + Vec2::new(0.0, 2.0))
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                        ui.set_min_width(path_resp.rect.width());
+                                        for name in self.path_suggestions.iter().take(14) {
+                                            let resp = ui.add(
+                                                egui::Button::new(name.as_str())
+                                                    .frame(false)
+                                                    .min_size(Vec2::new(
+                                                        path_resp.rect.width() - 12.0,
+                                                        0.0,
+                                                    )),
+                                            );
+                                            // Vor dem Klick fokussiert lassen, sonst verliert das Feld den Fokus.
+                                            if resp.is_pointer_button_down_on() || resp.clicked() {
+                                                picked = Some(name.clone());
+                                            }
+                                        }
+                                        if self.path_suggestions.len() > 14 {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "… +{}",
+                                                    self.path_suggestions.len() - 14
+                                                ))
+                                                .color(pal.text_muted),
+                                            );
+                                        }
+                                    });
+                                });
+                            if let Some(name) = picked {
+                                self.path_input = path_complete::pick(&self.path_input, &name);
+                                self.path_suggestions.clear();
+                                self.focus_path = Some(false);
+                            }
+                        }
+                        if path_resp.lost_focus() {
+                            self.path_suggestions.clear();
+                            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                // Esc verwirft die Eingabe (wie in der Explorer-Adressleiste).
+                                if let Some(root) =
+                                    self.vm.store().map(|s| s.root_path().to_path_buf())
+                                {
+                                    self.path_input = root.to_string_lossy().into_owned();
+                                }
+                            }
+                        }
+                        if path_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            self.open_typed_path();
+                        }
+                    });
                 });
 
                 // Live-Scan-Fortschrittsbalken mit % (erscheint nur während aktivem Scan/Refresh)
@@ -1131,6 +1142,16 @@ impl DirectorySizeApp {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // Immer ganz rechts: welche Version läuft.
+                        ui.label(
+                            RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                .size(11.5)
+                                .color(pal.text_muted),
+                        )
+                        .on_hover_text(concat!("k-dirsize ", env!("CARGO_PKG_VERSION")));
+                        if self.vm.store().is_some() {
+                            ui.label(RichText::new("•").size(11.5).color(pal.text_muted));
+                        }
                         if let Some(store) = self.vm.store() {
                             let mem = store.memory_stats();
                             let proj_us =
