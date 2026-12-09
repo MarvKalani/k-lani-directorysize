@@ -309,7 +309,13 @@ impl DirectorySizeApp {
                         self.collect_nodes(&ids, false);
                     }
                 }
-                if let Some((start, _)) = celebration {
+                if self.settings.reduce_motion {
+                    if let Some((start, _)) = celebration {
+                        ui.ctx().request_repaint_after(
+                            Duration::from_secs_f32(1.65).saturating_sub(start.elapsed()),
+                        );
+                    }
+                } else if let Some((start, _)) = celebration {
                     let t = start.elapsed().as_secs_f32() / 1.65;
                     let origin = zone.response.rect.left_center() + Vec2::new(115., 0.);
                     let painter = ui.ctx().layer_painter(egui::LayerId::new(

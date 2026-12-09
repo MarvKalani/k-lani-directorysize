@@ -329,6 +329,7 @@ impl DirectorySizeApp {
                     {
                         changed = true;
                     }
+                    changed |= ui.checkbox(&mut self.settings.reduce_motion, self.settings.lang.text("Bewegung reduzieren", "Reduce motion")).changed();
                     let mut name_auto = self.settings.name_col_width.is_none();
                     if ui.checkbox(&mut name_auto, tr.set_name_col_auto).changed() {
                         self.settings.name_col_width = if name_auto { None } else { Some(320.0) };

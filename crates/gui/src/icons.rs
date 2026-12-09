@@ -105,6 +105,11 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ));
         }
         Icon::Folder => {
+            painter.rect_filled(
+                Rect::from_min_max(pt(3., 10.), pt(21., 19.)),
+                0,
+                color.gamma_multiply(0.82),
+            );
             painter.add(Shape::closed_line(
                 vec![
                     pt(3.0, 6.5),
@@ -149,6 +154,8 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 vec![pt(14.0, 3.5), pt(14.0, 8.0), pt(18.5, 8.0)],
                 stroke,
             ));
+            painter.line_segment([pt(8., 13.), pt(16., 13.)], stroke);
+            painter.line_segment([pt(8., 16.), pt(13., 16.)], stroke);
         }
         Icon::Symlink => {
             painter.add(Shape::line(

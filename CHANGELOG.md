@@ -4,6 +4,11 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+### Verbessert
+
+- Im Ring sind Ordner einfarbig und Dateien schraffiert. Legende und Auswahl zeigen den Typ auch als Symbol oder Text. Die Segmente einer Ebene werden gemeinsam gezeichnet. Neue Zeigereingaben können den laufenden Zoom sofort beenden.
+- Beim Öffnen eines Ordners im Ringdiagramm wächst sein Segment in 220 ms zur neuen Ansicht. Ein breiter Lichtstreifen wandert einmal diagonal über die gesamte neue Scheibe. Der vorherige Ring bleibt dahinter sichtbar. Ein Klick auf seinen freiliegenden Rand führt zurück, auch nach einem Sprung über mehrere Ebenen. „Bewegung reduzieren“ unter Einstellungen → Oberfläche & Darstellung erhält die Staffelung bei direktem Wechsel und zeigt nach dem Löschen eine statische Erfolgsmeldung.
+
 ## [0.1.2612093] – Größenbaum, Ringdiagramm und TUI-Terminalende
 
 ### Behoben

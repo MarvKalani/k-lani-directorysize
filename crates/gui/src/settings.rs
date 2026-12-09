@@ -170,6 +170,7 @@ pub struct AppSettings {
     pub editor_word_wrap: bool,
     /// Zoom der ganzen Oberfläche in Prozent (siehe `zoom::STEPS`).
     pub ui_zoom: u16,
+    pub reduce_motion: bool,
     pub name_col_width: Option<f32>,
     pub audit_log_enabled: bool,
     /// Start-Sortierung beider Panels.
@@ -242,6 +243,7 @@ impl Default for AppSettings {
             editor_line_numbers: true,
             editor_word_wrap: false,
             ui_zoom: 100,
+            reduce_motion: false,
             name_col_width: None,
             audit_log_enabled: true,
             default_sort: DefaultSort::Size,
@@ -361,6 +363,7 @@ impl AppSettings {
                     s.editor_line_numbers = parse_bool(v, s.editor_line_numbers)
                 }
                 "editor_word_wrap" => s.editor_word_wrap = parse_bool(v, s.editor_word_wrap),
+                "reduce_motion" => s.reduce_motion = parse_bool(v, s.reduce_motion),
                 "ui_zoom" => {
                     if let Ok(z) = v.parse::<u16>() {
                         s.ui_zoom = crate::zoom::clamp(z);
@@ -494,6 +497,7 @@ impl AppSettings {
              ctrl_c_copy={}\n\
              editor_line_numbers={}\n\
              editor_word_wrap={}\n\
+             reduce_motion={}\n\
              ui_zoom={}\n\
              audit_log_enabled={}\n\
              default_sort={}\n\
@@ -529,6 +533,7 @@ impl AppSettings {
             self.ctrl_c_copy,
             self.editor_line_numbers,
             self.editor_word_wrap,
+            self.reduce_motion,
             self.ui_zoom,
             self.audit_log_enabled,
             self.default_sort.as_str(),

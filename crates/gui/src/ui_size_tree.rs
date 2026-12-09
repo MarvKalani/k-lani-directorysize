@@ -180,6 +180,11 @@ impl DirectorySizeApp {
                 dirsize_core::cleanup::user_home().as_deref(),
                 lang == Lang::De,
             );
+            ui.weak(if row.is_dir {
+                tr.kind_dir
+            } else {
+                tr.kind_file
+            });
             ui.label(RichText::new(name).font(theme::title_font(27.0)));
             ui.label(RichText::new(path.display().to_string()).color(self.palette.text_secondary));
             ui.add_space(14.0);

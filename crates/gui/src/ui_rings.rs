@@ -9,14 +9,27 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 pub(super) struct Rings {
     key: (u64, NodeId, SizeMode),
-    arcs: Vec<Arc>,
-    total: u64,
-    levels: usize,
+    face: RingLayer,
+    behind: Option<RingLayer>,
+    /// Previously opened ancestor folders, including jumps over intermediate rings.
+    trail: Vec<NodeId>,
     /// Legend row under the mouse in the last frame (the legend is drawn after the ring).
     legend_hover: Option<usize>,
     legend_scope: NodeId,
+    zoom: Option<RingZoom>,
+    glint_started: Option<f64>,
 }
 
+/// A snapshot of one folder. The zoom and the backdrop share the same visible sectors.
+#[derive(Clone)]
+struct RingLayer {
+    folder: NodeId,
+    total: u64,
+    arcs: std::sync::Arc<[Arc]>,
+    levels: usize,
+}
+
+#[derive(Clone, Copy)]
 struct Arc {
     id: Option<NodeId>,
     parent: NodeId,
@@ -51,13 +64,13 @@ fn band(depth: u8, levels: usize) -> (f32, f32) {
     (inner, inner + W[d] * scale)
 }
 
-impl Rings {
-    fn new(store: &TreeStore, key: (u64, NodeId, SizeMode)) -> Self {
+impl RingLayer {
+    fn new(store: &TreeStore, folder: NodeId, mode: SizeMode) -> Self {
         let size = |id| {
             store
                 .get(id)
                 .map(|n| {
-                    if key.2 == SizeMode::Allocated {
+                    if mode == SizeMode::Allocated {
                         n.allocated_size
                     } else {
                         n.logical_size
@@ -65,15 +78,8 @@ impl Rings {
                 })
                 .unwrap_or(0)
         };
-        let mut rings = Self {
-            key,
-            arcs: Vec::new(),
-            total: size(key.1),
-            levels: 1,
-            legend_hover: None,
-            legend_scope: key.1,
-        };
-        let mut pending = vec![(key.1, 0u8, 0., TAU, None)];
+        let mut arcs = Vec::new();
+        let mut pending = vec![(folder, 0u8, 0., TAU, None)];
         while let Some((parent, depth, from, to, family)) = pending.pop() {
             let total = size(parent);
             if total == 0 {
@@ -94,7 +100,7 @@ impl Rings {
                 let next = (cursor + angle).min(to);
                 let family = family.unwrap_or(i);
                 let is_dir = store.get(id).is_some_and(|n| n.is_dir());
-                rings.arcs.push(Arc {
+                arcs.push(Arc {
                     id: Some(id),
                     parent,
                     depth,
@@ -111,7 +117,7 @@ impl Rings {
                 cursor = next;
             }
             if remaining > 0 && to - cursor > 0.002 {
-                rings.arcs.push(Arc {
+                arcs.push(Arc {
                     id: None,
                     parent,
                     depth,
@@ -120,19 +126,75 @@ impl Rings {
                     bytes: remaining,
                     family: family.unwrap_or(OTHER),
                     is_dir: false,
-                })
+                });
             }
         }
-        rings.levels = rings
-            .arcs
+        let levels = arcs
             .iter()
-            .map(|a| a.depth as usize + 1)
+            .map(|arc| arc.depth as usize + 1)
             .max()
             .unwrap_or(1);
-        rings
+        Self {
+            folder,
+            total: size(folder),
+            arcs: arcs.into(),
+            levels,
+        }
+    }
+}
+
+impl Rings {
+    /// Keep the view we drilled into. When entering from the tree or after a refresh,
+    /// reconstruct the parent in the current size mode and generation.
+    fn update(
+        store: &TreeStore,
+        key: (u64, NodeId, SizeMode),
+        old: Option<Self>,
+        animate: bool,
+        now: f64,
+    ) -> Self {
+        let mut trail = store.ancestors(key.1);
+        trail.pop();
+        let same_generation = old.as_ref().filter(|r| r.key.0 == key.0);
+        if let Some(r) = same_generation {
+            if let Some(index) = r.trail.iter().position(|&id| id == key.1) {
+                trail = r.trail[..index].to_vec();
+            } else if key.1 == r.face.folder {
+                trail.clone_from(&r.trail);
+            } else if trail.contains(&r.face.folder) {
+                trail.clone_from(&r.trail);
+                trail.push(r.face.folder);
+            }
+        }
+        let layer_for = |folder| {
+            same_generation
+                .filter(|r| r.key.2 == key.2)
+                .and_then(|r| {
+                    std::iter::once(&r.face)
+                        .chain(r.behind.iter())
+                        .find(|l| l.folder == folder)
+                })
+                .cloned()
+                .unwrap_or_else(|| RingLayer::new(store, folder, key.2))
+        };
+        let mut next = Self {
+            key,
+            face: layer_for(key.1),
+            behind: trail.last().copied().map(layer_for),
+            trail,
+            legend_hover: None,
+            legend_scope: key.1,
+            zoom: None,
+            glint_started: None,
+        };
+        if animate {
+            next.zoom = old.and_then(|r| RingZoom::between(r, &next, now));
+            next.glint_started = next.zoom.as_ref().filter(|z| z.opening).map(|z| z.start);
+        }
+        next
     }
 
-    fn color(&self, arc: &Arc, pal: &Palette) -> Color32 {
+    fn color(arc: &Arc, pal: &Palette) -> Color32 {
         // Interleave warm and cool branches. Depth changes the lightness, not the hue.
         const INKS: [[u8; 3]; 8] = [
             [58, 158, 148],
@@ -167,31 +229,319 @@ impl Rings {
     }
 }
 
-/// Annular sector as a closed outline (outer edge forwards, inner edge back).
-fn sector_points(center: Pos2, inner: f32, outer: f32, from: f32, to: f32) -> Vec<Pos2> {
-    let steps = ((to - from) * outer / 4.).ceil().max(1.) as usize;
-    let at = |r: f32, i: usize| {
-        let t = from + (to - from) * i as f32 / steps as f32 - FRAC_PI_2;
-        center + Vec2::angled(t) * r
-    };
-    let mut pts: Vec<Pos2> = (0..=steps).map(|i| at(outer, i)).collect();
-    pts.extend((0..=steps).rev().map(|i| at(inner, i)));
-    pts
+const ZOOM_SECONDS: f64 = 0.22;
+// The reflection trails the lift; the ring is already interactive again after the zoom.
+const GLINT_SECONDS: f64 = 0.72;
+
+/// Only the previous visible geometry is retained, and only while moving between folders.
+struct RingZoom {
+    previous: RingLayer,
+    previous_behind: Option<RingLayer>,
+    branch: Arc,
+    opening: bool,
+    start: f64,
 }
 
-fn fill_sector(painter: &egui::Painter, pts: &[Pos2], inner: Color32, outer: Color32) {
-    let n = pts.len() / 2;
+impl RingZoom {
+    fn between(previous: Rings, next: &Rings, start: f64) -> Option<Self> {
+        if previous.key.0 != next.key.0 || previous.key.2 != next.key.2 {
+            return None;
+        }
+        let find = |rings: &Rings, id| {
+            rings
+                .face
+                .arcs
+                .iter()
+                .find(|arc| arc.id == Some(id) && arc.to > arc.from)
+                .copied()
+        };
+        let (branch, opening) = match find(&previous, next.key.1) {
+            Some(arc) => (arc, true),
+            None => (find(next, previous.key.1)?, false),
+        };
+        Some(Self {
+            previous: previous.face,
+            previous_behind: previous.behind,
+            branch,
+            opening,
+            start,
+        })
+    }
+
+    fn progress(&self, now: f64) -> f32 {
+        let t = ((now - self.start) / ZOOM_SECONDS).clamp(0., 1.) as f32;
+        t * t * (3. - 2. * t)
+    }
+
+    fn paint(
+        &self,
+        painter: &egui::Painter,
+        center: Pos2,
+        radius: f32,
+        next: &Rings,
+        pal: Palette,
+        marked: impl Fn(Option<NodeId>) -> bool,
+    ) {
+        let p = self.progress(painter.ctx().input(|i| i.time));
+        let (parent, child, t) = if self.opening {
+            (&self.previous, &next.face, p)
+        } else {
+            (&next.face, &self.previous, 1. - p)
+        };
+        let (parent_levels, child_levels) = (parent.levels, child.levels);
+        let branch = self.branch;
+        let offset = branch.depth as usize + 1;
+        let span = branch.to - branch.from;
+        let mix = |a: f32, b: f32| egui::lerp(a..=b, t);
+        let project = |angle: f32| ((angle - branch.from) / span).clamp(0., 1.) * TAU;
+        let collected = lerp(pal.text_muted, pal.bg_base, 0.52);
+        let ink = |arc: &Arc| {
+            if marked(Some(arc.id.unwrap_or(arc.parent))) {
+                collected
+            } else {
+                Rings::color(arc, &pal)
+            }
+        };
+        let branch_ink = ink(&branch);
+        let mut mesh = egui::Mesh::default();
+        let mut draw = |angles, inner, outer, color: Color32, opacity, arc: &Arc| {
+            append_sector(
+                &mut mesh,
+                center,
+                angles,
+                (inner * radius, outer * radius),
+                color.gamma_multiply(opacity),
+                pal,
+                arc.id.is_some() && !arc.is_dir,
+            );
+        };
+
+        // Open the selected angular window. The folder and its ancestors sink into
+        // the centre while adjacent branches contract towards the seam at twelve o'clock.
+        for arc in parent.arcs.iter() {
+            let from = mix(arc.from, project(arc.from));
+            let to = mix(arc.to, project(arc.to));
+            let (i, o) = band(arc.depth, parent_levels);
+            let projected_band = if (arc.depth as usize) < offset {
+                (HOLE, HOLE)
+            } else {
+                band(
+                    (arc.depth as usize - offset).min(child_levels - 1) as u8,
+                    child_levels,
+                )
+            };
+            let opacity = if arc.depth as usize >= offset {
+                1. - t
+            } else {
+                1.
+            };
+            draw(
+                (from, to),
+                mix(i, projected_band.0),
+                mix(o, projected_band.1),
+                ink(arc),
+                opacity,
+                arc,
+            );
+        }
+        // Rebuilds can split a former "other" segment into several actual children.
+        // Project the detailed chart into the same window and reveal the new detail.
+        for arc in child.arcs.iter() {
+            let from = mix(branch.from + span * arc.from / TAU, arc.from);
+            let to = mix(branch.from + span * arc.to / TAU, arc.to);
+            let far_depth = arc.depth as usize + offset;
+            let (i, o) = if far_depth < parent_levels {
+                band(far_depth as u8, parent_levels)
+            } else {
+                (1., 1.)
+            };
+            let near = band(arc.depth, child_levels);
+            let is_marked = marked(Some(arc.id.unwrap_or(arc.parent)));
+            let color = if is_marked {
+                collected
+            } else {
+                lerp(branch_ink, Rings::color(arc, &pal), t)
+            };
+            draw((from, to), mix(i, near.0), mix(o, near.1), color, t, arc);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Disc {
+    center: Pos2,
+    radius: f32,
+}
+
+impl Disc {
+    fn contains(self, point: Pos2) -> bool {
+        self.center.distance(point) <= self.radius
+    }
+}
+
+impl RingLayer {
+    fn paint_behind(
+        &self,
+        painter: &egui::Painter,
+        back: Disc,
+        front: Disc,
+        pal: Palette,
+        strength: f32,
+        marked: &impl Fn(Option<NodeId>) -> bool,
+    ) {
+        if strength <= 0. {
+            return;
+        }
+        let plate = lerp(pal.bg_base, pal.bg_elevated, 0.76);
+        painter.circle_filled(back.center, back.radius, plate.gamma_multiply(strength));
+        let offset = back.center.distance(front.center);
+        let mut mesh = egui::Mesh::default();
+        for arc in self.arcs.iter() {
+            let (inner, outer) = band(arc.depth, self.levels);
+            let visible = outer * back.radius * 0.94 + offset > front.radius;
+            if !visible && arc.depth != 0 {
+                continue;
+            }
+            let color = if marked(arc.id.or(Some(arc.parent))) {
+                pal.text_muted
+            } else {
+                Rings::color(arc, &pal)
+            };
+            let ink = lerp(plate, color, 0.56).gamma_multiply(strength);
+            if visible {
+                append_sector(
+                    &mut mesh,
+                    back.center,
+                    (arc.from, arc.to),
+                    (inner * back.radius * 0.94, outer * back.radius * 0.94),
+                    ink,
+                    pal,
+                    arc.id.is_some() && !arc.is_dir,
+                );
+            }
+            // The lip repeats the first-level proportions even for shallow branches.
+            if arc.depth == 0 {
+                append_sector(
+                    &mut mesh,
+                    back.center,
+                    (arc.from, arc.to),
+                    (0.96 * back.radius, back.radius),
+                    ink,
+                    pal,
+                    false,
+                );
+            }
+        }
+        painter.add(egui::Shape::mesh(mesh));
+        painter.circle_stroke(
+            back.center,
+            back.radius,
+            Stroke::new(1., pal.border.gamma_multiply(strength)),
+        );
+    }
+}
+
+/// Parallel chords form a translucent sweep clipped to the current face. Sampling
+/// by angle keeps the curved silhouette smooth near the entry and exit points.
+fn disc_reflection(face: Disc, phase: f32, dark: bool) -> egui::Mesh {
+    let peak = egui::lerp(-1.5..=1.5, phase);
+    let direction = Vec2::new(0.94, -0.342).normalized();
+    let tangent = Vec2::new(-direction.y, direction.x);
     let mut mesh = egui::Mesh::default();
-    for i in 0..n {
-        mesh.colored_vertex(pts[i], outer);
-        mesh.colored_vertex(pts[pts.len() - 1 - i], inner);
-        if i > 0 {
-            let k = (2 * i) as u32;
-            mesh.add_triangle(k - 2, k - 1, k);
-            mesh.add_triangle(k, k - 1, k + 1);
+    let left = (peak - 0.50).clamp(-1., 1.);
+    let right = (peak + 0.50).clamp(-1., 1.);
+    if right <= left {
+        return mesh;
+    }
+    let from = left.acos();
+    let to = right.acos();
+    let steps = ((from - to) * face.radius / 4.).ceil().max(8.) as usize;
+    for k in 0..=steps {
+        let angle = egui::lerp(from..=to, k as f32 / steps as f32);
+        let x = angle.cos();
+        let delta = x - peak;
+        // A broad pearl highlight, with a cooler trailing shoulder for light surfaces.
+        let lobe = |d: f32| (1. - d.abs()).max(0.).powi(2);
+        let light = 0.46 * lobe(delta / 0.50) + 0.18 * lobe(delta / 0.15);
+        let shade = (if dark { 0.10 } else { 0.37 }) * lobe((delta + 0.27) / 0.23);
+        let tint = Color32::from_rgba_unmultiplied(55, 74, 90, (shade * 255.) as u8).blend(
+            Color32::from_rgba_unmultiplied(252, 248, 231, (light * 255.) as u8),
+        );
+        let mid = face.center + direction * (face.radius * x);
+        let half = tangent * (face.radius * angle.sin());
+        mesh.colored_vertex(mid - half, tint);
+        mesh.colored_vertex(mid + half, tint);
+        if k > 0 {
+            let i = (2 * k) as u32;
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i - 1, i + 1, i);
         }
     }
-    painter.add(egui::Shape::mesh(mesh));
+    mesh
+}
+
+/// Append a sector to the layer mesh. Neighbouring sectors are separated by a
+/// small gap. A narrow transparent fringe smooths the curved edges.
+fn append_sector(
+    mesh: &mut egui::Mesh,
+    center: Pos2,
+    angles: (f32, f32),
+    radii: (f32, f32),
+    ink: Color32,
+    pal: Palette,
+    file: bool,
+) {
+    let (inner, outer) = (radii.0 + 0.65, radii.1 - 0.65);
+    let span = angles.1 - angles.0;
+    if outer <= inner || span * outer < 0.35 || ink.a() == 0 {
+        return;
+    }
+    let gap = (0.6 / outer).min(span * 0.15);
+    let start = angles.0 + gap - FRAC_PI_2;
+    let sweep = span - 2. * gap;
+    let steps = (sweep * outer / 4.).ceil().max(1.) as usize;
+    let aa = 0.65_f32.min((outer - inner) * 0.25);
+    let dark = ink.lerp_to_gamma(pal.bg_base.gamma_multiply_u8(ink.a()), 0.12);
+    let bright = ink.lerp_to_gamma(Color32::WHITE.gamma_multiply_u8(ink.a()), 0.035);
+    let first = mesh.vertices.len() as u32;
+    for i in 0..=steps {
+        let v = Vec2::angled(start + sweep * i as f32 / steps as f32);
+        for (r, color) in [
+            (inner, Color32::TRANSPARENT),
+            (inner + aa, dark),
+            (outer - aa, bright),
+            (outer, Color32::TRANSPARENT),
+        ] {
+            mesh.colored_vertex(center + v * r, color);
+        }
+        if i > 0 {
+            let k = first + 4 * i as u32;
+            for x in k..k + 3 {
+                mesh.add_triangle(x - 4, x - 3, x);
+                mesh.add_triangle(x - 3, x + 1, x);
+            }
+        }
+    }
+    if file {
+        // Slanted hatching stays inside the sector and leaves its angular share intact.
+        let mid = (inner + outer) * 0.5;
+        let count = (sweep * mid / 9.).floor() as usize;
+        let shade = Color32::from_black_alpha((ink.a() as f32 * 0.30) as u8);
+        for i in 0..count {
+            let step = sweep / count as f32;
+            let angle = start + (i as f32 + 0.5) * step;
+            let skew = (step * 0.28).min((outer - inner) * 0.22 / mid);
+            let half = (0.75 / mid).min(step * 0.11);
+            let k = mesh.vertices.len() as u32;
+            for (r, tilt) in [(inner + aa, -skew), (outer - aa, skew)] {
+                mesh.colored_vertex(center + Vec2::angled(angle + tilt - half) * r, shade);
+                mesh.colored_vertex(center + Vec2::angled(angle + tilt + half) * r, shade);
+            }
+            mesh.add_triangle(k, k + 1, k + 2);
+            mesh.add_triangle(k + 1, k + 3, k + 2);
+        }
+    }
 }
 
 /// Prefer horizontal names. Rotate tangentially only where the measured text fits
@@ -296,14 +646,45 @@ impl DirectorySizeApp {
         let Some(store) = self.vm.store() else { return };
         let key = (store.generation(), self.nav_dir, self.vm.size_mode());
         if self.analysis.rings.as_ref().is_none_or(|r| r.key != key) {
-            self.analysis.rings = Some(Rings::new(store, key));
+            self.analysis.rings = Some(Rings::update(
+                store,
+                key,
+                self.analysis.rings.take(),
+                !self.settings.reduce_motion,
+                ui.input(|i| i.time),
+            ));
         }
         let Some(rings) = self.analysis.rings.as_mut() else {
             return;
         };
+        let now = ui.input(|i| i.time);
+        if self.settings.reduce_motion
+            || rings.zoom.as_ref().is_some_and(|zoom| {
+                now - zoom.start >= ZOOM_SECONDS
+                    // Finish on fresh input so a moving target never swallows a hover or click.
+                    || ui.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_pressed())
+            })
+        {
+            rings.zoom = None;
+        }
+        rings.glint_started = rings
+            .glint_started
+            .filter(|start| !self.settings.reduce_motion && now - start < GLINT_SECONDS);
+        let glint = rings
+            .glint_started
+            .map(|start| ((now - start) / GLINT_SECONDS).clamp(0., 1.) as f32);
+        if glint.is_some() {
+            ui.ctx().request_repaint();
+        }
+        let moving = rings.zoom.is_some();
+        let sense = if moving {
+            Sense::hover()
+        } else {
+            Sense::click_and_drag()
+        };
         let pal = self.palette;
         let unit_style = self.settings.size_unit_style;
-        let total = rings.total.max(1);
+        let total = rings.face.total.max(1);
         let fmt = |b: u64| format_size_locale(b, unit_style, lang);
         let pct = |b: u64| format_percent_locale(b as f32 / total as f32, lang);
         let name_of = |id: NodeId| {
@@ -337,23 +718,107 @@ impl DirectorySizeApp {
                 .min(ui.clip_rect().height().max(180.) - 24.)
                 .min(520.)
                 .max(60.);
-            let (rect, response) =
-                ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
-            let center = rect.center();
-            let radius = side * 0.5 - if side >= 340. { 32. } else { 12. };
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), sense);
+            let base_radius = side * 0.5 - if side >= 340. { 32. } else { 12. };
             let painter = ui.painter_at(rect);
-            let mouse = response.hover_pos().map(|pos| pos - center);
+            let marked = |id: Option<NodeId>| {
+                !self.basket.is_empty()
+                    && id.is_some_and(|id| {
+                        self.basket.mark(&store.full_path(id)) != basket::BasketMark::None
+                    })
+            };
+            let previous_back = rings.zoom.as_ref().and_then(|z| z.previous_behind.as_ref());
+            let progress = rings.zoom.as_ref().map_or(1., |z| z.progress(now));
+            let lift = egui::lerp(
+                f32::from(previous_back.is_some())..=f32::from(rings.behind.is_some()),
+                progress,
+            );
+            let back = Disc {
+                center: rect.center() - Vec2::new(0.15, 0.14) * base_radius,
+                radius: base_radius * 0.91,
+            };
+            let center = rect.center() + Vec2::new(0.14, 0.14) * (base_radius * lift);
+            let radius = base_radius * (1. - 0.20 * lift);
+            let face = Disc {
+                center,
+                radius: radius + ((radius - 130.).clamp(0., 21.) + 10.).min(radius * 0.24) * lift,
+            };
+            if let Some(old) = previous_back {
+                old.paint_behind(&painter, back, face, pal, 1. - progress, &marked);
+            }
+            if let Some(layer) = &rings.behind {
+                layer.paint_behind(&painter, back, face, pal, progress, &marked);
+            }
+            if lift > 0. {
+                for (offset, opacity) in [(7., 24), (3., 46)] {
+                    painter.circle_filled(
+                        center + Vec2::new(1., offset) * lift,
+                        face.radius,
+                        Color32::from_black_alpha((opacity as f32 * lift) as u8),
+                    );
+                }
+                // Opaque foreground: holes between child branches must not show parent data.
+                painter.circle_filled(center, face.radius, pal.bg_base);
+                painter.circle_stroke(
+                    center,
+                    face.radius,
+                    Stroke::new(1., pal.border.gamma_multiply(lift)),
+                );
+            }
+
+            let pointer = response.hover_pos().filter(|_| !moving);
+            let mut over_back = false;
+            if let Some(layer) = &rings.behind {
+                let path = store.full_path(layer.folder);
+                let label = format!("↖ {}", path.display());
+                let font = FontId::proportional(12.);
+                let (shown, _) =
+                    elide_middle_keep_ext(&painter, &label, &font, (side * 0.36).max(28.));
+                let label_rect = painter.text(
+                    rect.left_top() + Vec2::new(5., 4.),
+                    Align2::LEFT_TOP,
+                    shown,
+                    font,
+                    pal.text_secondary.gamma_multiply(progress),
+                );
+                let anchor = back.center + Vec2::new(-0.67, -0.742) * back.radius;
+                if side >= 300. && anchor.x > label_rect.right() + 12. {
+                    painter.add(egui::Shape::line(
+                        vec![
+                            label_rect.right_center() + Vec2::new(5., 0.),
+                            Pos2::new(anchor.x - 14., label_rect.center().y),
+                            anchor,
+                        ],
+                        Stroke::new(1., pal.border.gamma_multiply(progress)),
+                    ));
+                }
+                over_back = pointer.is_some_and(|p| {
+                    label_rect.expand(3.).contains(p) || (back.contains(p) && !face.contains(p))
+                });
+                if over_back {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    response.clone().on_hover_text(format!(
+                        "{} {}",
+                        lang.text("Zurück zu", "Back to"),
+                        path.display()
+                    ));
+                    if response.clicked() {
+                        target = Some(layer.folder);
+                    }
+                }
+            }
+            let mouse = pointer.filter(|_| !over_back).map(|pos| pos - center);
 
             let hit = |v: Vec2| {
                 let angle = (v.angle() + FRAC_PI_2).rem_euclid(TAU);
                 let r = v.length() / radius;
-                rings.arcs.iter().position(|a| {
-                    let (i, o) = band(a.depth, rings.levels);
+                rings.face.arcs.iter().position(|a| {
+                    let (i, o) = band(a.depth, rings.face.levels);
                     (i..=o).contains(&r) && (a.from..a.to).contains(&angle)
                 })
             };
             let ring_hit = mouse.and_then(hit);
-            if let Some(a) = ring_hit.map(|i| &rings.arcs[i]) {
+            if let Some(a) = ring_hit.map(|i| &rings.face.arcs[i]) {
                 rings.legend_scope = if a.is_dir {
                     a.id.unwrap_or(a.parent)
                 } else {
@@ -366,65 +831,81 @@ impl DirectorySizeApp {
                 let origin = ui.input(|i| i.pointer.press_origin());
                 if let Some(id) = origin
                     .and_then(|p| hit(p - center))
-                    .and_then(|i| rings.arcs[i].id)
+                    .and_then(|i| rings.face.arcs[i].id)
                 {
                     response
                         .dnd_set_drag_payload(ui_basket::CollectDrag(vec![store.full_path(id)]));
                 }
             }
-            let hovered = ring_hit.or_else(|| rings.legend_hover.filter(|&i| i < rings.arcs.len()));
-            let marked = |id: Option<NodeId>| {
-                !self.basket.is_empty()
-                    && id.is_some_and(|id| {
-                        self.basket.mark(&store.full_path(id)) != basket::BasketMark::None
-                    })
-            };
-            let in_hole = mouse.is_some_and(|v| v.length() < band(0, rings.levels).0 * radius);
-            let focus = hovered.map(|i| &rings.arcs[i]);
+            let hovered =
+                ring_hit.or_else(|| rings.legend_hover.filter(|&i| i < rings.face.arcs.len()));
+            let in_hole = mouse.is_some_and(|v| v.length() < band(0, rings.face.levels).0 * radius);
+            let focus = hovered.map(|i| &rings.face.arcs[i]);
             path_hover = hovered;
 
-            paint_guides(&painter, center, radius, rings.levels, pal);
+            paint_guides(&painter, center, radius, rings.face.levels, pal);
             let collected_color = lerp(pal.text_muted, pal.bg_base, 0.52);
-            for arc in &rings.arcs {
-                let (i, o) = band(arc.depth, rings.levels);
-                let inner = i * radius;
-                let outer = o * radius;
-                let pts = sector_points(center, inner + 0.55, outer - 0.55, arc.from, arc.to);
-                let is_marked = marked(arc.id.or(Some(arc.parent)));
-                let active = focus.is_some_and(|f| std::ptr::eq(f, arc));
-                let related = focus.is_none_or(|f| Rings::related(arc, f));
-                let mut color = if is_marked {
-                    collected_color
-                } else {
-                    rings.color(arc, &pal)
-                };
-                if !related {
-                    color = lerp(color, pal.bg_base, 0.44);
-                }
-                if active {
-                    color = lerp(color, pal.text_primary, 0.14);
-                }
-                let inside = lerp(color, pal.bg_base, 0.12);
-                let outside = lerp(color, Color32::WHITE, 0.035);
-                fill_sector(&painter, &pts, inside, outside);
-                let edge = ((arc.to - arc.from) * outer * 0.25).min(1.05);
-                if active {
-                    painter.add(egui::Shape::line(
-                        pts[..pts.len() / 2].to_vec(),
-                        Stroke::new(2.4, pal.text_primary),
-                    ));
-                }
-                painter.add(egui::Shape::closed_line(
-                    pts,
-                    Stroke::new(edge, pal.bg_base),
-                ));
-                if arc.depth <= 1 && related && (arc.to - arc.from) * inner > 20. {
-                    if let Some(id) = arc.id {
-                        sector_label(&painter, center, (inner, outer), arc, &name_of(id), color);
+            if let Some(zoom) = &rings.zoom {
+                zoom.paint(&painter, center, radius, rings, pal, &marked);
+                ui.ctx().request_repaint();
+            } else {
+                let layer = painter.add(egui::Shape::Noop);
+                let mut mesh = egui::Mesh::default();
+                for arc in rings.face.arcs.iter() {
+                    let (i, o) = band(arc.depth, rings.face.levels);
+                    let inner = i * radius;
+                    let outer = o * radius;
+                    let is_marked = marked(arc.id.or(Some(arc.parent)));
+                    let active = focus.is_some_and(|f| std::ptr::eq(f, arc));
+                    let related = focus.is_none_or(|f| Rings::related(arc, f));
+                    let mut color = if is_marked {
+                        collected_color
+                    } else {
+                        Rings::color(arc, &pal)
+                    };
+                    if !related {
+                        color = lerp(color, pal.bg_base, 0.44);
+                    }
+                    if active {
+                        color = lerp(color, pal.text_primary, 0.14);
+                    }
+                    append_sector(
+                        &mut mesh,
+                        center,
+                        (arc.from, arc.to),
+                        (inner, outer),
+                        color,
+                        pal,
+                        arc.id.is_some() && !arc.is_dir,
+                    );
+                    if active {
+                        let n = ((arc.to - arc.from) * outer / 4.).ceil().max(1.) as usize;
+                        let pts = (0..=n)
+                            .map(|k| {
+                                center
+                                    + Vec2::angled(
+                                        egui::lerp(arc.from..=arc.to, k as f32 / n as f32)
+                                            - FRAC_PI_2,
+                                    ) * outer
+                            })
+                            .collect();
+                        painter.add(egui::Shape::line(pts, Stroke::new(2., pal.text_primary)));
+                    }
+                    if arc.depth <= 1 && related && (arc.to - arc.from) * inner > 20. {
+                        if let Some(id) = arc.id {
+                            sector_label(
+                                &painter,
+                                center,
+                                (inner, outer),
+                                arc,
+                                &name_of(id),
+                                color,
+                            );
+                        }
                     }
                 }
+                painter.set(layer, egui::Shape::mesh(mesh));
             }
-
             // Centre: what is under the mouse, otherwise the open folder.
             let hole = HOLE * radius;
             painter.circle_filled(
@@ -454,18 +935,36 @@ impl DirectorySizeApp {
                         if marked(a.id.or(Some(a.parent))) {
                             pal.text_muted
                         } else {
-                            rings.color(a, &pal)
+                            Rings::color(a, &pal)
                         },
                     ),
                 ));
+            }
+            if let Some(phase) = glint {
+                painter.add(egui::Shape::mesh(disc_reflection(
+                    face,
+                    phase,
+                    self.settings.dark_mode,
+                )));
             }
             let (title, size, share) = match focus {
                 Some(a) => (
                     a.id.map_or(other_label.to_string(), name_of),
                     fmt(a.bytes),
-                    Some(pct(a.bytes)),
+                    Some(match a.id {
+                        Some(_) => format!(
+                            "{} · {}",
+                            if a.is_dir {
+                                lang.text("Ordner", "Folder")
+                            } else {
+                                lang.text("Datei", "File")
+                            },
+                            pct(a.bytes)
+                        ),
+                        None => pct(a.bytes),
+                    }),
                 ),
-                None => (name_of(self.nav_dir), fmt(rings.total), None),
+                None => (name_of(self.nav_dir), fmt(rings.face.total), None),
             };
             let title_font = FontId::proportional((hole * 0.20).clamp(10., 15.));
             let (shown, _) = elide_middle_keep_ext(&painter, &title, &title_font, hole * 1.65);
@@ -506,7 +1005,7 @@ impl DirectorySizeApp {
                 );
             }
 
-            if let Some(a) = mouse.and_then(hit).map(|i| &rings.arcs[i]) {
+            if let Some(a) = mouse.and_then(hit).map(|i| &rings.face.arcs[i]) {
                 if a.is_dir {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     if response.clicked() {
@@ -570,8 +1069,22 @@ impl DirectorySizeApp {
                         );
                     });
                 });
+                ui.horizontal_wrapped(|ui| {
+                    for (icon, label) in [
+                        (Icon::Folder, lang.text("Ordner · voll", "Folder · solid")),
+                        (
+                            Icon::File,
+                            lang.text("Datei · schraffiert", "File · hatched"),
+                        ),
+                    ] {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.), Sense::hover());
+                        paint_icon(ui.painter(), r, icon, pal.text_secondary);
+                        ui.weak(label);
+                    }
+                });
                 ui.separator();
                 let top: Vec<usize> = rings
+                    .face
                     .arcs
                     .iter()
                     .enumerate()
@@ -579,10 +1092,9 @@ impl DirectorySizeApp {
                     .map(|(i, _)| i)
                     .collect();
                 for &i in top.iter().take(LEGEND_ROWS) {
-                    let a = &rings.arcs[i];
+                    let a = &rings.face.arcs[i];
                     let row_w = ui.available_width();
-                    let (row, resp) =
-                        ui.allocate_exact_size(Vec2::new(row_w, 29.), Sense::click_and_drag());
+                    let (row, resp) = ui.allocate_exact_size(Vec2::new(row_w, 29.), sense);
                     if let Some(id) =
                         a.id.filter(|_| resp.drag_started_by(egui::PointerButton::Primary))
                     {
@@ -599,13 +1111,28 @@ impl DirectorySizeApp {
                     let ink = if collected {
                         collected_color
                     } else {
-                        rings.color(a, &pal)
+                        Rings::color(a, &pal)
                     };
                     let sw = Rect::from_center_size(
-                        Pos2::new(row.left() + 4., row.center().y),
-                        Vec2::new(4., 15.),
+                        Pos2::new(row.left() + 9., row.center().y),
+                        Vec2::splat(17.),
                     );
-                    ui.painter().rect_filled(sw, 0., ink);
+                    if a.id.is_some() {
+                        paint_icon(
+                            ui.painter(),
+                            sw,
+                            if a.is_dir { Icon::Folder } else { Icon::File },
+                            ink,
+                        );
+                    } else {
+                        ui.painter().text(
+                            sw.center(),
+                            Align2::CENTER_CENTER,
+                            "…",
+                            FontId::proportional(14.),
+                            ink,
+                        );
+                    }
                     let name = a.id.map_or(other_label.to_string(), name_of);
                     let name = if collected {
                         format!("✓ {name}")
@@ -616,11 +1143,11 @@ impl DirectorySizeApp {
                     let track_end = share_end - 50.;
                     let track_w = ((row_w - 215.) * 0.38).clamp(0., 80.);
                     let size_end = track_end - track_w - 9.;
-                    let name_w = (size_end - row.left() - 82.).max(1.);
+                    let name_w = (size_end - row.left() - 92.).max(1.);
                     let font = FontId::proportional(14.);
                     let (shown, _) = elide_middle_keep_ext(ui.painter(), &name, &font, name_w);
                     ui.painter().text(
-                        Pos2::new(row.left() + 13., row.center().y),
+                        Pos2::new(row.left() + 24., row.center().y),
                         Align2::LEFT_CENTER,
                         shown,
                         font,
@@ -672,7 +1199,7 @@ impl DirectorySizeApp {
                 if top.len() > LEGEND_ROWS {
                     let rest: u64 = top[LEGEND_ROWS..]
                         .iter()
-                        .map(|&i| rings.arcs[i].bytes)
+                        .map(|&i| rings.face.arcs[i].bytes)
                         .sum();
                     ui.label(
                         RichText::new(format!(
@@ -705,15 +1232,27 @@ impl DirectorySizeApp {
                             name_of(id),
                             fmt(size)
                         );
-                        let resp = ui.add(
-                            egui::Label::new(RichText::new(text).color(if mark {
-                                pal.text_muted
-                            } else {
-                                pal.text_primary
-                            }))
-                            .truncate()
-                            .sense(Sense::click_and_drag()),
-                        );
+                        let resp = ui
+                            .horizontal(|ui| {
+                                let (r, _) =
+                                    ui.allocate_exact_size(Vec2::splat(17.), Sense::hover());
+                                paint_icon(
+                                    ui.painter(),
+                                    r,
+                                    if row.is_dir { Icon::Folder } else { Icon::File },
+                                    pal.text_secondary,
+                                );
+                                ui.add(
+                                    egui::Label::new(RichText::new(text).color(if mark {
+                                        pal.text_muted
+                                    } else {
+                                        pal.text_primary
+                                    }))
+                                    .truncate()
+                                    .sense(Sense::click_and_drag()),
+                                )
+                            })
+                            .inner;
                         if resp.drag_started() {
                             resp.dnd_set_drag_payload(ui_basket::CollectDrag(vec![
                                 store.full_path(id)
@@ -729,7 +1268,7 @@ impl DirectorySizeApp {
         });
         // Full path of what is under the mouse (the centre has only room for the name).
         let path = path_hover
-            .and_then(|i| rings.arcs.get(i))
+            .and_then(|i| rings.face.arcs.get(i))
             .and_then(|a| a.id)
             .map(|id| store.full_path(id).display().to_string())
             .unwrap_or_else(|| store.full_path(self.nav_dir).display().to_string());
@@ -738,5 +1277,110 @@ impl DirectorySizeApp {
         if let Some(id) = target {
             self.navigate_to_dir(id, true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dirsize_core::EntrySpec;
+
+    #[test]
+    fn file_hatching_stays_inside_its_sector_in_a_shared_mesh() {
+        let add = |mesh: &mut egui::Mesh, file| {
+            append_sector(
+                mesh,
+                Pos2::ZERO,
+                (FRAC_PI_2, std::f32::consts::PI),
+                (30., 80.),
+                Palette::DARK.accent,
+                Palette::DARK,
+                file,
+            )
+        };
+        let mut mesh = egui::Mesh::default();
+        add(&mut mesh, false);
+        let solid_vertices = mesh.vertices.len();
+        add(&mut mesh, true);
+        assert!(mesh.is_valid());
+        let hatch = &mesh.vertices[solid_vertices * 2..];
+        assert!(!hatch.is_empty());
+        for v in hatch {
+            assert!(v.pos.x >= 0. && v.pos.y >= 0.);
+            assert!((30.0..80.0).contains(&v.pos.to_vec2().length()));
+        }
+    }
+
+    #[test]
+    fn reflection_crosses_the_face_without_spilling_onto_the_parent() {
+        let face = Disc {
+            center: Pos2::new(27., 19.),
+            radius: 185.,
+        };
+        for dark in [true, false] {
+            for phase in [0., 1.] {
+                assert!(disc_reflection(face, phase, dark).vertices.is_empty());
+            }
+            let mesh = disc_reflection(face, 0.5, dark);
+            assert!(mesh.is_valid() && !mesh.indices.is_empty());
+            assert!(mesh
+                .vertices
+                .iter()
+                .all(|v| v.pos.distance(face.center) <= face.radius + 0.001));
+            assert!(mesh
+                .vertices
+                .chunks_exact(2)
+                .any(|chord| chord[0].color.a() > 135
+                    && chord[0].pos.distance(chord[1].pos) > face.radius * 1.95));
+        }
+    }
+
+    #[test]
+    fn back_layer_remembers_a_jump_over_a_level() {
+        let mut store = TreeStore::new(PathBuf::from("root"), 1, 0);
+        let mut folder = NodeId::ROOT;
+        let mut dirs = Vec::new();
+        for name in [b"a", b"b", b"c"] {
+            let entry = store.add_entry_unpropagated(
+                folder,
+                EntrySpec {
+                    name,
+                    is_dir: true,
+                    is_symlink: false,
+                    has_error: false,
+                    logical_size: 0,
+                    allocated_size: 1,
+                    mtime_secs: 0,
+                    dev: 0,
+                    ino: 0,
+                    nlink: 1,
+                },
+            );
+            store.propagate_delta(folder, 0, 1, 0, 1);
+            folder = entry.id;
+            dirs.push(folder);
+        }
+        let open = |folder, old| {
+            Rings::update(
+                &store,
+                (store.generation(), folder, SizeMode::Allocated),
+                old,
+                false,
+                0.,
+            )
+        };
+        let root = open(NodeId::ROOT, None);
+        let b = open(dirs[1], Some(root));
+        assert_eq!(b.behind.as_ref().unwrap().folder, NodeId::ROOT);
+        let saved = b.face.arcs.clone();
+        let c = open(dirs[2], Some(b));
+        assert!(std::sync::Arc::ptr_eq(
+            &saved,
+            &c.behind.as_ref().unwrap().arcs
+        ));
+        let b = open(dirs[1], Some(c));
+        assert!(std::sync::Arc::ptr_eq(&saved, &b.face.arcs));
+        assert_eq!(b.behind.as_ref().unwrap().folder, NodeId::ROOT);
+        assert!(open(NodeId::ROOT, Some(b)).behind.is_none());
     }
 }

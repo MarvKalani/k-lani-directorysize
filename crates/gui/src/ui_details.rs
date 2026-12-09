@@ -462,7 +462,7 @@ impl DirectorySizeApp {
                 // 1. Name + Icon
                 let type_icon_rect = Rect::from_center_size(
                     Pos2::new(x_name + 12.0, rect.center().y),
-                    Vec2::splat(14.0),
+                    Vec2::splat(18.0),
                 );
                 let (type_icon, icon_col) = if row.is_dir {
                     (Icon::Folder, pal.folder_tint)
