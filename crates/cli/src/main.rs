@@ -5,6 +5,7 @@ use dirsize_core::json;
 #[cfg(feature = "mcp")]
 mod mcp;
 mod report;
+mod schedule_cmd;
 #[cfg(feature = "sync")]
 mod sync_cmd;
 mod tui;
@@ -329,6 +330,7 @@ fn main() -> ExitCode {
                 return run_or_fail(cmd_scan(&args[1..]));
             }
             "report" => return run_or_fail(report::run(&args[1..], cli_is_de())),
+            "schedule" => return run_or_fail(schedule_cmd::run(&args[1..], cli_is_de())),
             #[cfg(feature = "mcp")]
             "mcp" => {
                 if is_stdin_tty() {

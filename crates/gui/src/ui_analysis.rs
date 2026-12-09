@@ -25,7 +25,7 @@ pub(super) struct Analysis {
     method: Action,
     old_snapshot: String,
     comparison: Vec<String>,
-    #[cfg(windows)]
+    #[cfg(not(feature = "mac-app-store"))]
     schedule: ScheduleForm,
 }
 
@@ -39,19 +39,22 @@ impl Drop for Search {
         self.progress.cancel.store(true, Ordering::Relaxed);
     }
 }
-#[cfg(windows)]
+#[cfg(not(feature = "mac-app-store"))]
 struct ScheduleForm {
     name: String,
     time: String,
     output: String,
+    /// Report tasks created by k-dirsize (Linux/macOS), loaded when the section opens.
+    tasks: Option<Vec<String>>,
 }
-#[cfg(windows)]
+#[cfg(not(feature = "mac-app-store"))]
 impl Default for ScheduleForm {
     fn default() -> Self {
         Self {
             name: "K-LANI DirectorySize".into(),
             time: "18:00".into(),
             output: String::new(),
+            tasks: None,
         }
     }
 }
@@ -249,7 +252,7 @@ impl DirectorySizeApp {
         self.show_similar_photos(ui, lang);
         ui.separator();
         self.history_controls(ui, lang);
-        #[cfg(windows)]
+        #[cfg(not(feature = "mac-app-store"))]
         self.schedule_controls(ui, lang);
     }
 
@@ -474,67 +477,110 @@ impl DirectorySizeApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(not(feature = "mac-app-store"))]
     fn schedule_controls(&mut self, ui: &mut egui::Ui, lang: Lang) {
-        ui.collapsing(
-            lang.text("Windows-Aufgabenplanung", "Windows Task Scheduler"),
-            |ui| {
-                let Some(store) = self.vm.store() else { return };
-                let root = store.full_path(self.nav_dir);
-                let form = &mut self.analysis.schedule;
-                ui.label(root.display().to_string());
-                ui.horizontal(|ui| {
-                    ui.label(lang.text("Aufgabenname", "Task name"));
-                    ui.text_edit_singleline(&mut form.name);
-                    ui.label("HH:MM");
-                    ui.add(TextEdit::singleline(&mut form.time).desired_width(55.));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(lang.text("Berichtsdatei", "Report file"));
-                    ui.text_edit_singleline(&mut form.output);
-                    if ui.button(lang.text("Ordner…", "Folder…")).clicked() {
-                        if let Some(dir) = pick_folder_dialog(None) {
-                            form.output =
-                                dir.join("k-dirsize-{timestamp}.html").display().to_string();
-                        }
+        let title = if cfg!(windows) {
+            lang.text(
+                "Geplante Berichte (Windows-Aufgabenplanung)",
+                "Scheduled reports (Windows Task Scheduler)",
+            )
+        } else if cfg!(target_os = "macos") {
+            lang.text("Geplante Berichte (launchd)", "Scheduled reports (launchd)")
+        } else {
+            lang.text(
+                "Geplante Berichte (systemd-Timer)",
+                "Scheduled reports (systemd timer)",
+            )
+        };
+        ui.collapsing(title, |ui| {
+            let Some(store) = self.vm.store() else { return };
+            let root = store.full_path(self.nav_dir);
+            let form = &mut self.analysis.schedule;
+            ui.label(root.display().to_string());
+            ui.horizontal(|ui| {
+                ui.label(lang.text("Aufgabenname", "Task name"));
+                ui.text_edit_singleline(&mut form.name);
+                ui.label(lang.text("täglich um", "daily at"));
+                ui.add(TextEdit::singleline(&mut form.time).desired_width(55.));
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(lang.text("Berichtsdatei", "Report file"));
+                ui.text_edit_singleline(&mut form.output);
+                if ui.button(lang.text("Ordner…", "Folder…")).clicked() {
+                    if let Some(dir) = pick_folder_dialog(None) {
+                        form.output = dir.join("k-dirsize-{timestamp}.html").display().to_string();
                     }
+                }
+            });
+            if ui
+                .button(lang.text("Tägliche Aufgabe anlegen", "Create daily task"))
+                .clicked()
+            {
+                let cli = if cfg!(windows) { "k-dirsize.exe" } else { "k-dirsize" };
+                let result = std::env::current_exe().and_then(|exe| {
+                    dirsize_analysis::schedule::register(
+                        &exe.with_file_name(cli),
+                        &root,
+                        Path::new(&form.output),
+                        &form.name,
+                        &form.time,
+                    )
                 });
-                if ui
-                    .button(lang.text("Tägliche Aufgabe anlegen", "Create daily task"))
-                    .clicked()
-                {
-                    let result = std::env::current_exe().and_then(|exe| {
-                        dirsize_analysis::schedule::register(
-                            &exe.with_file_name("k-dirsize.exe"),
-                            &root,
-                            Path::new(&form.output),
-                            &form.name,
-                            &form.time,
-                        )
+                form.tasks = None;
+                self.status_toast = Some(match result {
+                    Ok(_) => (form.name.clone(), false),
+                    Err(e) => (e.to_string(), true),
+                });
+            }
+            #[cfg(windows)]
+            if ui
+                .button(lang.text(
+                    "Aufgaben im Windows-Aufgabenplaner bearbeiten…",
+                    "Edit tasks in Task Scheduler…",
+                ))
+                .clicked()
+            {
+                if let Some(system) = std::env::var_os("SystemRoot") {
+                    let dir = Path::new(&system).join("System32");
+                    if let Err(e) = std::process::Command::new(dir.join("mmc.exe"))
+                        .arg(dir.join("taskschd.msc"))
+                        .spawn()
+                    {
+                        self.status_toast = Some((e.to_string(), true));
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let tasks = form
+                    .tasks
+                    .get_or_insert_with(|| dirsize_analysis::schedule::list().unwrap_or_default());
+                let mut removed = None;
+                for t in tasks.iter() {
+                    ui.horizontal(|ui| {
+                        ui.monospace(t);
+                        if ui.small_button(lang.text("Entfernen", "Remove")).clicked() {
+                            removed = Some(t.clone());
+                        }
                     });
-                    self.status_toast = Some(match result {
-                        Ok(()) => (form.name.clone(), false),
+                }
+                if let Some(t) = removed {
+                    form.tasks = None;
+                    self.status_toast = Some(match dirsize_analysis::schedule::remove(&t) {
+                        Ok(()) => (format!("{}: {t}", lang.text("Entfernt", "Removed")), false),
                         Err(e) => (e.to_string(), true),
                     });
                 }
-                if ui
-                    .button(lang.text(
-                        "Aufgaben im Windows-Aufgabenplaner bearbeiten…",
-                        "Edit tasks in Task Scheduler…",
+                #[cfg(target_os = "linux")]
+                ui.label(
+                    RichText::new(lang.text(
+                        "Läuft, solange du angemeldet bist; verpasste Läufe werden nachgeholt. „loginctl enable-linger“ lässt den Timer auch ohne Anmeldung laufen.",
+                        "Runs while you are logged in; missed runs are caught up. 'loginctl enable-linger' lets the timer run without a login.",
                     ))
-                    .clicked()
-                {
-                    if let Some(system) = std::env::var_os("SystemRoot") {
-                        let dir = Path::new(&system).join("System32");
-                        if let Err(e) = std::process::Command::new(dir.join("mmc.exe"))
-                            .arg(dir.join("taskschd.msc"))
-                            .spawn()
-                        {
-                            self.status_toast = Some((e.to_string(), true));
-                        }
-                    }
-                }
-            },
-        );
+                    .size(11.0)
+                    .color(self.palette.text_muted),
+                );
+            }
+        });
     }
 }

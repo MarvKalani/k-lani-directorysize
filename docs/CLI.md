@@ -53,6 +53,17 @@ Beispiel für die Windows-Aufgabenplanung mit dem vollständigen Pfad zu `k-dirs
 report C:\ --min-mib 100 --output "D:\Berichte\gross-{timestamp}.html"
 ```
 
+## schedule
+
+`k-dirsize schedule add PFAD --output DATEI [--time HH:MM] [--name NAME] [--print]` legt einen täglichen Bericht an, der `k-dirsize report PFAD --output DATEI` ausführt. Unter Windows entsteht eine Aufgabe in der Aufgabenplanung, unter Linux ein systemd-Benutzer-Timer (`~/.config/systemd/user/k-dirsize-report-NAME.timer`), unter macOS ein LaunchAgent (`~/Library/LaunchAgents/de.k-lani.k-dirsize.report.NAME.plist`).
+
+- `--output DATEI` ist erforderlich und muss `{timestamp}` enthalten, damit ältere Berichte erhalten bleiben. Die Endung bestimmt das Format wie bei `report`.
+- `--time HH:MM` setzt die Uhrzeit. Standard ist 18:00.
+- `--name NAME` benennt die Aufgabe. Standard ist der Ordnername.
+- `--print` zeigt nur, was angelegt würde, ohne etwas zu ändern.
+
+`k-dirsize schedule list` zeigt die von k-dirsize angelegten Berichte unter Linux und macOS, `k-dirsize schedule remove NAME` entfernt einen. Unter Windows geschieht beides in der Aufgabenplanung. Ein systemd-Benutzer-Timer läuft, solange der Benutzer angemeldet ist, und holt verpasste Läufe nach; `loginctl enable-linger` lässt ihn auch ohne Anmeldung laufen.
+
 ## duplicates
 
 `k-dirsize duplicates PFAD [--backend NAME]` sucht im Teilbaum nach inhaltsgleichen Dateien. `--backend` bestimmt das Scanverfahren, voreingestellt ist `auto`. Zuerst werden nichtleere Dateien gleicher Größe nach Inhalt gruppiert. Jeder Treffer muss einen byteweisen Vergleich bestehen. Bereits verknüpfte Namen derselben Datei zählen einmal. Die Suche verändert keine Dateien. GUI-Suchen lassen sich abbrechen.
