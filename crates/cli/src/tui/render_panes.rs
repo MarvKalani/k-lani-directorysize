@@ -410,11 +410,23 @@ pub(super) fn draw_full_width_pane(
     } else {
         "\x1b[48;2;20;24;34m\x1b[38;2;148;163;184m"
     };
-    let _ = writeln!(
-        buf,
-        "{title_style}{}\x1b[0m\x1b[K\r",
-        truncate_chars(&hdr, cols)
-    );
+    // Ko-fi on the right of the title, like the button in the desktop app: only in the single
+    // pane view and only when the title still fits next to it. The full URL lets terminals link it.
+    let kofi = format!("♥ {} ", dirsize_core::KO_FI_URL);
+    let gap = cols.saturating_sub(hdr.chars().count() + kofi.chars().count());
+    if !show_active_indicator && gap >= 2 {
+        let _ = writeln!(
+            buf,
+            "{title_style}{hdr}{}\x1b[0m\x1b[48;2;24;32;48m\x1b[38;2;244;114;182m{kofi}\x1b[0m\x1b[K\r",
+            " ".repeat(gap)
+        );
+    } else {
+        let _ = writeln!(
+            buf,
+            "{title_style}{}\x1b[0m\x1b[K\r",
+            truncate_chars(&hdr, cols)
+        );
+    }
 
     let wide = cols >= 106;
     let cur_sort = pane.vm.sort_key();

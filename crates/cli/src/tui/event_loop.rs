@@ -71,6 +71,9 @@ pub fn run_tui(
         .unwrap_or_default();
 
     let mut frame = String::with_capacity(32 * 1024);
+    // Bytes moved to the trash or deleted in this session (minus undone trash moves), for the
+    // thank-you line on exit.
+    let mut session_cleaned: u64 = 0;
 
     loop {
         let (cols, rows) = terminal_size();
@@ -1423,6 +1426,8 @@ pub fn run_tui(
                                             ok_count += 1;
                                             total_freed =
                                                 total_freed.saturating_add(delta.freed_allocated);
+                                            session_cleaned = session_cleaned
+                                                .saturating_add(delta.freed_allocated);
                                             total_removed =
                                                 total_removed.saturating_add(delta.removed_nodes);
                                             total_os += os_elapsed;
@@ -2682,6 +2687,11 @@ pub fn run_tui(
                 let recent = ActionLog::read_recent(30);
                 let reversible = recent.into_iter().find(ActionLogEntry::can_undo);
                 if let Some(entry) = reversible {
+                    let undo_cleaned = if entry.kind == ActionKind::Trash {
+                        entry.bytes
+                    } else {
+                        0
+                    };
                     let pane = panes[active_pane].as_mut().unwrap();
                     let mut anchor = capture_cursor_anchor(
                         &mut pane.vm,
@@ -2698,6 +2708,7 @@ pub fn run_tui(
                             refresh_dirs,
                         }) => {
                             anchor.candidate_paths.insert(0, restored_path.clone());
+                            session_cleaned = session_cleaned.saturating_sub(undo_cleaned);
                             for rid in refresh_dirs {
                                 let _ = pane.vm.dispatch(Command::RefreshSubtree {
                                     id: rid,
@@ -2950,5 +2961,20 @@ pub fn run_tui(
         }
     }
 
+    drop(guard);
+    if session_cleaned > 0 {
+        let size = fmt_size(session_cleaned, lang);
+        if lang == Lang::De {
+            println!(
+                "k-dirsize: {size} aufgeräumt. Wenn es geholfen hat: ♥ {}",
+                dirsize_core::KO_FI_URL
+            );
+        } else {
+            println!(
+                "k-dirsize: {size} cleaned up. If it helped: ♥ {}",
+                dirsize_core::KO_FI_URL
+            );
+        }
+    }
     Ok(())
 }
