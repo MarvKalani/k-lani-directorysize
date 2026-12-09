@@ -30,6 +30,7 @@ pub fn app_trash_directory() -> Option<PathBuf> {
 /// Art der protokollierten Dateisystem-Aktion.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum ActionKind {
+    Hardlink,
     Trash,
     Permanent,
     Move,
@@ -46,6 +47,7 @@ pub enum ActionKind {
 impl ActionKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Hardlink => "HARDLINK",
             Self::Trash => "TRASH",
             Self::Permanent => "PERMANENT",
             Self::Move => "MOVE",
@@ -59,6 +61,7 @@ impl ActionKind {
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
+            "HARDLINK" => Some(Self::Hardlink),
             "TRASH" => Some(Self::Trash),
             "PERMANENT" => Some(Self::Permanent),
             "MOVE" => Some(Self::Move),
@@ -398,7 +401,10 @@ impl ActionLogEntry {
             // Kopie wird in den Papierkorb gelegt; das Original bleibt unberührt.
             ActionKind::Copy => dest_there,
             ActionKind::Mkdir => self.source.is_dir(),
-            ActionKind::Permanent | ActionKind::Restore | ActionKind::Sync => false,
+            ActionKind::Permanent
+            | ActionKind::Restore
+            | ActionKind::Sync
+            | ActionKind::Hardlink => false,
         }
     }
 

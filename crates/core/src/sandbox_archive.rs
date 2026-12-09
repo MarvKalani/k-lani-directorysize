@@ -1,34 +1,8 @@
 use crate::delete::{copy_path_to_dir, copy_recursive};
+use crate::temp_dir::TempDir;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-// Archive tools run as child processes and cannot use the app's open-panel
-// grants. Keep their inputs and outputs inside the app container.
-struct Workspace(PathBuf);
-
-impl Workspace {
-    fn new(container: &Path) -> io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        fs::create_dir_all(container)?;
-        loop {
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = container.join(format!("archive-{}-{id}", std::process::id()));
-            match fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
-        }
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn zstd_archive(path: &Path) -> bool {
     let name = path
@@ -45,8 +19,9 @@ pub(super) fn create(
     members: &[String],
     destination: &Path,
 ) -> Result<(), String> {
-    let workspace = Workspace::new(container).map_err(|error| error.to_string())?;
-    let input = workspace.0.join("input");
+    fs::create_dir_all(container).map_err(|e| e.to_string())?;
+    let workspace = TempDir::new_in(container).map_err(|error| error.to_string())?;
+    let input = workspace.path().join("input");
     fs::create_dir(&input).map_err(|error| error.to_string())?;
     for member in members {
         let source = base.join(member);
@@ -54,7 +29,7 @@ pub(super) fn create(
         let meta = fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
         if meta.is_dir() {
             let canonical = source.canonicalize().map_err(|error| error.to_string())?;
-            if workspace.0.starts_with(canonical) {
+            if workspace.path().starts_with(canonical) {
                 return Err("The archive cannot include its own staging directory.".into());
             }
         }
@@ -66,7 +41,7 @@ pub(super) fn create(
         }
     }
     let name = destination.file_name().ok_or("Archive name is missing.")?;
-    let output = workspace.0.join("output");
+    let output = workspace.path().join("output");
     let staged_archive = output.join(name);
     if zstd_archive(destination) {
         let tar = output.join("contents.tar");
@@ -99,8 +74,9 @@ pub(super) fn create(
 }
 
 pub(super) fn extract(container: &Path, archive: &Path, destination: &Path) -> Result<(), String> {
-    let workspace = Workspace::new(container).map_err(|error| error.to_string())?;
-    let input = workspace.0.join("input");
+    fs::create_dir_all(container).map_err(|e| e.to_string())?;
+    let workspace = TempDir::new_in(container).map_err(|error| error.to_string())?;
+    let input = workspace.path().join("input");
     fs::create_dir(&input).map_err(|error| error.to_string())?;
     let name = archive.file_name().ok_or("Archive name is missing.")?;
     let staged_archive = if zstd_archive(archive) {
@@ -114,7 +90,7 @@ pub(super) fn extract(container: &Path, archive: &Path, destination: &Path) -> R
         fs::copy(archive, &staged).map_err(|error| error.to_string())?;
         staged
     };
-    let output = workspace.0.join("output");
+    let output = workspace.path().join("output");
     super::extract_archive_direct(&staged_archive, &output)?;
     let entries = fs::read_dir(output)
         .and_then(|entries| entries.collect::<io::Result<Vec<_>>>())

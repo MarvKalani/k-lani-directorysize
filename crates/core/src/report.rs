@@ -32,16 +32,17 @@ impl FileFilter {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        self.largest_at(store, root, limit, allocated, now)
+        self.largest_with(store, root, limit, allocated, now, |_, _| true)
     }
 
-    fn largest_at(
+    pub fn largest_with(
         &self,
         store: &TreeStore,
         root: NodeId,
         limit: usize,
         allocated: bool,
         now: i64,
+        mut include: impl FnMut(NodeId, &crate::Node) -> bool,
     ) -> Vec<NodeId> {
         let ext = self.extension.trim();
         let ext = ext
@@ -51,6 +52,9 @@ impl FileFilter {
             .as_bytes();
         let cutoff = now.saturating_sub(i64::from(self.min_age_days) * 86_400);
         store.top_files_matching(root, limit, allocated, |id, node, bytes| {
+            if !include(id, node) {
+                return false;
+            }
             if (bytes >> 20) < self.min_mib
                 || (self.min_age_days > 0 && (node.mtime_secs == 0 || node.mtime_secs > cutoff))
             {
@@ -112,74 +116,122 @@ impl ReportFormat {
         rows: &[NodeId],
         de: bool,
     ) -> io::Result<()> {
+        self.write_columns(out, store, root, rows, de, &Column::ALL)
+    }
+
+    pub fn write_columns(
+        self,
+        out: &mut impl Write,
+        store: &TreeStore,
+        root: NodeId,
+        rows: &[NodeId],
+        de: bool,
+        columns: &[Column],
+    ) -> io::Result<()> {
         match self {
-            Self::Csv => write!(
-                out,
-                "\u{feff}path,logical_bytes,allocated_bytes,modified_utc\r\n"
-            )?,
+            Self::Csv => {
+                write!(
+                    out,
+                    "\u{feff}{}\r\n",
+                    columns
+                        .iter()
+                        .map(|c| c.key())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )?;
+            }
             Self::Html => {
-                let (lang, title, labels) = if de {
-                    (
-                        "de",
-                        "Top-Dateien",
-                        [
-                            "Pfad",
-                            "Logisch (Bytes)",
-                            "Belegt (Bytes)",
-                            "Geändert (UTC)",
-                        ],
-                    )
+                let (lang, title) = if de {
+                    ("de", "Top-Dateien")
                 } else {
-                    (
-                        "en",
-                        "Top files",
-                        ["Path", "Logical bytes", "Allocated bytes", "Modified (UTC)"],
-                    )
+                    ("en", "Top files")
                 };
                 let scope = escape_html(&store.full_path(root).to_string_lossy());
-                write!(out, "<!doctype html><html lang=\"{lang}\"><meta charset=\"utf-8\"><title>{title}</title><style>body{{font:1rem system-ui;margin:2em}}table{{border-collapse:collapse;width:100%}}td,th{{text-align:right;padding:.4em;border-bottom:1px solid #ccc}}td:first-child,th:first-child{{text-align:left;overflow-wrap:anywhere}}tr{{break-inside:avoid}}</style><h1>{title}</h1><p>{scope}</p><table><thead><tr>")?;
-                for label in labels {
-                    write!(out, "<th>{label}</th>")?;
+                write!(out, "<!doctype html><html lang=\"{lang}\"><meta charset=\"utf-8\"><title>{title}</title><style>@page{{size:A4 landscape;margin:12mm}}body{{font:1rem system-ui}}table{{border-collapse:collapse;width:100%}}td,th{{text-align:left;padding:.4em;border-bottom:1px solid #ccc;overflow-wrap:anywhere}}tr{{break-inside:avoid}}</style><h1>{title}</h1><p>{scope}</p><table><thead><tr>")?;
+                for c in columns {
+                    write!(out, "<th>{}</th>", c.label(de))?
                 }
                 writeln!(out, "</tr></thead><tbody>")?;
             }
         }
         for &id in rows {
-            let Some(node) = store.get(id) else { continue };
-            let path = store.full_path(id);
-            let path = path.to_string_lossy();
-            let date = format_iso_date_utc(node.mtime_secs);
-            match self {
-                Self::Csv => {
-                    let prefix = if path.trim_start().starts_with(['=', '+', '-', '@']) {
-                        "'"
-                    } else {
-                        ""
-                    };
-                    write!(
-                        out,
-                        "\"{prefix}{}\",{},{},{date}\r\n",
-                        path.replace('"', "\"\""),
-                        node.logical_size,
-                        node.allocated_size
-                    )?;
+            let Some(n) = store.get(id) else { continue };
+            if self == Self::Html {
+                write!(out, "<tr>")?
+            }
+            for (index, c) in columns.iter().enumerate() {
+                let value = c.value(store, id, n);
+                match self {
+                    Self::Html => write!(out, "<td>{}</td>", escape_html(&value))?,
+                    Self::Csv => {
+                        if index != 0 {
+                            write!(out, ",")?
+                        }
+                        if *c == Column::Path {
+                            let prefix = if value.trim_start().starts_with(['=', '+', '-', '@']) {
+                                "'"
+                            } else {
+                                ""
+                            };
+                            write!(out, "\"{prefix}{}\"", value.replace('"', "\"\""))?;
+                        } else {
+                            write!(out, "{value}")?
+                        }
+                    }
                 }
-                Self::Html => writeln!(
-                    out,
-                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{date}</td></tr>",
-                    escape_html(&path),
-                    node.logical_size,
-                    node.allocated_size
-                )?,
+            }
+            match self {
+                Self::Csv => write!(out, "\r\n")?,
+                Self::Html => writeln!(out, "</tr>")?,
             }
         }
         if self == Self::Html {
-            writeln!(out, "</tbody></table></html>")?;
+            writeln!(out, "</tbody></table></html>")?
         }
         Ok(())
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Column {
+    Path,
+    Logical,
+    Allocated,
+    Modified,
+}
+
+impl Column {
+    pub const ALL: [Column; 4] = [Self::Path, Self::Logical, Self::Allocated, Self::Modified];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Logical => "logical_bytes",
+            Self::Allocated => "allocated_bytes",
+            Self::Modified => "modified_utc",
+        }
+    }
+    pub fn label(self, de: bool) -> &'static str {
+        match (self, de) {
+            (Self::Path, true) => "Pfad",
+            (Self::Path, false) => "Path",
+            (Self::Logical, true) => "Logisch (Bytes)",
+            (Self::Logical, false) => "Logical bytes",
+            (Self::Allocated, true) => "Belegt (Bytes)",
+            (Self::Allocated, false) => "Allocated bytes",
+            (Self::Modified, true) => "Geändert (UTC)",
+            (Self::Modified, false) => "Modified (UTC)",
+        }
+    }
+    pub fn value(self, store: &TreeStore, id: NodeId, n: &crate::Node) -> String {
+        match self {
+            Self::Path => store.full_path(id).to_string_lossy().into_owned(),
+            Self::Logical => n.logical_size.to_string(),
+            Self::Allocated => n.allocated_size.to_string(),
+            Self::Modified => format_iso_date_utc(n.mtime_secs),
+        }
+    }
+}
 fn escape_html(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -232,16 +284,18 @@ mod tests {
             min_age_days: 1,
         };
         assert_eq!(
-            filter.largest_at(&tree, NodeId::ROOT, 1, true, now),
+            filter.largest_with(&tree, NodeId::ROOT, 1, true, now, |_, _| true),
             [boundary]
         );
         assert_eq!(
-            filter.largest_at(&tree, NodeId::ROOT, 1, false, now),
+            filter.largest_with(&tree, NodeId::ROOT, 1, false, now, |_, _| true),
             [sparse]
         );
-        assert!(filter.largest_at(&tree, sparse, 1, true, now).is_empty());
         assert!(filter
-            .largest_at(&tree, NodeId::ROOT, 0, false, now)
+            .largest_with(&tree, sparse, 1, true, now, |_, _| true)
+            .is_empty());
+        assert!(filter
+            .largest_with(&tree, NodeId::ROOT, 0, false, now, |_, _| true)
             .is_empty());
     }
 

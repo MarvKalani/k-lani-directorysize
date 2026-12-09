@@ -11,7 +11,10 @@ pub mod nav;
 pub mod preview;
 pub mod report;
 pub mod sync;
+pub mod temp_dir;
 pub mod update;
+
+pub const CLI_REFERENCE: &str = include_str!("../../../docs/CLI.md");
 
 /// Unterstützungs-Link (fest verdrahtet, wird in CLI-Hilfe, TUI-Hilfe und GUI angezeigt).
 /// Internal key under which files without an extension are grouped.

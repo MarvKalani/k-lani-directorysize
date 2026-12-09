@@ -1,3 +1,4 @@
+mod analysis;
 mod bench;
 #[cfg(feature = "mcp")]
 use dirsize_core::json;
@@ -21,56 +22,40 @@ enum DefaultLaunchMode {
     Tui,
 }
 
-fn print_help() {
+fn print_help(topic: Option<&str>) -> Result<(), String> {
     use std::io::Write;
-    let backends = if cfg!(windows) {
-        "auto|windows-directory|windows-find|windows-mft|portable"
+    let manual = dirsize_core::CLI_REFERENCE;
+    let text = if let Some(topic) = topic {
+        let topic = match topic {
+            "-t" | "--tui" => "tui",
+            "-g" | "--gui" => "gui",
+            "help" | "/?" | "-h" | "--help" => "Hilfe",
+            other => other,
+        };
+        let marker = format!("\n## {topic}\n");
+        let normalized = manual.replace("\r\n", "\n");
+        let (_, section) = normalized
+            .split_once(&marker)
+            .ok_or_else(|| format!("Unbekanntes Hilfethema: {topic}"))?;
+        let body = section.split("\n## ").next().unwrap_or(section);
+        format!("## {topic}\n{}", body.trim_end())
     } else {
-        "auto|posix|io-uring|portable"
+        manual.trim_end().to_owned()
     };
-    let _ = writeln!(
-        std::io::stdout(),
-        "K-LANI DirectorySize (k-dirsize) v{} – Modulare Rust Engine, GUI & Interaktive TUI\n\
-         \n\
-         VERWENDUNG:\n\
-           k-dirsize [PFAD]                   Startet nach Einstellung (Auto: GUI am Desktop, TUI über SSH)\n\
-           k-dirsize -t | --tui [PFAD]        Erzwingt die interaktive Terminal-UI (TUI)\n\
-           k-dirsize -g | --gui [PFAD]        Erzwingt die Desktop-GUI (k-dirsize-gui)\n\
-           k-dirsize scan <PFAD> [OPTIONEN]   Statische Ausgabe (skript-/pipe-fähig)\n\
-           k-dirsize report <PFAD> --output <DATEI.csv|DATEI.html>\n\
-                       [--extension zip] [--min-mib N] [--min-age-days N] [--limit N]\n\
-                       [--logical] [--backend NAME]   Gefilterte Top-Dateien (Standard: 100)\n\
-           k-dirsize log [--limit N]          Lösch- & Aktionsprotokoll anzeigen\n\
-           k-dirsize sync QUELLE ZIEL [--mirror] [--dry-run] [--yes]\n\
-                                              Ordner abgleichen (Vorschau, dann Rückfrage; ohne Gewähr)\n\
-           k-dirsize bench [PFAD] [OPTIONEN]  Reproduzierbare Scanner-Benchmarks\n\
-           k-dirsize verify                   Vollständige KPI-1..5 Abnahmeprüfung (PASS/FAIL)\n\
-           k-dirsize mcp [--allow-trash] [--root <DIR>]\n\
-                                              MCP-Server (stdio) für KI-Agenten; nur lesend, außer --allow-trash\n\
-         \n\
-         OPTIONEN FÜR -t / scan:\n\
-           --backend <{backends}>  Scanner-Backend wählen (Standard: auto)\n\
-           --threads <N>                             Worker-Threads (Standard: auto)\n\
-           --depth <N>                               Aufklapptiefe für scan (Standard: 2)\n\
-           --top <N>                                 Max. angezeigte Zeilen für scan (Standard: 30)\n\
-           --logical                                 Nach logischer statt belegter Größe sortieren\n\
-           --cross-fs                                Mountpoint-Grenzen überschreiten\n\
-           --ext-top <N>                             Top-N Dateiendungen anzeigen (Standard: 8)\n\
-           --show-errors                             Übersprungene Pfade / Zugriffsfehler ausgeben\n\
-         \n\
-         OPTIONEN FÜR bench:\n\
-           --backend <{backends}>  Ein einzelnes Scanner-Backend messen\n\
-           --synthetic-files <N>                     Dateianzahl ohne PFAD (Standard: 50000)\n\
-           --runs <N>                                Wiederholungen (Standard: 3)\n\
-           --threads <N>                             Worker-Threads (Standard: auto)\n\
-           --compare-du                              Gegen System-`du` vergleichen\n\
-         \n\
-         Unterstützen / Support: {}\n\
-         Projekt / Project:      {}",
-        env!("CARGO_PKG_VERSION"),
-        dirsize_core::KO_FI_URL,
-        dirsize_core::REPO_URL
-    );
+    let mut out = std::io::stdout().lock();
+    if topic.is_none() {
+        let _ = writeln!(out, "K-LANI DirectorySize v{}", env!("CARGO_PKG_VERSION"));
+    }
+    let _ = writeln!(out, "{text}");
+    if topic.is_none() {
+        let _ = writeln!(
+            out,
+            "\n{}\n{}",
+            dirsize_core::REPO_URL,
+            dirsize_core::KO_FI_URL
+        );
+    }
+    Ok(())
 }
 
 /// Sprache der statischen CLI-Ausgabe: `lang=` aus settings.conf, sonst Locale (`LC_ALL`/`LC_MESSAGES`/`LANG`).
@@ -323,10 +308,16 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if let Some(first) = args.first() {
+        let is_help = |s: &str| matches!(s, "/?" | "-h" | "--help");
+        if first == "help" || is_help(first) {
+            return run_or_fail(print_help(args.get(1).map(String::as_str)));
+        }
+        if args.iter().skip(1).any(|s| is_help(s)) {
+            return run_or_fail(print_help(Some(first)));
+        }
         match first.as_str() {
-            "-h" | "--help" | "help" => {
-                print_help();
-                return ExitCode::SUCCESS;
+            "snapshot" | "compare" | "duplicates" | "dedupe" => {
+                return run_or_fail(analysis::run(first, &args[1..]));
             }
             "-t" | "--tui" | "tui" => {
                 return run_or_fail(cmd_tui(&args[1..]));
@@ -359,6 +350,9 @@ fn main() -> ExitCode {
                 return run_or_fail(cmd_bench(&args[1..]));
             }
             "verify" => {
+                if args.len() != 1 {
+                    return run_or_fail(Err("verify erwartet keine Parameter".into()));
+                }
                 return match bench::run_verify() {
                     Ok(true) => ExitCode::SUCCESS,
                     Ok(false) => ExitCode::FAILURE,
@@ -368,9 +362,15 @@ fn main() -> ExitCode {
                     }
                 };
             }
+            #[cfg(not(feature = "sync"))]
+            "sync" => {
+                return run_or_fail(Err("Dieser Build enthält das Feature sync nicht.".into()))
+            }
+            #[cfg(not(feature = "mcp"))]
+            "mcp" => return run_or_fail(Err("Dieser Build enthält das Feature mcp nicht.".into())),
             flag if flag.starts_with('-') => {
                 eprintln!("Unbekannte Option: {flag}\n");
-                print_help();
+                let _ = print_help(None);
                 return ExitCode::FAILURE;
             }
             _ => {}

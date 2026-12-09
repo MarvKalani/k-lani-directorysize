@@ -1,7 +1,6 @@
 //! Minimal zero-dependency JSON (RFC 8259): parse and serialize (MCP server, update check).
 //!
-//! Deliberately small: numbers are `f64` (integers up to 2^53 are exact, which covers byte
-//! counts up to 8 PiB), objects keep insertion order, nesting depth is capped.
+//! Unsigned integer literals retain their full precision. Objects keep insertion order.
 
 use std::fmt::Write as _;
 
@@ -12,6 +11,7 @@ pub enum Json {
     Null,
     Bool(bool),
     Num(f64),
+    UInt(u64),
     Str(String),
     Arr(Vec<Json>),
     Obj(Vec<(String, Json)>),
@@ -50,12 +50,16 @@ impl Json {
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Json::Num(n) => Some(*n),
+            Json::UInt(n) => Some(*n as f64),
             _ => None,
         }
     }
 
-    /// Non-negative integer (rejects fractions, negatives and values above 2^53).
+    /// Exact unsigned integer, including large integer literals in saved scans.
     pub fn as_u64(&self) -> Option<u64> {
+        if let Json::UInt(n) = self {
+            return Some(*n);
+        }
         let n = self.as_f64()?;
         if n >= 0.0 && n.fract() == 0.0 && n <= 9_007_199_254_740_992.0 {
             Some(n as u64)
@@ -81,6 +85,9 @@ impl Json {
         match self {
             Json::Null => out.push_str("null"),
             Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Json::UInt(n) => {
+                let _ = write!(out, "{n}");
+            }
             Json::Num(n) => {
                 if !n.is_finite() {
                     out.push_str("null");
@@ -119,7 +126,11 @@ impl Json {
 
 impl From<u64> for Json {
     fn from(v: u64) -> Self {
-        Json::Num(v as f64)
+        if v > (1 << 53) {
+            Json::UInt(v)
+        } else {
+            Json::Num(v as f64)
+        }
     }
 }
 impl From<u32> for Json {
@@ -129,7 +140,7 @@ impl From<u32> for Json {
 }
 impl From<usize> for Json {
     fn from(v: usize) -> Self {
-        Json::Num(v as f64)
+        Json::from(v as u64)
     }
 }
 impl From<f64> for Json {
@@ -324,6 +335,9 @@ impl Parser<'_> {
             }
         }
         let text = std::str::from_utf8(&self.b[start..self.i]).map_err(|e| e.to_string())?;
+        if let Ok(value) = text.parse::<u64>() {
+            return Ok(Json::from(value));
+        }
         text.parse::<f64>()
             .map(Json::Num)
             .map_err(|_| format!("invalid number at byte {start}"))

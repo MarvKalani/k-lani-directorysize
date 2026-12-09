@@ -1,25 +1,33 @@
-# Abhängigkeits-Register: K-LANI DirectorySize
+# Abhängigkeiten von K-LANI DirectorySize
 
-> **Grundsatz:** So wenige Abhängigkeiten wie möglich – jede externe Abhängigkeit muss zwingend notwendig, klein, permissiv lizenziert (`MIT`/`Apache-2.0`) und klar isoliert sein.
+Wir bevorzugen die Standardbibliothek und vorhandene Projektfunktionen. Für jede zusätzliche externe Bibliothek dokumentieren wir ihren konkreten Zweck und die betroffenen Plattformen.
 
-## MVP v0.1 (Engine-First)
+## Bibliotheken im Programm
 
-| Crate im Workspace | Externe Dependencies | Begründung | Lizenz der Dependency |
-| :--- | :--- | :--- | :--- |
-| `dirsize-core` | **Keine (0)** | 100 % Rust `std` – Arena, String-Slab, Hardlinks, Delta-Engine, XDG-Trash, Formatierung | – |
-| `dirsize-viewmodel` | **Keine (0)** | 100 % Rust `std` – Commands, `visible_rows`-Projection, Async-Job-Orchestrierung | – |
-| `dirsize-cli` | **`libc`** (bereits vom Scanner genutzt, kein zusätzliches Crate) | Rust `std` + Terminal-Rohmodus (termios) – CLI-Parser, TUI, Tree-Renderer, Benchmark- & Verify-Harness | `MIT OR Apache-2.0` |
-| `dirsize-scanner` (Unix/Linux/macOS/Android/iOS) | **`libc = "0.2"` (1 Crate, 0 transitive Crates)** | Direkte OS-Syscalls (`openat`, `getdents64`, `statx`, `SYS_io_uring_setup`, `SYS_io_uring_enter`, `mmap`, künftig `getattrlistbulk`) | `MIT OR Apache-2.0` |
-| `dirsize-scanner` (Windows) | **`windows-sys` (geplant in M3)** | Dünne Win32/NT-Header-Bindings (`FindFirstFileExW`, `NtQueryDirectoryFile`, `$MFT`) | `MIT OR Apache-2.0` |
-| `npm/@k-lani/dirsize` (+ Plattform-Pakete) | **Keine (0 JS-Deps, kein `postinstall`)** | Reines Node-Built-in-Launcher-Skript (`optionalDependencies` für native Binaries nach esbuild/biome-Muster) | `MIT OR Apache-2.0` |
+Die Tabelle nennt die direkten externen Abhängigkeiten. Die tatsächlich aufgelösten Versionen einschließlich transitiver Pakete stehen in [Cargo.lock](../Cargo.lock).
 
-**Gesamtanzahl externer Crates im Linux-MVP v0.1:** **1 (`libc`)** – 0 transitive Abhängigkeiten!
+| Komponente | Direkte externe Bibliotheken | Verwendung |
+| --- | --- | --- |
+| [Core](../crates/core/Cargo.toml) | `zstd` beim Mac-App-Store-Build | Arena, Größenberechnung und Dateiaktionen nutzen die Rust-Standardbibliothek. Die Store-App bindet den Zstandard-Codec für Archive ein. |
+| [Scanner](../crates/scanner/Cargo.toml) | `libc` auf Unix | Dateisystemaufrufe und plattformspezifische Backends. Der Windows-Scanner bindet die benötigten Windows-Funktionen direkt über FFI ein. |
+| [ViewModel](../crates/viewmodel/Cargo.toml) | Keine | Verwendet die Workspace-Crates für den Baum und den Scan. |
+| [Analyse](../crates/analysis/Cargo.toml) | Auf Unix `libc`, auf Windows `windows-sys`, beide bereits im Workspace | Dateiidentität, Datenströme und sicheres Speichern. Excel-Export, Scanstände und Filtervorlagen nutzen die vorhandenen Archiv- und JSON-Funktionen. |
+| [CLI und TUI](../crates/cli/Cargo.toml) | `libc` auf Unix | Terminalsteuerung. Berichte und Duplikatsuche verwenden das Analyse-Crate. |
+| [Desktop-App](../crates/gui/Cargo.toml) | `eframe` mit egui, `image`, `flate2`, auf Windows `windows-sys`, für den Mac App Store `objc2`, `objc2-app-kit`, `objc2-foundation` | Oberfläche und Schriften, Bildvorschau, komprimierte Daten und Betriebssystemintegration. |
 
----
+Der Node-Launcher `@k-lani/k-dirsize` verwendet Node-Bordmittel. Seine optionalen Plattformpakete liefern die nativen Programme. [npm-Manifest](../npm/dirsize/package.json)
 
-## Geplante Abhängigkeiten ab Meilenstein 2+
+## Externe Werkzeuge
 
-| Meilenstein | Crate | Geplante Dependency | Begründung & Einschränkung |
-| :--- | :--- | :--- | :--- |
-| **M2 (Desktop-GUI)** | `dirsize-gui` | `eframe` / `egui` (`default-features = false`, Glow-Renderer) | Cross-Platform Fenster/HiDPI/Text/Input für Linux, Windows, macOS ohne eigenen Font-/Widget-Stack; streng isoliert in `crates/gui`, Engine bleibt komplett frei davon |
-| **M4 (Mobile)** | `dirsize-ffi` | **Keine (0)** | Direktes `extern "C"`-ABI auf `dirsize-viewmodel` für Kotlin/Compose (Android) und SwiftUI (iOS) |
+- Der PDF-Export startet einen lokal installierten Microsoft Edge, Google Chrome oder Chromium mit einem temporären Profil. Für Excel erzeugt die Anwendung ein SpreadsheetML-Arbeitsblatt und verpackt es als XLSX mit dem vorhandenen Archivwerkzeug, unter Windows mit dem mitgelieferten `tar.exe`, unter Unix mit `zip`. [Berichtsexport](../crates/analysis/src/report.rs) · [XLSX](../crates/analysis/src/xlsx.rs) · [Formatbeschreibung von Microsoft](https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/structure-of-a-spreadsheetml-document)
+- Die Windows-Aufgabenplanung verwendet PowerShell und die ScheduledTasks-Cmdlets des Betriebssystems. [Aufgabenplanung](../crates/analysis/src/schedule.rs)
+- Für Archivoperationen verwendet die Anwendung je nach Plattform und Format unter anderem `tar`, `zip` und `unzip`. [Archivfunktionen](../crates/core/src/mc_tools.rs)
+- Der Funktionsvergleich mit TreeSize, SpaceSniffer, WinDirStat und weiteren Programmen verweist auf die jeweiligen Hersteller- und Projektseiten. Der Vergleich beschreibt beobachtete Funktionen. [Vergleich und Quellen](ANALYSE-PLAN.md)
+
+## Lizenzen und Auslieferung
+
+Für den Projektcode gilt die Wahl zwischen [MIT](../LICENSE-MIT) und [Apache-2.0](../LICENSE-APACHE). Die Lizenzen der eingebundenen Bibliotheken und Schriften stehen in den mitgelieferten Hinweisen. Dazu gehören die Schriften aus `epaint_default_fonts` sowie die BSD-lizenzierte Zstandard-Implementierung für den Mac App Store.
+
+Der Release-Workflow erzeugt `THIRD-PARTY-LICENSES.txt` aus den gesperrten Cargo-Versionen für die fünf Release-Ziele einschließlich optionaler Store-Funktionen. Die gemeinsame Liste kann deshalb mehr Komponenten enthalten als ein einzelnes Paket. `RUST-STD-COPYRIGHT.html` stammt aus der verwendeten Rust-Toolchain. [Generator](../scripts/third-party-licenses.py) · [Paketierung](../.github/workflows/release.yml) · [Hinweise zu Zstandard](../assets/macos/Zstandard-Licenses.txt)
+
+Die automatischen Prüfwerkzeuge und die Verifikation heruntergeladener Programme sind in der [Security Policy](../SECURITY.md) beschrieben.

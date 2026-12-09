@@ -1,4 +1,6 @@
-# `@k-lani/k-dirsize`
+# K-LANI DirectorySize
+
+The npm package is `@k-lani/k-dirsize`. Run `k-dirsize /?` for the command-line reference or `k-dirsize report /?` for report options.
 
 **Find out where your disk space went – fast.** A disk usage analyzer and Midnight-Commander-style file manager in Rust, with a terminal UI, a desktop GUI and an MCP server for AI agents. About 7× faster than `du`, deletes and moves update sizes in place without rescanning.
 

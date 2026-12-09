@@ -7,7 +7,7 @@ Jede Schicht sitzt in einem eigenen Crate mit klaren Trait-Grenzen und kann unab
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  PRÄSENTATION (austauschbare Views)                                     │
-│  • crates/cli   TUI, scan, bench, verify, MCP-Server (0 ext. Crates)    │
+│  • crates/cli   TUI, scan, bench, verify, MCP-Server                    │
 │  • crates/gui   eframe/egui, default-features=false, Glow               │
 └───────────────────────────────────┬───────────────────────────────▲─────┘
                                     │ Command                       │ VisibleRow-Slice
@@ -17,30 +17,30 @@ Jede Schicht sitzt in einem eigenen Crate mit klaren Trait-Grenzen und kann unab
 │  • Hält UI-Zustand: expanded, selection, sort_by, size_mode             │
 │  • Cached Projection: visible_rows: Vec<VisibleRow>                     │
 │    (recomputed NUR bei tree_generation-Änderung oder View-Command)      │
-│  • Background-Job-Koordinator (Scan / Subtree-Refresh / Delete)         │
+│  • Hintergrundaufträge für Scans und Teilbaum-Aktualisierungen          │
 └───────────────────────────────────┬───────────────────────────────▲─────┘
                                     │ ScanOptions / Mutations       │ TreeStore / Progress
                                     ▼                               │
 ┌───────────────────────────────────┴───────────────────────────────┴─────┐
-│  SCANNER: crates/scanner (dirsize-scanner – nur libc / windows-sys)     │
+│  SCANNER: crates/scanner (libc auf Unix, direkte Windows-FFI)           │
 │  • FsBackend-Trait (austauschbar per BackendKind)                       │
 │    ├─ LinuxPosixBackend    (openat + getdents64 + statx auf dirfd)      │
 │    ├─ LinuxIoUringBackend  (getdents64 + IORING_OP_STATX Batch via libc)│
 │    ├─ PortableStdBackend   (std::fs Cross-Platform Fallback)            │
-│    ├─ [M3] MacOsBulkBackend (getattrlistbulk)                           │
-│    └─ [M3] WinNtBackend / WinMftBackend (NtQueryDirectoryFile / $MFT)   │
+│    ├─ macOS: readdir und fstatat relativ zum offenen Ordner             │
+│    └─ Windows: Verzeichnisabfragen oder NTFS-Dateitabelle               │
 │  • Paralleler std::thread Work-Queue-Pool (kein rayon/tokio)            │
 └───────────────────────────────────┬─────────────────────────────────────┘
                                     │ baut / aktualisiert
                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  CORE: crates/core (dirsize-core – 0 ext. Crates)                       │
+│  CORE: crates/core (zstd optional für den Mac App Store)                │
 │  • TreeStore: Flat Arena (Vec<Node>) + StringSlab (Vec<u8>)             │
 │  • Intrusive Doubly-Linked Sibling List (O(1) Unlink/Insert)            │
 │  • HardlinkTable ((dev, ino) -> refcount + canonical size)              │
 │  • ExtensionTable (u16 interned extensions + Aggregat-Statistik)        │
 │  • Delta-Engine: delete_subtree & replace_subtree in O(Tiefe)           │
-│  • DeleteProvider-Trait: XdgTrashProvider (Zero-Dep) & PermanentDelete  │
+│  • SystemDeleteProvider für Papierkorb und permanentes Löschen          │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -76,10 +76,10 @@ pub struct Node {
 
 ---
 
-## 3. Delta-Algorithmen (Das Ende des Baobab-Rebuilds)
+## 3. Delta-Algorithmen
 
 ### A. In-Place Delete (`TreeStore::delete_subtree(id)`)
-1. `DeleteProvider::delete(&path, mode)` löscht im OS (Default: `XdgTrashProvider` → `~/.local/share/Trash/`).
+1. `SystemDeleteProvider::delete(&path, mode)` führt die Dateioperation auf dem jeweiligen Betriebssystem aus. Der Standardmodus verwendet den Papierkorb.
 2. `TreeStore` hängt `id` in $O(1)$ über `prev_sibling`/`next_sibling` aus der Kinderliste des `parent` aus.
 3. Rekursiver Durchlauf über den ausgehängten Teilbaum markiert Nodes als `DELETED`, dekrementiert Extension-Stats und aktualisiert `HardlinkTable`:
    * Besitzt eine Hardlink-Gruppe noch weitere lebende Links (`refcount > 0`), wird deren Speicherplatz **nicht** als freigegeben gezählt (oder an einen verbleibenden Link übergeben).

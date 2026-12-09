@@ -14,6 +14,7 @@ mod path_complete;
 mod platform;
 mod settings;
 mod theme;
+mod ui_analysis;
 mod ui_basket;
 mod ui_chrome;
 mod ui_cleanup;
@@ -21,6 +22,7 @@ mod ui_details;
 mod ui_editor;
 mod ui_excludes;
 mod ui_modals;
+mod ui_rings;
 mod ui_secondary;
 mod ui_settings;
 mod ui_update;
@@ -72,6 +74,7 @@ enum MainView {
     Details,
     TopFiles,
     Extensions,
+    Analysis,
     Cleanup,
     Log,
     Settings,
@@ -144,6 +147,8 @@ impl NavPoint {
 
 /// Ein geparkter Tab des Hauptbereichs (der aktive Tab lebt in den App-Feldern).
 struct TabState {
+    analysis: ui_analysis::Analysis,
+    scan_info: Option<ScanTelemetry>,
     vm: ViewModel,
     nav_dir: NodeId,
     history: NavHistory<NavPoint>,
@@ -187,6 +192,10 @@ struct GuiSearchModal {
 }
 
 struct DirectorySizeApp {
+    analysis: ui_analysis::Analysis,
+    export_columns: Vec<dirsize_core::report::Column>,
+    preset_path: String,
+    open_cli_help: bool,
     #[cfg(windows)]
     running_as_admin: bool,
     vm: ViewModel,
@@ -196,6 +205,7 @@ struct DirectorySizeApp {
     /// Kopfzeilen-Menü „Im Ordner filtern…“: Filterfeld im nächsten Frame fokussieren.
     focus_filter: bool,
     mounts: Vec<QuickMount>,
+    mount_refresh: platform::MountRefresh,
     main_view: MainView,
     prev_view: MainView,
     /// Zustand des Dateimanager-Eintrags (lazy, beim Öffnen der Einstellungen gelesen).
@@ -307,6 +317,10 @@ impl DirectorySizeApp {
         };
 
         let mut app = Self {
+            analysis: Default::default(),
+            export_columns: dirsize_core::report::Column::ALL.to_vec(),
+            preset_path: String::new(),
+            open_cli_help: false,
             #[cfg(windows)]
             running_as_admin: windows_admin::is_admin(),
             vm,
@@ -319,6 +333,7 @@ impl DirectorySizeApp {
             filter_input: String::new(),
             focus_filter: false,
             mounts,
+            mount_refresh: platform::MountRefresh::new(ctx.clone()),
             main_view: start_view,
             prev_view: start_view,
             fm_status: None,
@@ -401,7 +416,21 @@ impl DirectorySizeApp {
         }
 
         let by_alloc = size_mode == SizeMode::Allocated;
-        self.lists_cache.top_files = self.top_filter.largest(store, focus_dir, 100, by_alloc);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let mut ages = [(0u64, 0u64); 4];
+        self.lists_cache.top_files =
+            self.top_filter
+                .largest_with(store, focus_dir, 100, by_alloc, now, |id, n| {
+                    let bin = ui_analysis::age_bin(now, n.mtime_secs);
+                    ages[bin].0 += 1;
+                    ages[bin].1 = ages[bin].1.saturating_add(n.allocated_size);
+                    self.analysis.age.is_none_or(|selected| selected == bin)
+                        && !(self.analysis.hide_reviewed && self.analysis.reviewed.contains(&id))
+                });
+        self.analysis.ages = ages;
         self.lists_cache.extensions = store.extensions_in_subtree(focus_dir, 40, by_alloc);
         self.lists_cache.generation = gen;
         self.lists_cache.focus_dir = Some(focus_dir);
@@ -409,6 +438,9 @@ impl DirectorySizeApp {
     }
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
+        if let Some(mounts) = self.mount_refresh.poll() {
+            self.mounts = mounts;
+        }
         let tr = self.settings.lang.strings();
         if let Some(res) = self.vm.poll_async_jobs() {
             match res {
@@ -428,7 +460,7 @@ impl DirectorySizeApp {
                     } else {
                         self.nav_dir = NodeId::ROOT;
                     }
-                    self.mounts = discover_quick_mounts();
+                    self.mount_refresh.request();
                     if let Some(dir) = self.pending_nav.take() {
                         if let Some(id) = self.vm.store().and_then(|s| s.find_node_by_path(&dir)) {
                             self.navigate_to_dir(id, false);
@@ -469,7 +501,7 @@ impl DirectorySizeApp {
                     ..
                 }) => {
                     self.ensure_valid_nav_dir();
-                    self.mounts = discover_quick_mounts();
+                    self.mount_refresh.request();
                     let sign = if delta.delta_allocated >= 0 { "+" } else { "-" };
                     let delta_str = self.fmt_size(delta.delta_allocated.unsigned_abs());
                     self.status_toast = Some((
@@ -1259,7 +1291,10 @@ fn main() -> eframe::Result<()> {
     #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
     mac_app_store::configure_storage();
 
-    let initial_path = if platform::MAC_APP_STORE {
+    let help = std::env::args_os()
+        .skip(1)
+        .any(|s| s == "--help" || s == "-h" || s == "/?");
+    let initial_path = if help || platform::MAC_APP_STORE {
         None
     } else {
         std::env::args_os().nth(1).map(PathBuf::from)
@@ -1279,10 +1314,12 @@ fn main() -> eframe::Result<()> {
         "k-dirsize",
         native_options,
         Box::new(move |cc| {
-            Ok(Box::new(DirectorySizeApp::new(
-                initial_path,
-                cc.egui_ctx.clone(),
-            )))
+            let mut app = DirectorySizeApp::new(initial_path, cc.egui_ctx.clone());
+            if help {
+                app.main_view = MainView::Settings;
+                app.open_cli_help = true;
+            }
+            Ok(Box::new(app))
         }),
     )
 }

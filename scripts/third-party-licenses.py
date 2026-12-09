@@ -3,7 +3,7 @@
 
     python3 scripts/third-party-licenses.py > THIRD-PARTY-LICENSES.txt
 
-Lists every crate compiled into the binaries for the release targets (from Cargo.lock via
+Lists runtime dependencies resolved for the release targets and optional features (from Cargo.lock via
 `cargo metadata`), with its license and the license/notice files it ships, plus the fonts
 bundled by egui. Identical texts are printed once. Crates whose package has no license file
 are listed with their authors; the matching standard texts are included at the end.
@@ -67,12 +67,18 @@ def crates():
 
 def license_files(pkg):
     root = os.path.dirname(pkg["manifest_path"])
-    files = [os.path.join(root, f) for f in sorted(os.listdir(root))
-             if TOP.match(f) and os.path.isfile(os.path.join(root, f))]
+    # Crates can vendor other projects, e.g. tracing-core/src/spin and zstd-sys/zstd.
+    files = sorted(os.path.join(directory, name)
+                   for directory, _, names in os.walk(root)
+                   for name in names if TOP.match(name))
+    if pkg.get("license_file"):
+        declared = os.path.normpath(os.path.join(root, pkg["license_file"]))
+        if declared not in files:
+            files.append(declared)
     fonts = os.path.join(root, "fonts")
     if os.path.isdir(fonts):  # egui's bundled fonts keep their licenses next to them
         files += [os.path.join(fonts, f) for f in sorted(os.listdir(fonts)) if f.endswith(".txt")]
-    return files
+    return sorted(set(files))
 
 
 def read(path):
@@ -87,20 +93,22 @@ def main():
     for p in pkgs:
         label = f"{p['name']} {p['version']}"
         files = license_files(p)
-        if not files:
+        root = os.path.dirname(p["manifest_path"])
+        if not p.get("license_file") and not any(os.path.dirname(f) == root for f in files):
             without.append(p)
         for path in files:
             text = read(path)
             key = hashlib.sha256(re.sub(r"\s+", " ", text).encode()).hexdigest()
-            texts.setdefault(key, [text, []])[1].append((label, os.path.basename(path)))
+            relative = os.path.relpath(path, os.path.dirname(p["manifest_path"])).replace(os.sep, "/")
+            texts.setdefault(key, [text, []])[1].append((label, relative))
 
     out = []
     w = out.append
     w("Third-party software in K-LANI DirectorySize (k-dirsize, k-dirsize-gui)")
     w("=" * 72)
     w("")
-    w("The programs are built from Rust crates by other authors and include the fonts")
-    w("bundled by egui. Their licenses and copyright notices follow. Where a crate offers")
+    w("This inventory covers all release targets and includes optional features.")
+    w("Individual downloads use a subset. Where a crate offers")
     w("several licenses (e.g. \"MIT OR Apache-2.0\"), any one of them applies.")
     w("Notices of the Rust standard library: RUST-STD-COPYRIGHT.html.")
     w("")
@@ -110,21 +118,20 @@ def main():
         repo = p.get("repository") or ""
         w(f"{p['name']} {p['version']}  [{p.get('license') or 'see license file'}]  {repo}".rstrip())
     w("")
-    w("Fonts bundled by egui (crate epaint_default_fonts)")
+    w("Font notices from epaint_default_fonts (selection depends on enabled features)")
     w("-" * 72)
     w("Ubuntu-Light (Ubuntu Font Licence 1.0), Hack (MIT / Bitstream Vera),")
-    w("Noto Emoji (SIL Open Font License 1.1), emoji-icon-font (OFL 1.1 / MIT).")
+    w("Noto Emoji (SIL Open Font License 1.1), emoji-icon-font and its egui-icons subset.")
     w("Their license files are part of the texts below.")
     w("")
 
     if without:
-        w("Crates whose package contains no license file")
+        w("Crates without a top-level package license file")
         w("-" * 72)
-        w("Copyright by the listed authors; the standard text of their license is included")
-        w("below under \"Standard license texts\".")
+        w("Authors are taken from Cargo package metadata. See the standard license texts below.")
         for p in without:
             authors = ", ".join(a.split(" <")[0] for a in p.get("authors") or []) or "the crate authors"
-            w(f"{p['name']} {p['version']}  [{p.get('license')}]  Copyright (c) {authors}")
+            w(f"{p['name']} {p['version']}  [{p.get('license')}]  Authors: {authors}")
         w("")
 
     w("License texts")
@@ -157,6 +164,8 @@ def main():
             w("=" * 72)
             w(match[match.index(sig):])  # without the copyright line of the crate it came from
 
+    w("")
+    w(read(os.path.join(os.path.dirname(__file__), "../assets/third-party-upstream-notices.txt")))
     sys.stdout.write("\n".join(out) + "\n")
 
 

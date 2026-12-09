@@ -42,7 +42,8 @@ jobs:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
-          command: check ${{ matrix.checks }}
+          command: check
+          command-arguments: ${{ matrix.checks }}
 
   codeql:
     name: CodeQL (${{ matrix.language }})

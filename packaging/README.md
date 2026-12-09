@@ -27,7 +27,7 @@ The Store signs the package with Microsoft's certificate, so it needs no certifi
   1. Turn on Windows Developer Mode.
   2. Unzip the `.msix` into a folder (it is a zip).
   3. Run `Add-AppxPackage -Register <folder>\AppxManifest.xml`.
-- **Limits of the Store build** (the same as TreeSize's Store version):
+- **Store build limitations**
   - **Explorer menu:** Windows keeps a Store app's registry writes private. The settings checkbox therefore saves `k-dirsize-explorer-menu-add.reg` to Downloads, and a double-click on it applies the entry.
   - **NTFS file table mode:** it needs administrator rights. Without them the normal fast scan runs.
 

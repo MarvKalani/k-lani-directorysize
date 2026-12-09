@@ -14,6 +14,37 @@ pub fn discover_quick_mounts() -> Vec<QuickMount> {
     }
 }
 
+/// A disconnected drive can take seconds to answer. Keep the last list visible while
+/// a single worker refreshes it. A request during discovery queues one more pass.
+pub struct MountRefresh {
+    requests: std::sync::mpsc::SyncSender<()>,
+    updates: std::sync::mpsc::Receiver<Vec<QuickMount>>,
+}
+
+impl MountRefresh {
+    pub fn new(ctx: eframe::egui::Context) -> Self {
+        let (requests, pending) = std::sync::mpsc::sync_channel(1);
+        let (results, updates) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while pending.recv().is_ok() {
+                if results.send(discover_quick_mounts()).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Self { requests, updates }
+    }
+
+    pub fn request(&self) {
+        let _ = self.requests.try_send(());
+    }
+
+    pub fn poll(&self) -> Option<Vec<QuickMount>> {
+        self.updates.try_iter().last()
+    }
+}
+
 pub fn require_scan_access(_path: &Path) -> Result<(), String> {
     #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
     if !super::mac_app_store::can_scan(_path) {

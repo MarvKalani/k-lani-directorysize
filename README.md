@@ -2,7 +2,7 @@
   <img src="assets/k-lani-directorysize.webp" alt="k-lani-directorysize" width="260">
 </p>
 
-<h1 align="center">k-dirsize</h1>
+<h1 align="center">K-LANI DirectorySize</h1>
 
 <p align="center">
   <b>See where your disk space went, in seconds.</b><br>
@@ -56,6 +56,10 @@ Windows is not code-signed yet: on first start click *More info → Run anyway*.
 </details>
 
 ## Use
+
+Run `k-dirsize /?` for the full [command-line reference (German)](docs/CLI.md), or `k-dirsize report --help` for one command. The same reference is available offline in the desktop settings.
+
+Open **Analysis** after a scan to explore folder sizes as rings, find duplicate files, or save a snapshot for a later comparison. **Top files** exports the selected columns and filtered results to CSV, HTML, XLSX or PDF. The [feature checklist and tool comparison (German)](docs/ANALYSE-PLAN.md) covers the desktop and command-line workflows.
 
 ```bash
 k-dirsize-gui ~             # desktop app (macOS: open the app, or k-dirsize -g ~)

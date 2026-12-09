@@ -709,7 +709,7 @@ impl TreeStore {
         subtree_root: NodeId,
         limit: usize,
         by_allocated: bool,
-        matches: impl Fn(NodeId, &Node, u64) -> bool,
+        mut matches: impl FnMut(NodeId, &Node, u64) -> bool,
     ) -> Vec<NodeId> {
         if limit == 0 || subtree_root.is_none() {
             return Vec::new();

@@ -57,6 +57,11 @@ impl DirectorySizeApp {
             self.status_toast = Some((error, true));
             return;
         }
+        self.analysis = Default::default();
+        let options = self.scan_options();
+        self.analysis.scan_excludes =
+            dirsize_analysis::history::scan_scope(&options, &self.settings.scan_excludes);
+        self.last_scan = None;
         if record {
             if let Some(cur) = self.current_location() {
                 self.history.visit(cur, &NavPoint::at(&path, path.clone()));
@@ -80,8 +85,7 @@ impl DirectorySizeApp {
             None
         };
 
-        self.vm
-            .start_scan_async(path, self.scan_options(), expected_bytes);
+        self.vm.start_scan_async(path, options, expected_bytes);
     }
 
     /// Navigiert den rechten Bereich auf einen Ordner `dir_id` und klappt dessen Pfad links auf.
@@ -168,6 +172,8 @@ impl DirectorySizeApp {
     pub(super) fn park_active_tab(&mut self) -> TabState {
         let vm = self.fresh_vm();
         let state = TabState {
+            analysis: std::mem::take(&mut self.analysis),
+            scan_info: self.last_scan.take(),
             vm: std::mem::replace(&mut self.vm, vm),
             nav_dir: std::mem::replace(&mut self.nav_dir, NodeId::ROOT),
             history: std::mem::take(&mut self.history),
@@ -182,6 +188,8 @@ impl DirectorySizeApp {
     }
 
     pub(super) fn restore_tab(&mut self, t: TabState) {
+        self.analysis = t.analysis;
+        self.last_scan = t.scan_info;
         self.vm = t.vm;
         self.history = t.history;
         self.path_input = t.path_input;
@@ -589,7 +597,7 @@ impl DirectorySizeApp {
 
         self.multi_selected.clear();
         self.ensure_valid_nav_dir();
-        self.mounts = discover_quick_mounts();
+        self.mount_refresh.request();
         self.log_dirty = true;
         self.refresh_secondary_if_open();
 
@@ -754,7 +762,7 @@ impl DirectorySizeApp {
         sp.refresh_current(&opts);
         sp.restore_cursor(anchor);
         self.refresh_main_for_paths(&[src_dir]);
-        self.mounts = discover_quick_mounts();
+        self.mount_refresh.request();
         self.log_dirty = true;
         self.status_toast = Some(if ok > 0 {
             let mut msg = format!(
@@ -784,6 +792,7 @@ impl DirectorySizeApp {
             self.confirm_permanent_delete_right(pending.ids);
             return;
         }
+        let started = std::time::Instant::now();
         let mut ok_count = 0usize;
         let mut total_freed = 0u64;
         let mut total_removed = 0u32;
@@ -815,7 +824,7 @@ impl DirectorySizeApp {
 
         self.multi_selected.clear();
         self.ensure_valid_nav_dir();
-        self.mounts = discover_quick_mounts();
+        self.mount_refresh.request();
         self.log_dirty = true;
         self.refresh_secondary_if_open();
 
@@ -827,12 +836,14 @@ impl DirectorySizeApp {
                 tr.toast_deleted.to_string()
             };
             let mut msg = format!(
-                "{prefix}: {freed} {} ({total_removed} {}) • OS {:.1} ms, {} {:.1} µs",
+                "{prefix}: {freed} {} ({total_removed} {}) • OS {:.1} ms, {} {:.1} µs, {} {:.1} ms",
                 tr.toast_freed,
                 tr.toast_entries,
                 total_os.as_secs_f64() * 1000.0,
                 tr.toast_tree_delta,
                 total_tree.as_secs_f64() * 1_000_000.0,
+                tr.drv_total,
+                started.elapsed().as_secs_f64() * 1000.0,
             );
             if let Some(e) = last_err {
                 msg.push_str(&format!(" • {e}"));
@@ -927,7 +938,7 @@ impl DirectorySizeApp {
 
         self.multi_selected.clear();
         self.ensure_valid_nav_dir();
-        self.mounts = discover_quick_mounts();
+        self.mount_refresh.request();
         self.log_dirty = true;
         if let Some(tid) = refresh_tid {
             let _ = self
@@ -992,7 +1003,7 @@ impl DirectorySizeApp {
                 refresh_dirs,
             }) => {
                 self.log_dirty = true;
-                self.mounts = discover_quick_mounts();
+                self.mount_refresh.request();
                 let opts = self.scan_options();
                 for (i, dir_id) in refresh_dirs.into_iter().enumerate() {
                     if i == 0 {
@@ -1082,7 +1093,7 @@ impl DirectorySizeApp {
             }
         }
 
-        self.mounts = discover_quick_mounts();
+        self.mount_refresh.request();
         self.log_dirty = true;
         if let Some(tid) = refresh_tid {
             let _ = self
@@ -1352,7 +1363,7 @@ impl DirectorySizeApp {
         }
         self.multi_selected.clear();
         self.ensure_valid_nav_dir();
-        self.mounts = discover_quick_mounts();
+        self.mount_refresh.request();
         self.log_dirty = true;
         if let Some(tid) = refresh_tid {
             let _ = self
@@ -1417,7 +1428,7 @@ impl DirectorySizeApp {
             }
         }
         self.multi_selected.clear();
-        self.mounts = discover_quick_mounts();
+        self.mount_refresh.request();
         self.log_dirty = true;
         if let Some(tid) = refresh_tid {
             let _ = self
@@ -2113,7 +2124,7 @@ impl DirectorySizeApp {
                 sp.refresh_current(&opts);
                 sp.restore_cursor(prev_cursor);
                 self.refresh_main_for_paths(&[src_dir]);
-                self.mounts = discover_quick_mounts();
+                self.mount_refresh.request();
                 self.log_dirty = true;
                 self.status_toast = Some(if ok > 0 {
                     (
@@ -2195,7 +2206,7 @@ impl DirectorySizeApp {
                     affected.push(src_dir);
                 }
                 self.refresh_main_for_paths(&affected);
-                self.mounts = discover_quick_mounts();
+                self.mount_refresh.request();
                 self.log_dirty = true;
                 let verb = if is_move {
                     tr.toast_moved

@@ -249,7 +249,7 @@ impl Server {
         };
         // No id: a notification (initialized, cancelled, ...). Never answered.
         let id = id?;
-        if !matches!(id, Json::Str(_) | Json::Num(_)) {
+        if !matches!(id, Json::Str(_) | Json::Num(_) | Json::UInt(_)) {
             return Some(rpc_error(Json::Null, -32600, "Invalid Request: bad id"));
         }
         let empty = Json::obj(Vec::<(String, Json)>::new());

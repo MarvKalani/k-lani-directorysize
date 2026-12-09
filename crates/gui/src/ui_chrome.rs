@@ -1374,6 +1374,11 @@ impl DirectorySizeApp {
                             self.show_details_table(ui);
                         }
                     }
+                    MainView::Analysis => {
+                        ScrollArea::vertical()
+                            .id_salt("analysis-page")
+                            .show(ui, |ui| self.show_analysis(ui));
+                    }
                     MainView::TopFiles => self.show_top_files_table(ui),
                     MainView::Extensions => self.show_extensions_table(ui),
                     MainView::Cleanup => self.show_cleanup_view(ui),
@@ -1599,30 +1604,39 @@ impl DirectorySizeApp {
                 }
             });
         };
-        ui.horizontal(|ui| {
-            if ui
-                .selectable_label(self.main_view == MainView::Details, tr.tab_details)
-                .clicked()
-            {
-                self.main_view = MainView::Details;
-            }
-            if ui
-                .selectable_label(self.main_view == MainView::TopFiles, tr.tab_top_files)
-                .clicked()
-            {
-                self.main_view = MainView::TopFiles;
-            }
-            if ui
-                .selectable_label(self.main_view == MainView::Extensions, tr.tab_extensions)
-                .clicked()
-            {
-                self.main_view = MainView::Extensions;
-            }
-            if ui
-                .selectable_label(self.main_view == MainView::Cleanup, tr.tab_cleanup)
-                .clicked()
-            {
-                self.main_view = MainView::Cleanup;
+        let views = [
+            (MainView::Details, tr.tab_details),
+            (MainView::TopFiles, tr.tab_top_files),
+            (MainView::Extensions, tr.tab_extensions),
+            (MainView::Cleanup, tr.tab_cleanup),
+            (
+                MainView::Analysis,
+                if self.settings.lang == Lang::De {
+                    "Analyse"
+                } else {
+                    "Analysis"
+                },
+            ),
+        ];
+        let compact = ui.available_width() < 530.0;
+        ui.horizontal_wrapped(|ui| {
+            if compact {
+                let current = views
+                    .iter()
+                    .find(|(view, _)| *view == self.main_view)
+                    .map(|(_, label)| *label)
+                    .unwrap_or(tr.tab_details);
+                egui::ComboBox::from_id_salt("analysis-view")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for (view, label) in views {
+                            ui.selectable_value(&mut self.main_view, view, label);
+                        }
+                    });
+            } else {
+                for (view, label) in views {
+                    ui.selectable_value(&mut self.main_view, view, label);
+                }
             }
             ui.separator();
             let basket_lbl = format!("{} ({})", tr.tab_basket, self.basket.len());
@@ -1648,10 +1662,13 @@ impl DirectorySizeApp {
                 self.basket_open = !self.basket_open;
             }
 
-            if !narrow {
+            if !narrow && self.main_view != MainView::Analysis {
                 header_actions(ui, self);
             }
         });
+        if self.main_view == MainView::Analysis {
+            return;
+        }
         if narrow {
             ui.horizontal(|ui| header_actions(ui, self));
         }

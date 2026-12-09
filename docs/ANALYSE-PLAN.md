@@ -1,33 +1,39 @@
-# Ausbau der Speicherplatzanalyse
+# Speicherplatzanalyse im Vergleich
 
-## 1. Große Dateien finden und Treffer exportieren
+Stand vom 9. Dezember 2026. Die TreeSize-Liste bezieht sich auf die Produktfamilie. Die verfügbare Ausstattung hängt von der Edition ab. [TreeSize](https://www.jam-software.com/treesize)
 
-Die erste Ausbaustufe verbindet Dateiendung, Mindestgröße und Zeit seit der letzten Änderung. Alle Kriterien gelten gemeinsam und vor der Rangliste. In der Desktop-App gilt der ausgewählte Ordner als Wurzel, einschließlich seiner Unterordner. Die Ansicht zeigt maximal 100 Dateien. CSV und druckbares HTML enthalten dieselben Zeilen in derselben Reihenfolge mit Pfad, logischer Größe, belegten Bytes und Änderungsdatum in UTC.
+## Aufgabenliste und Umsetzung
 
-Im Desktop unter „Top-Dateien“ die Filter anwenden und für CSV oder HTML einen Zielordner wählen. Die App vergibt einen neuen Dateinamen. In der CLI legt `--output` den Dateinamen und das Format fest. Der Standard sind die größten 100 Treffer nach belegtem Platz. `--logical` verwendet die logische Größe für Mindestgröße und Sortierung. Ein Alter von null Tagen hebt die Altersgrenze auf. Ein Beispiel für einen neuen Bericht:
+| Erledigt | Funktion | Wo sich die Funktion ausprobieren lässt |
+| --- | --- | --- |
+| ✓ | Große Dateien nach Typ, Mindestgröße und Änderungsalter finden | Unter **Top-Dateien** einen Ordner wählen und die Filter anwenden. Alle Kriterien gelten vor der Rangliste. Die CLI unterstützt ein frei wählbares Trefferlimit. |
+| ✓ | Bereits geprüfte Treffer ausblenden | Mit dem Häkchen links eine Datei als geprüft markieren. **Geprüfte ausblenden** lässt weitere Treffer nachrücken. Die Markierungen gehören zum Scan und sind vom Löschkorb unabhängig. |
+| ✓ | Speicherbedarf nach Alter untersuchen | **Top-Dateien → Änderungsalter** zeigt Anzahl und belegte Bytes je Altersgruppe für den gesamten ausgewählten Teilbaum. Ein Klick filtert die Liste. Unbekannte Zeitstempel bilden eine eigene Gruppe. |
+| ✓ | Detaillierte Ordneranalyse und grafische Navigation | Verzeichnisbaum, Dateitypen, logische und belegte Größe. Unter **Analyse → Ordner als Ringdiagramm** zeigen bis zu drei Ringe die Verteilung. Einen Ordner anklicken, um hineinzunavigieren, die Mitte führt zurück. |
+| ✓ | Inhaltsgleiche Dateien finden | Unter **Analyse → Dateiinhalte vergleichen** wird nur der ausgewählte Teilbaum durchsucht. Gleich große Kandidaten werden gelesen und anschließend byteweise verglichen. Die Anzeige nennt Gruppen, redundante Inhaltsbytes und übersprungene Kandidaten. |
+| ✓ | Benutzerbestimmte Deduplizierung | Original und einzelne Kopie wählen, anschließend Papierkorb oder Hardlink bestätigen. Die CLI bietet dieselbe Auswahl mit einer Vorschau. |
+| ✓ | Laufwerks- und Ordnerwachstum vergleichen | Unter **Analyse → Speicherverlauf** den ersten Scanstand speichern, später dieselbe Wurzel scannen und vergleichen. Die CLI kann zwei gespeicherte Stände offline vergleichen. |
+| ✓ | Individuelle Berichte exportieren | Unter **Top-Dateien → Berichtsspalten** die Auswahl treffen und als CSV, HTML, Excel-Arbeitsmappe oder PDF exportieren. PDF benötigt Edge, Chrome oder Chromium. Filter und Spalten lassen sich als JSON-Vorlage speichern und wieder laden. |
+| ✓ | CLI-Hilfe pro Befehl | `k-dirsize /?` öffnet die vollständige Referenz. `k-dirsize report /?` zeigt direkt die Optionen für Berichte. Die Desktop-Einstellungen enthalten dieselbe Referenz. |
+| ✓ | Zeitgesteuerte Berichte | Unter Windows in **Analyse → Windows-Aufgabenplanung** eine tägliche Aufgabe für den ausgewählten Ordner anlegen. Windows führt sie im angemeldeten Benutzerkonto aus. Vorhandene Aufgaben lassen sich im Windows-Aufgabenplaner ändern. Unter Linux und macOS kann derselbe CLI-Bericht aus einem vorhandenen Timer oder LaunchAgent aufgerufen werden. |
 
-```powershell
-k-dirsize report 'C:\' --extension zip --min-mib 500 --min-age-days 365 --limit 100 --output alte-archive.csv
-```
+Die CLI-Referenz enthält die vollständigen Aufrufe, Formatnamen, Standardwerte und Beispiele. [CLI-Anleitung](CLI.md)
 
-Der Befehl eignet sich auch als Aktion im Windows-Aufgabenplaner. Mit `--output 'archive-{timestamp}.csv'` erzeugt jeder Lauf einen datierten Bericht. Der Zielordner muss bereits existieren. Vorhandene Berichte bleiben erhalten.
+## Schwerpunkte weiterer Werkzeuge
 
-## 2. Bereits geprüfte Treffer und Altersverteilung
+| Werkzeug | Plattform | Schwerpunkt | Bezug zu K-LANI DirectorySize |
+| --- | --- | --- | --- |
+| [SpaceObServer 8.6](https://www.jam-software.de/SpaceObServer-Update-8.6.shtml) | Windows | Datenbankgestützte Analyse vieler Scans, schnellere Pfadfilter und Wiederverwendung identischer NTFS-Berechtigungen | Zwei gespeicherte Ordnerscanstände lassen sich direkt vergleichen. Datenbankindizes wären für wiederkehrende Abfragen über viele Stände interessant. |
+| [WinDirStat](https://windirstat.net/) | Windows | Größte Dateien und Dateitypen, grafische Ansichten, Duplikatsuche, logische und physische Größe | Ranglisten, Dateitypen, Ringansicht und bestätigte Duplikate im jeweiligen Teilbaum. |
+| [SpaceSniffer](https://www.uderzo.it/main_products/space_sniffer/tips_and_tricks.html) | Windows | Interaktiver Wechsel in Unterordner, Markieren und Filtern bei der Untersuchung | Sitzungsmarkierungen und Filter beziehen sich auf die ausgewählte Verzeichniswurzel. |
+| [DaisyDisk](https://daisydiskapp.com/guide/4/en/UnderstandingSunburst) | macOS | Größenanteile als Ringsegmente, Klick zur nächsten Ebene, Hinweise auf verborgenen Platz | Ringnavigation und vorhandene Anzeige von Lesefehlern. APFS-Snapshots und löschbarer Systemspeicher wären gesonderte Datenquellen. |
+| [GrandPerspective](https://grandperspectiv.sourceforge.net/HelpDocumentation/CreatingViews.html) | macOS | Gefilterte Ansichten, erneutes Laden früherer Scans, synchronisierte Ansichten | Filtervorlagen und gespeicherte Ordnersummen für Zeitvergleiche. |
+| [GNOME Disk Usage Analyzer (Baobab)](https://apps.gnome.org/Baobab/) | Linux | Geräteübersicht, Baum und grafische Ordneranalyse einschließlich Onlinekonten | Geräte, lokale und eingehängte Pfade sowie eine Ordnergrafik. Eine eigene Kontenanbindung wäre ein separates Projekt. |
+| [KDE Filelight](https://apps.kde.org/filelight/) | Linux, Windows | Konzentrische Ringe und interaktive Ordnernavigation | Die Ringansicht nutzt denselben Scan und dieselbe Größeneinstellung wie der Baum. |
+| [ncdu](https://dev.yorhel.nl/ncdu/man) | Linux, macOS und weitere Unix-Systeme | Terminalnavigation, Export und Import von Scanständen, Nutzung über SSH | TUI und skriptfähige Messungen. Die JSON-Scanstände enthalten die Ordnerdaten für den Vergleich und verwenden ein eigenes Format. |
 
-**Klein.** Einzelne Treffer als geprüft markieren und diese Markierung im aktuellen Scan ein- oder ausblenden. Eine Markierung soll weder die Ordnersummen noch die Vormerkung zum Löschen ändern. Beim Ausblenden rücken weitere passende Dateien in die Rangliste nach.
+## Grenzen des Vergleichs
 
-**Klein bis mittel.** Im ausgewählten Teilbaum Dateizahl und belegte Bytes nach Änderungsalter gruppieren. Ein Klick öffnet die zugehörigen Dateien. Einträge mit unbekanntem Datum erhalten eine eigene Gruppe.
+Die redundanten Inhaltsbytes sind eine logische Größe. Vorhandene Hardlinks, Kompression, Sparse-Dateien, Copy-on-Write und der Papierkorb beeinflussen, wie viel physischer Speicher tatsächlich frei wird. Berichte über Wachstum zeigen die gemessenen Unterschiede. Lesefehler, andere Rechte oder geänderte Ausschlüsse können ebenfalls Unterschiede verursachen.
 
-## 3. Wachstum nachvollziehen
-
-**Klein für das Laufwerk, mittel für Ordner.** Zuerst belegten und freien Platz pro Laufwerk mit Zeitstempel speichern. Danach je Ordner Größen und Dateizahl festhalten und zwei Messungen vergleichen. Der Vergleich zeigt gewachsene, geschrumpfte, neue und entfallene Ordner. Scanwurzel, Backend, Rechte, Ausschlüsse und Lesefehler mitführen, damit ein geänderter Scanumfang erkennbar ist.
-
-## 4. Inhaltsgleiche Dateien finden
-
-**Mittel für eine lesende Suche.** Nach logischer Größe gruppieren, vorhandene Hardlinks berücksichtigen und nur Kandidaten inhaltlich vergleichen. Fortschritt und Abbruch gehören zur Suche. Bei zwischenzeitlich geänderten oder unlesbaren Dateien bleibt die Übereinstimmung unbestätigt. Zuerst bestätigte Gruppen und mögliches Einsparvolumen anzeigen. Automatisches Ersetzen durch Hardlinks wäre eine separate, größere Funktion.
-
-## 5. Berichte und Zeitplanung erweitern
-
-**Klein bis mittel.** Spaltenauswahl und wiederverwendbare Filter, anschließend XLSX und bei Bedarf direkter PDF-Export. Der HTML-Bericht lässt sich bereits über die Druckfunktion des Browsers als PDF speichern. Eine Windows-Oberfläche zum Anlegen und Ändern geplanter Aufgaben kann auf dem vorhandenen CLI-Befehl aufsetzen.
-
-Der Bezug zwischen Filter, gewähltem Ordner und Bericht sowie das vorübergehende Ausblenden bereits geprüfter Dateien stammen aus den [SpaceSniffer-Tipps](https://www.uderzo.it/main_products/space_sniffer/tips_and_tricks.html). Explorer-Integration, Drag-and-drop und Navigation während eines Scans sind in K-LANI bereits vorhanden.
+Cloud-Konten, APFS-Systembereinigung, NTFS-Dateiwiederherstellung und eine vollständige Offline-Dateiverwaltung liegen außerhalb dieser Ausbaustufe.

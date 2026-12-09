@@ -6,6 +6,13 @@ pub enum Lang {
 }
 
 impl Lang {
+    pub fn text(self, german: &'static str, english: &'static str) -> &'static str {
+        match self {
+            Lang::De => german,
+            Lang::En => english,
+        }
+    }
+
     pub fn toggle(self) -> Self {
         match self {
             Lang::De => Lang::En,

@@ -906,8 +906,8 @@ impl DirectorySizeApp {
     fn top_file_controls(
         &mut self,
         ui: &mut egui::Ui,
-    ) -> Option<dirsize_core::report::ReportFormat> {
-        use dirsize_core::report::ReportFormat;
+    ) -> Option<dirsize_analysis::report::FormatKind> {
+        use dirsize_analysis::report::FormatKind;
         let de = self.settings.lang == Lang::De;
         let mut export = None;
         ui.horizontal_wrapped(|ui| {
@@ -950,8 +950,12 @@ impl DirectorySizeApp {
                 self.lists_cache.focus_dir = None;
             }
             ui.separator();
-            for (label, format) in [("CSV…", ReportFormat::Csv), ("HTML…", ReportFormat::Html)]
-            {
+            for (label, format) in [
+                ("CSV…", FormatKind::Csv),
+                ("HTML…", FormatKind::Html),
+                ("Excel…", FormatKind::Xlsx),
+                ("PDF…", FormatKind::Pdf),
+            ] {
                 if ui
                     .add_enabled(
                         !self.vm.is_busy() && self.top_filter == self.top_filter_input,
@@ -971,22 +975,25 @@ impl DirectorySizeApp {
         export
     }
 
-    fn export_top_files(&mut self, format: dirsize_core::report::ReportFormat) {
-        use dirsize_core::report::ReportFormat;
+    fn export_top_files(&mut self, format: dirsize_analysis::report::FormatKind) {
         let Some(folder) = pick_folder_dialog(None) else {
             return;
         };
         let Some(store) = self.vm.store() else { return };
-        let ext = match format {
-            ReportFormat::Csv => "csv",
-            ReportFormat::Html => "html",
-        };
+        let ext = format.extension();
         let stamp = dirsize_core::report::filename_timestamp();
         let path = folder.join(format!("k-dirsize-top-{stamp}.{ext}"));
         let de = self.settings.lang == Lang::De;
         let result = platform::require_destination_access(&path).and_then(|_| {
             format
-                .save_new(&path, store, self.nav_dir, &self.lists_cache.top_files, de)
+                .save(
+                    &path,
+                    store,
+                    self.nav_dir,
+                    &self.lists_cache.top_files,
+                    de,
+                    &self.export_columns,
+                )
                 .map_err(|e| e.to_string())
         });
         self.status_toast = Some(match result {
@@ -1003,6 +1010,8 @@ impl DirectorySizeApp {
     }
 
     pub(super) fn show_top_files_table(&mut self, ui: &mut egui::Ui) {
+        self.ensure_lists_cache();
+        self.analysis_filters(ui);
         let export = self.top_file_controls(ui);
         self.ensure_lists_cache();
         if let Some(format) = export {
@@ -1081,6 +1090,20 @@ impl DirectorySizeApp {
                     };
 
                     ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(self.analysis.reviewed.contains(&fid), "✓")
+                            .on_hover_text(if lang == Lang::De {
+                                "Als geprüft markieren"
+                            } else {
+                                "Mark as reviewed"
+                            })
+                            .clicked()
+                        {
+                            if !self.analysis.reviewed.remove(&fid) {
+                                self.analysis.reviewed.insert(fid);
+                            }
+                            self.lists_cache.focus_dir = None;
+                        }
                         let mut checked = mark != BasketMark::None;
                         if ui
                             .add_enabled(

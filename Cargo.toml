@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/analysis",
     "crates/core",
     "crates/scanner",
     "crates/viewmodel",

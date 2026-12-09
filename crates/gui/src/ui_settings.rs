@@ -139,6 +139,7 @@ impl DirectorySizeApp {
                         ActionKind::Rename => (tr.log_rename, pal.text_secondary),
                         ActionKind::Mkdir => (tr.log_mkdir, pal.text_secondary),
                         ActionKind::Sync => (tr.log_sync, pal.accent),
+                        ActionKind::Hardlink => ("Hardlink", pal.accent),
                     };
                     let can_undo = entry.can_undo();
 
@@ -216,6 +217,24 @@ impl DirectorySizeApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_max_width(760.0);
+                let help = egui::CollapsingHeader::new(if self.settings.lang == Lang::De { "Kommandozeilenhilfe (Deutsch)" } else { "Command-line reference (German)" });
+                help.open(self.open_cli_help.then_some(true)).show(ui, |ui| {
+                    let mut sections = dirsize_core::CLI_REFERENCE.split("\n## ");
+                    if let Some(intro) = sections.next() {
+                        ui.label(intro.lines().skip(1).collect::<Vec<_>>().join(" ").replace('`', "").trim());
+                    }
+                    for section in sections {
+                        let Some((title, body)) = section.split_once('\n') else { continue };
+                        ui.collapsing(title.trim(), |ui| {
+                            let mut code = false;
+                            for line in body.lines().filter(|s| !s.is_empty()) {
+                                if line.starts_with("```") { code = !code; continue; }
+                                if code { ui.monospace(line); } else { ui.label(line.replace('`',"")); }
+                            }
+                        });
+                    }
+                });
+                self.open_cli_help=false;
                 ui.horizontal(|ui| {
                     let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
                     paint_icon(ui.painter(), ic_r, Icon::Settings, pal.accent);

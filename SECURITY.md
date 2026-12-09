@@ -1,38 +1,44 @@
-# Sicherheitsrichtlinie / Security Policy
+# Security Policy
 
-## Unterstützte Versionen
+## Supported versions
 
-| Version | Unterstützt |
-|---------|-------------|
-| 0.1.x   | ✅          |
+The 0.1.x release series of **K-LANI DirectorySize** receives security fixes.
 
-## Schwachstelle melden
+## Report a vulnerability
 
-Bitte **keine öffentlichen Issues** für Sicherheitslücken anlegen.
+Please report security issues privately through the repository's [vulnerability reporting form](https://github.com/MarvKalani/k-lani-directorysize/security/advisories/new). Include the affected version, operating system, steps to reproduce the issue, expected behavior and observed impact. Keep vulnerability details private while we investigate.
 
-Melde Schwachstellen vertraulich über
-**GitHub → Security → „Report a vulnerability“** (Private Vulnerability Reporting) dieses Repositorys.
+We usually acknowledge reports within seven days and publish a GitHub Security Advisory after a fix is available.
 
-Hilfreich sind: betroffene Version/Plattform, Schritte zur Reproduktion, erwartete vs. tatsächliche Auswirkung.
-Wir bestätigen den Eingang in der Regel innerhalb von 7 Tagen und veröffentlichen nach dem Fix ein GitHub Security Advisory.
+## Automated checks
 
-## Please report privately
+The security workflow runs on pull requests, pushes to `main` and every Monday at 05:17 UTC. It can also be started manually. [Security workflow](.github/workflows/security.yml)
 
-Do **not** open public issues for vulnerabilities. Use **Security → Report a vulnerability** on GitHub.
+- Gitleaks scans Git history for secrets.
+- `cargo-deny` checks RustSec advisories, licenses, dependency bans and package sources. Advisory failures are informational on pull requests. [Dependency policy](deny.toml)
+- GitHub CodeQL analyzes Rust, JavaScript/TypeScript and GitHub Actions workflows with the `security-extended` query suite.
+- Dependabot checks for Cargo and GitHub Actions updates weekly and npm updates monthly. [Dependabot configuration](.github/dependabot.yml)
 
-## Was automatisch geprüft wird
+## Verify a release
 
-- `cargo-deny`: RustSec-Advisories (wöchentlich + bei jedem Push), Lizenzen, Quellen
-- GitHub CodeQL (Rust, JavaScript, GitHub Actions), `security-extended`
-- Dependabot für Cargo, npm und GitHub Actions
-- Release-Binaries mit GitHub Build-Provenance; npm-Pakete mit `--provenance`
+The release workflow scans the staged CLI and GUI executables with ClamAV before publication. It attests the individual executables using GitHub build provenance and publishes npm packages with `--provenance`. [Release workflow](.github/workflows/release.yml)
 
-Binary prüfen: `gh attestation verify k-dirsize -R MarvKalani/k-lani-directorysize`
+Extract the release archive and run the appropriate command from the directory containing the executable. Substitute the GUI executable name to verify the desktop app. [GitHub CLI verification guide](https://cli.github.com/manual/gh_attestation_verify)
 
-## Sicherheitsrelevantes Verhalten des Tools
+```sh
+# Windows (PowerShell)
+gh attestation verify ./k-dirsize.exe --repo MarvKalani/k-lani-directorysize
 
-- Löschen geht standardmäßig in den Papierkorb; System-Wurzeln, `..`-Pfade und das Home-Verzeichnis sind gesperrt.
-- Archiv-Einträge, die mit `-` beginnen, werden als `./-name` an `tar`/`zip` übergeben; `tar` nutzt `--force-local` gegen Remote-Host-Parsing (`:`).
-- Unter Windows werden Dateien über `explorer.exe` statt `cmd /C start` geöffnet; Ordnerdialoge übergeben Pfade per Umgebungsvariable (`K_DIRSIZE_INIT_DIR`) bzw. `osascript`-`argv` ohne String-Interpolation.
-- TUI und `k-dirsize scan` neutralisieren Terminal-Steuerzeichen (C0/C1/ESC/OSC-52) und Unicode-Bidi-Overrides (`U+202E`) aus Dateinamen.
-- `k-dirsize mcp` ist standardmäßig read-only, begrenzt Nachrichten- und Batch-Größen, unterstützt `--root <DIR>`-Scoping und schützt `~/.ssh`, `~/.gnupg`, `~/.aws` sowie `~/.kube` vor `move_to_trash`.
+# Linux or macOS
+gh attestation verify ./k-dirsize --repo MarvKalani/k-lani-directorysize
+```
+
+Binary distributions include third-party notices in `THIRD-PARTY-LICENSES.txt` and Rust standard library notices in `RUST-STD-COPYRIGHT.html`. [Dependency register](docs/ABHAENGIGKEITEN.md)
+
+## File operations and input handling
+
+- The default delete action moves entries to the trash. Permanent deletion requires an explicit choice. Path checks protect filesystem roots, the user's home directory and designated system directories, and reject paths containing a parent-directory component (`..`).
+- When creating archives, names beginning with a hyphen are passed to `tar` or `zip` with a `./` prefix. On Linux, `tar` also receives `--force-local` so it treats archive paths containing a colon as local paths.
+- On Windows, the desktop app opens files by passing the path to Explorer. Folder pickers receive the initial path through an environment variable on Windows or an AppleScript argument when using `osascript` on macOS.
+- The terminal UI and the file tree printed by `k-dirsize scan` replace terminal control characters and Unicode bidirectional formatting controls in displayed names.
+- The MCP server starts in read-only mode. Use `--root <DIR>` to restrict its scope and `--allow-trash` to enable its trash action. It limits incoming messages to 1 MiB and batches to 32 requests. The trash action protects the user's home directory and the credential directories `.ssh`, `.gnupg`, `.aws` and `.kube` within it. [MCP guide](docs/MCP.md)

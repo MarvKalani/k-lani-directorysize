@@ -17,6 +17,7 @@ path = "src/main.rs"
 mac-app-store = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dirsize-core/mac-app-store"]
 
 [dependencies]
+dirsize-analysis = { path = "../analysis" }
 dirsize-core = { path = "../core" }
 dirsize-scanner = { path = "../scanner" }
 dirsize-viewmodel = { path = "../viewmodel" }
