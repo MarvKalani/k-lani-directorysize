@@ -824,7 +824,7 @@ impl DirectorySizeApp {
                         } else if cfg!(target_os = "macos") {
                             "Auto (macos-posix)"
                         } else if cfg!(windows) {
-                            "Auto (windows-find / NTFS-MFT)"
+                            "Auto (Windows / NTFS-MFT)"
                         } else {
                             "Auto (portable-std)"
                         };
@@ -832,6 +832,11 @@ impl DirectorySizeApp {
                         if cfg!(target_os = "linux") {
                             options.push((BackendKind::LinuxPosix, "linux-posix-statx"));
                             options.push((BackendKind::LinuxIoUring, "linux-io-uring-statx"));
+                        }
+                        #[cfg(windows)]
+                        {
+                            options.push((BackendKind::WindowsDirectory, "windows-nt-directory"));
+                            options.push((BackendKind::WindowsFind, "windows-findfirstfileex"));
                         }
                         options.push((BackendKind::Portable, "portable-std"));
                         for (kind, label) in options {

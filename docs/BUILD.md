@@ -15,6 +15,8 @@ k-dirsize bench ~ --compare-du          # benchmark against du
 
 `core` and `viewmodel` use only the Rust standard library, the scanner adds `libc`, the desktop app uses `eframe`/`egui`. Architecture notes (German): [ARCHITEKTUR.md](ARCHITEKTUR.md), [ABHAENGIGKEITEN.md](ABHAENGIGKEITEN.md).
 
+On Windows, Auto uses the NTFS Master File Table for full local drive scans when raw volume access is available. Folder scans and non-elevated runs use batched directory queries. The [Windows scan measurements](WINDOWS-PERFORMANCE.md) include commands for comparing the backends.
+
 ## macOS App Sandbox preview
 
 Run `bash scripts/macos-app-store-preview.sh` with the Rust toolchain on macOS. Open the app in `target/macos-app-store` and choose a folder with the native Browse dialog. The app can read and write folders chosen through that dialog during the current session. Settings and the action log stay in its sandbox container.

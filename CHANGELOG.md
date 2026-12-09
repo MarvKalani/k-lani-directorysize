@@ -5,8 +5,15 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 ## [Unreleased]
 
 ### Neu
+
 - **Update-Prüfung (GUI):** Einmal am Tag fragt die App bei `registry.npmjs.org` nach der neuesten Version; unten rechts erscheint dann „Update verfügbar: vX“. In den Einstellungen abschaltbar, Microsoft-Store- und Mac-App-Store-Versionen prüfen nicht
 - **Update mit einem Klick** für entpackte Windows- und Linux-Kopien: Das npm-Paket wird mit der dort veröffentlichten SHA-512-Prüfsumme verglichen, die Programmdateien werden ausgetauscht (die alten bleiben bis zum nächsten Start als `.old` liegen), dann startet die App mit dem offenen Ordner neu. Mit npm oder winget installierte Kopien zeigen den passenden Befehl, macOS verweist auf die Download-Seite
+- Top-Dateien lassen sich im ausgewählten Ordner nach Endung, Mindestgröße und Änderungsalter filtern und als CSV oder druckbares HTML speichern. Für Skripte und geplante Aufgaben gibt es `k-dirsize report`. [Bedienung und Ausbauplan](docs/ANALYSE-PLAN.md)
+- Die Windows-Desktop-App bietet unter Standardrechten „Als Administrator öffnen“ an. Der gewählte Pfad öffnet sich nach der Windows-Freigabe in einem eigenen Fenster. Bei ganzen lokalen NTFS-Laufwerken kann der automatische Scan dort die MFT direkt lesen.
+
+### Verbessert
+
+- Bekannte Dateiendungen benötigen beim Scannen keine temporäre Heap-Allokation mehr. Der NTFS-MFT-Scanner reserviert den Wurzelknoten beim Baumaufbau mit. Die Desktop-App verwendet die Speicherstatistik für die Statusleiste erneut, solange sich der Baum nicht ändert. Die [Windows-Messhistorie](docs/WINDOWS-PERFORMANCE.md#drei-optimierungen-am-9-dezember-2026) enthält die Vorher-Nachher-Messungen auf `C:\`.
 
 ## [0.1.2612091] – Windows-Scan mit 8 Threads, Kopfleiste, Versionsanzeige
 

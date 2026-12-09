@@ -362,6 +362,11 @@ impl DirectorySizeApp {
                     });
                 });
 
+                #[cfg(windows)]
+                if !self.running_as_admin {
+                    self.show_admin_scan_option(ui);
+                }
+
                 // Live-Scan-Fortschrittsbalken mit % (erscheint nur während aktivem Scan/Refresh)
                 if let Some((prog, elapsed)) = self.vm.active_scan_progress() {
                     ui.add_space(6.0);
@@ -433,6 +438,42 @@ impl DirectorySizeApp {
         if settings_changed {
             self.save_settings();
         }
+    }
+
+    #[cfg(windows)]
+    fn show_admin_scan_option(&mut self, ui: &mut egui::Ui) {
+        let (label, tip, hint, cancelled, failed) = match self.settings.lang {
+            Lang::De => (
+                "Als Administrator öffnen",
+                "Den Pfad in einem neuen Fenster mit Adminrechten scannen.",
+                "Mit Adminrechten kann der automatische Scan ganze lokale NTFS-Laufwerke deutlich schneller einlesen.",
+                "Adminstart abgebrochen.",
+                "Adminstart fehlgeschlagen.",
+            ),
+            Lang::En => (
+                "Open as administrator",
+                "Scan this path in a new window with administrator privileges.",
+                "With administrator privileges, automatic scans of entire local NTFS drives can be much faster.",
+                "Administrator launch cancelled.",
+                "Could not open administrator window.",
+            ),
+        };
+        ui.horizontal_wrapped(|ui| {
+            let input = self.path_input.trim();
+            if ui
+                .add_enabled(!input.is_empty(), egui::Button::new(label))
+                .on_hover_text(tip)
+                .clicked()
+            {
+                let path = path_complete::expand_home(input);
+                match windows_admin::open_scan(&path) {
+                    Ok(true) => {}
+                    Ok(false) => self.status_toast = Some((cancelled.into(), false)),
+                    Err(error) => self.status_toast = Some((format!("{failed} {error}"), true)),
+                }
+            }
+            ui.label(RichText::new(hint).color(self.palette.text_secondary));
+        });
     }
 
     /// Linke Navigations-Sidebar (wie TreeSize-Dark):
@@ -1153,8 +1194,7 @@ impl DirectorySizeApp {
                         if self.vm.store().is_some() {
                             ui.label(RichText::new("•").size(11.5).color(pal.text_muted));
                         }
-                        if let Some(store) = self.vm.store() {
-                            let mem = store.memory_stats();
+                        if let Some(mem) = self.vm.memory_stats() {
                             let proj_us =
                                 self.vm.last_projection_elapsed().as_secs_f64() * 1_000_000.0;
                             ui.label(

@@ -3,6 +3,7 @@ mod bench;
 use dirsize_core::json;
 #[cfg(feature = "mcp")]
 mod mcp;
+mod report;
 #[cfg(feature = "sync")]
 mod sync_cmd;
 mod tui;
@@ -22,6 +23,11 @@ enum DefaultLaunchMode {
 
 fn print_help() {
     use std::io::Write;
+    let backends = if cfg!(windows) {
+        "auto|windows-directory|windows-find|windows-mft|portable"
+    } else {
+        "auto|posix|io-uring|portable"
+    };
     let _ = writeln!(
         std::io::stdout(),
         "K-LANI DirectorySize (k-dirsize) v{} – Modulare Rust Engine, GUI & Interaktive TUI\n\
@@ -31,16 +37,19 @@ fn print_help() {
            k-dirsize -t | --tui [PFAD]        Erzwingt die interaktive Terminal-UI (TUI)\n\
            k-dirsize -g | --gui [PFAD]        Erzwingt die Desktop-GUI (k-dirsize-gui)\n\
            k-dirsize scan <PFAD> [OPTIONEN]   Statische Ausgabe (skript-/pipe-fähig)\n\
+           k-dirsize report <PFAD> --output <DATEI.csv|DATEI.html>\n\
+                       [--extension zip] [--min-mib N] [--min-age-days N] [--limit N]\n\
+                       [--logical] [--backend NAME]   Gefilterte Top-Dateien (Standard: 100)\n\
            k-dirsize log [--limit N]          Lösch- & Aktionsprotokoll anzeigen\n\
            k-dirsize sync QUELLE ZIEL [--mirror] [--dry-run] [--yes]\n\
                                               Ordner abgleichen (Vorschau, dann Rückfrage; ohne Gewähr)\n\
-           k-dirsize bench [PFAD] [OPTIONEN]  Reproduzierbare Benchmark-Suite (posix vs. io_uring vs. du)\n\
+           k-dirsize bench [PFAD] [OPTIONEN]  Reproduzierbare Scanner-Benchmarks\n\
            k-dirsize verify                   Vollständige KPI-1..5 Abnahmeprüfung (PASS/FAIL)\n\
            k-dirsize mcp [--allow-trash] [--root <DIR>]\n\
                                               MCP-Server (stdio) für KI-Agenten; nur lesend, außer --allow-trash\n\
          \n\
          OPTIONEN FÜR -t / scan:\n\
-           --backend <auto|posix|io-uring|portable>  Scanner-Backend wählen (Standard: auto)\n\
+           --backend <{backends}>  Scanner-Backend wählen (Standard: auto)\n\
            --threads <N>                             Worker-Threads (Standard: auto)\n\
            --depth <N>                               Aufklapptiefe für scan (Standard: 2)\n\
            --top <N>                                 Max. angezeigte Zeilen für scan (Standard: 30)\n\
@@ -50,6 +59,7 @@ fn print_help() {
            --show-errors                             Übersprungene Pfade / Zugriffsfehler ausgeben\n\
          \n\
          OPTIONEN FÜR bench:\n\
+           --backend <{backends}>  Ein einzelnes Scanner-Backend messen\n\
            --synthetic-files <N>                     Dateianzahl ohne PFAD (Standard: 50000)\n\
            --runs <N>                                Wiederholungen (Standard: 3)\n\
            --threads <N>                             Worker-Threads (Standard: auto)\n\
@@ -327,6 +337,7 @@ fn main() -> ExitCode {
             "scan" => {
                 return run_or_fail(cmd_scan(&args[1..]));
             }
+            "report" => return run_or_fail(report::run(&args[1..], cli_is_de())),
             #[cfg(feature = "mcp")]
             "mcp" => {
                 if is_stdin_tty() {
@@ -678,6 +689,7 @@ fn cmd_log(args: &[String]) -> Result<(), String> {
 
 fn cmd_bench(args: &[String]) -> Result<(), String> {
     let mut path: Option<PathBuf> = None;
+    let mut backend = None;
     let mut synthetic_files = 50_000usize;
     let mut runs = 3usize;
     let mut threads = 0usize;
@@ -686,6 +698,14 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--backend" => {
+                i += 1;
+                let value = args.get(i).ok_or("--backend erwartet einen Wert")?;
+                backend = Some(
+                    BackendKind::parse(value)
+                        .ok_or_else(|| format!("unbekanntes Backend: {value}"))?,
+                );
+            }
             "--synthetic-files" => {
                 i += 1;
                 synthetic_files = args
@@ -719,5 +739,5 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    bench::run_bench(path, synthetic_files, runs, threads, compare_du)
+    bench::run_bench(path, synthetic_files, runs, threads, compare_du, backend)
 }

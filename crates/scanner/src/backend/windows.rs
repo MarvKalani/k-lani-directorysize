@@ -1,4 +1,4 @@
-//! Native Windows backend: `FindFirstFileExW(FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH)`.
+//! Native Windows directory enumeration. The Win32 fallback uses a large fetch buffer.
 //!
 //! The directory listing already carries size, timestamps and attributes of every entry, so this
 //! backend never opens a file. The portable `std::fs` backend calls `symlink_metadata` per entry,
@@ -8,7 +8,12 @@
 use crate::backend::{BatchEntry, DirBatch, FsBackend, RootMeta, WorkerScanner};
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Component, Path, Prefix};
+
+mod mft;
+mod query;
+pub(crate) use mft::scan as scan_mft;
+pub use query::WindowsQueryBackend;
 
 const FIND_EX_INFO_BASIC: i32 = 1;
 const FIND_EX_SEARCH_NAME_MATCH: i32 = 0;
@@ -74,9 +79,13 @@ extern "system" {
 
 /// `C:\…` → `b'C'` (also behind a `\\?\` prefix); `None` for UNC paths.
 pub(crate) fn drive_letter_upper(path: &Path) -> Option<u8> {
-    let s = path.to_str()?;
-    let b = s.strip_prefix(r"\\?\").unwrap_or(s).as_bytes();
-    (b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic()).then(|| b[0].to_ascii_uppercase())
+    let Component::Prefix(prefix) = path.components().next()? else {
+        return None;
+    };
+    match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(letter.to_ascii_uppercase()),
+        _ => None,
+    }
 }
 
 /// Volume id for the "stay on one drive" rule (drive letter; 0 for UNC shares).
@@ -164,65 +173,65 @@ fn search_pattern(dir: &Path, out: &mut Vec<u16>) {
 }
 
 fn filetime_to_unix(ft: FileTime) -> i64 {
-    let ticks = ((ft.high as u64) << 32) | ft.low as u64;
+    ticks_to_unix((u64::from(ft.high) << 32) | u64::from(ft.low))
+}
+
+fn ticks_to_unix(ticks: u64) -> i64 {
     if ticks == 0 {
         return 0;
     }
     (ticks / 10_000_000) as i64 - FILETIME_UNIX_OFFSET_SECS
 }
 
-impl WindowsWorker {
-    fn push_entry(&mut self, data: &Win32FindDataW, dev: u64, out: &mut DirBatch) {
-        let len = data
-            .file_name
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(data.file_name.len());
-        let name = &data.file_name[..len];
-        // Skip `.` and `..`
-        if name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16] {
-            return;
-        }
-        self.name.clear();
-        self.name
-            .extend(char::decode_utf16(name.iter().copied()).map(|r| r.unwrap_or('\u{FFFD}')));
+struct DirectoryEntry {
+    attrs: u32,
+    tag: u32,
+    logical: u64,
+    allocated: u64,
+    mtime_secs: i64,
+}
 
-        let attrs = data.file_attributes;
-        let reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-        // Same rule as `std::fs::FileType::is_symlink` on Windows: symlinks and junctions /
-        // volume mount points are links (never followed); other reparse points (OneDrive
-        // placeholders, dedup) are ordinary files and folders.
-        let is_symlink = reparse
-            && matches!(
-                data.reserved0,
-                IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT
-            );
-        let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0 && !is_symlink;
-        let size = ((data.file_size_high as u64) << 32) | data.file_size_low as u64;
-        let logical = if is_dir { 0 } else { size };
-        let allocated = if attrs & CLOUD_ONLY != 0 {
-            0
-        } else {
-            round_up_cluster(logical, self.cluster)
-        };
-
-        out.push(
-            self.name.as_bytes(),
-            BatchEntry {
-                name_offset: 0,
-                name_len: 0,
-                is_dir,
-                is_symlink,
-                has_error: false,
-                logical_size: logical,
-                allocated_size: allocated,
-                mtime_secs: filetime_to_unix(data.last_write_time),
-                dev,
-                ino: 0,
-                nlink: 1,
-            },
-        );
+fn push_entry(
+    out: &mut DirBatch,
+    utf8: &mut String,
+    name: &[u16],
+    entry: DirectoryEntry,
+    dev: u64,
+) {
+    if name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16] {
+        return;
     }
+    utf8.clear();
+    utf8.extend(char::decode_utf16(name.iter().copied()).map(|r| r.unwrap_or('\u{FFFD}')));
+
+    // Symlinks and junctions (including volume mounts) are listed without following them.
+    // Other reparse points, such as OneDrive placeholders, remain normal files and folders.
+    let is_symlink = entry.attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && matches!(
+            entry.tag,
+            IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT
+        );
+    let is_dir = entry.attrs & FILE_ATTRIBUTE_DIRECTORY != 0 && !is_symlink;
+    out.push(
+        utf8.as_bytes(),
+        BatchEntry {
+            name_offset: 0,
+            name_len: 0,
+            is_dir,
+            is_symlink,
+            has_error: false,
+            logical_size: if is_dir { 0 } else { entry.logical },
+            allocated_size: if is_dir || entry.attrs & CLOUD_ONLY != 0 {
+                0
+            } else {
+                entry.allocated
+            },
+            mtime_secs: entry.mtime_secs,
+            dev,
+            ino: 0,
+            nlink: 1,
+        },
+    );
 }
 
 impl WorkerScanner for WindowsWorker {
@@ -261,7 +270,25 @@ impl WorkerScanner for WindowsWorker {
             return;
         }
         loop {
-            self.push_entry(&data, dev, out);
+            let end = data
+                .file_name
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(data.file_name.len());
+            let logical = (u64::from(data.file_size_high) << 32) | u64::from(data.file_size_low);
+            push_entry(
+                out,
+                &mut self.name,
+                &data.file_name[..end],
+                DirectoryEntry {
+                    attrs: data.file_attributes,
+                    tag: data.reserved0,
+                    logical,
+                    allocated: round_up_cluster(logical, self.cluster),
+                    mtime_secs: filetime_to_unix(data.last_write_time),
+                },
+                dev,
+            );
             // SAFETY: valid handle from FindFirstFileExW, closed below.
             if unsafe { FindNextFileW(handle, &mut data) } == 0 {
                 let code = unsafe { GetLastError() };
@@ -280,106 +307,9 @@ impl WorkerScanner for WindowsWorker {
     }
 }
 
-/// Whole-drive scans as administrator: read the NTFS master file table in one sequential pass
-/// (seconds for millions of files). `None` without admin rights, on other file systems, for
-/// folders below the drive root, or on any read problem: the caller then lists folder by folder.
-pub(crate) fn try_mft_scan(
-    path: &Path,
-    progress: &crate::ScanProgress,
-) -> Option<dirsize_core::TreeStore> {
-    use std::os::windows::fs::OpenOptionsExt;
-    let drive = drive_letter_upper(path)?;
-    let s = path.to_str()?;
-    let rest = s.strip_prefix(r"\\?\").unwrap_or(s);
-    if !(rest.len() == 2 || (rest.len() == 3 && rest.ends_with(['\\', '/']))) {
-        return None;
-    }
-    // Opening the raw volume only works with administrator rights.
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(0x7) // read | write | delete: the drive stays fully usable
-        .open(format!(r"\\.\{}:", drive as char))
-        .ok()?;
-    let mut vol = AlignedVolume {
-        file,
-        bounce: Vec::new(),
-    };
-    crate::ntfs::scan_volume(
-        &mut vol,
-        path.to_path_buf(),
-        crate::ntfs::ROOT_FRN,
-        u64::from(drive),
-        progress,
-    )
-    .ok()
-}
-
-/// Raw volume handles are unbuffered: every read must start and end on a sector boundary and
-/// go into a sector-aligned buffer. Reads through a 4096-aligned bounce buffer (covers 512-byte
-/// and 4K-sector disks) and copies out the requested part.
-struct AlignedVolume {
-    file: std::fs::File,
-    bounce: Vec<u8>,
-}
-
-const VOLUME_ALIGN: u64 = 4096;
-
-impl crate::ntfs::ReadAt for AlignedVolume {
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> bool {
-        use std::io::{Read, Seek, SeekFrom};
-        let start = offset - offset % VOLUME_ALIGN;
-        let Some(end) = offset
-            .checked_add(buf.len() as u64)
-            .map(|e| e.div_ceil(VOLUME_ALIGN) * VOLUME_ALIGN)
-        else {
-            return false;
-        };
-        let len = (end - start) as usize;
-        let need = len + VOLUME_ALIGN as usize;
-        if self.bounce.len() < need {
-            self.bounce = vec![0u8; need];
-        }
-        let pad = self.bounce.as_ptr().align_offset(VOLUME_ALIGN as usize);
-        let Some(window) = self.bounce.get_mut(pad..pad + len) else {
-            return false;
-        };
-        if self.file.seek(SeekFrom::Start(start)).is_err() || self.file.read_exact(window).is_err()
-        {
-            return false;
-        }
-        let skip = (offset - start) as usize;
-        buf.copy_from_slice(&window[skip..skip + buf.len()]);
-        true
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn aligned_volume_reads_unaligned_ranges() {
-        use crate::ntfs::ReadAt;
-        let p = std::env::temp_dir().join(format!("k-dirsize-align-{}", std::process::id()));
-        let data: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
-        std::fs::write(&p, &data).unwrap();
-        let mut v = AlignedVolume {
-            file: std::fs::File::open(&p).unwrap(),
-            bounce: Vec::new(),
-        };
-        for (off, len) in [
-            (0usize, 512usize),
-            (100, 1000),
-            (4095, 2),
-            (8192, 4096),
-            (5000, 9000),
-        ] {
-            let mut b = vec![0u8; len];
-            assert!(v.read_at(off as u64, &mut b));
-            assert_eq!(b, data[off..off + len]);
-        }
-        let _ = std::fs::remove_file(&p);
-    }
 
     #[test]
     fn pattern_and_filetime() {

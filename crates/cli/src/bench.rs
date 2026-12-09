@@ -148,6 +148,7 @@ pub fn run_bench(
     runs: usize,
     threads: usize,
     compare_du: bool,
+    backend: Option<BackendKind>,
 ) -> Result<(), String> {
     let runs = runs.max(1);
     let mut cleanup_dir: Option<PathBuf> = None;
@@ -171,7 +172,7 @@ pub fn run_bench(
         tmp
     };
 
-    let result = run_bench_on_path(&scan_root, runs, threads, compare_du);
+    let result = run_bench_on_path(&scan_root, runs, threads, compare_du, backend);
     if let Some(dir) = cleanup_dir {
         let _ = fs::remove_dir_all(dir);
     }
@@ -183,33 +184,39 @@ fn run_bench_on_path(
     runs: usize,
     threads: usize,
     compare_du: bool,
+    backend: Option<BackendKind>,
 ) -> Result<(), String> {
     println!("=== K-LANI DirectorySize Benchmark ===");
     println!("Pfad:              {}", scan_root.display());
     println!("Durchläufe:        {runs} (best & median)");
-    println!(
-        "io_uring Support:  {}",
-        if io_uring_available() {
-            "JA"
-        } else {
-            "NEIN (Fallback auf posix)"
-        }
-    );
+    if cfg!(target_os = "linux") {
+        println!(
+            "io_uring Support:  {}",
+            if io_uring_available() {
+                "JA"
+            } else {
+                "NEIN (Fallback auf posix)"
+            }
+        );
+    }
     println!();
 
-    let backends: Vec<(&str, BackendKind)> = if cfg!(target_os = "linux") {
+    let backends = if let Some(kind) = backend {
+        vec![kind]
+    } else if cfg!(target_os = "linux") {
         vec![
-            ("linux-posix", BackendKind::LinuxPosix),
-            ("linux-io-uring", BackendKind::LinuxIoUring),
-            ("portable-std", BackendKind::Portable),
+            BackendKind::LinuxPosix,
+            BackendKind::LinuxIoUring,
+            BackendKind::Portable,
         ]
     } else if cfg!(target_os = "macos") {
-        vec![
-            ("macos-posix", BackendKind::Auto),
-            ("portable-std", BackendKind::Portable),
-        ]
+        vec![BackendKind::Auto, BackendKind::Portable]
     } else {
-        vec![("portable-std", BackendKind::Portable)]
+        #[cfg(windows)]
+        let defaults = vec![BackendKind::Auto, BackendKind::WindowsFind];
+        #[cfg(not(windows))]
+        let defaults = vec![BackendKind::Portable];
+        defaults
     };
 
     println!(
@@ -222,10 +229,10 @@ fn run_bench_on_path(
     let mut last_store = None;
     let mut baseline_allocated: Option<u64> = None;
 
-    for (label, kind) in &backends {
+    for kind in backends {
         let opts = ScanOptions {
             threads,
-            backend: *kind,
+            backend: kind,
             estimated_nodes: 65_536,
             ..ScanOptions::default()
         };
@@ -256,7 +263,7 @@ fn run_bench_on_path(
 
         println!(
             "{:<22} {:>10.2} {:>10.2} {:>13.0} {:>10.1} {:>14}",
-            format!("{} ({}T)", label, res.threads_used),
+            format!("{} ({}T)", res.backend_name, res.threads_used),
             best_ms,
             med_ms,
             eps,

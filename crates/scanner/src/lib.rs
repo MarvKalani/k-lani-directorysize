@@ -18,6 +18,12 @@ pub enum BackendKind {
     Auto,
     LinuxPosix,
     LinuxIoUring,
+    #[cfg(windows)]
+    WindowsDirectory,
+    #[cfg(windows)]
+    WindowsFind,
+    #[cfg(windows)]
+    WindowsMft,
     Portable,
 }
 
@@ -27,6 +33,12 @@ impl BackendKind {
             "auto" => Some(Self::Auto),
             "posix" | "statx" | "linux-posix" => Some(Self::LinuxPosix),
             "io-uring" | "iouring" | "uring" => Some(Self::LinuxIoUring),
+            #[cfg(windows)]
+            "windows-directory" => Some(Self::WindowsDirectory),
+            #[cfg(windows)]
+            "windows-find" => Some(Self::WindowsFind),
+            #[cfg(windows)]
+            "windows-mft" => Some(Self::WindowsMft),
             "portable" | "std" => Some(Self::Portable),
             _ => None,
         }
@@ -298,11 +310,11 @@ pub fn resolve_backend(kind: BackendKind) -> Arc<dyn FsBackend> {
         BackendKind::Portable => Arc::new(backend::portable::PortableStdBackend),
     }
 
-    // Windows: native `FindFirstFileExW` listing (no per-file open), `portable` stays selectable.
     #[cfg(windows)]
     match kind {
         BackendKind::Portable => Arc::new(backend::portable::PortableStdBackend),
-        _ => Arc::new(backend::windows::WindowsFindBackend),
+        BackendKind::WindowsFind => Arc::new(backend::windows::WindowsFindBackend),
+        _ => Arc::new(backend::windows::WindowsQueryBackend),
     }
 
     // macOS: `open` + `readdir` + `fstatat` direkt; `portable` bleibt wählbar.
@@ -455,20 +467,23 @@ pub fn scan_path_with_progress(
         }
         _ => path,
     };
-    // Windows, whole drive, run as administrator: NTFS master file table instead of listing.
     #[cfg(windows)]
-    if options.backend == BackendKind::Auto {
-        if let Some(store) = backend::windows::try_mft_scan(path, &progress) {
-            progress.finished.store(true, Ordering::Release);
-            return Ok(ScanResult {
-                store,
-                backend_name: "windows-ntfs-mft",
-                threads_used: 1,
-                elapsed: started.elapsed(),
-                errors: 0,
-                error_samples: Vec::new(),
-                denied_dirs: Vec::new(),
-            });
+    if matches!(options.backend, BackendKind::Auto | BackendKind::WindowsMft) {
+        match backend::windows::scan_mft(path, &progress, &options.exclude) {
+            Ok(store) => {
+                progress.finished.store(true, Ordering::Release);
+                return Ok(ScanResult {
+                    store,
+                    backend_name: "windows-ntfs-mft",
+                    threads_used: 1,
+                    elapsed: started.elapsed(),
+                    errors: 0,
+                    error_samples: Vec::new(),
+                    denied_dirs: Vec::new(),
+                });
+            }
+            Err(error) if options.backend == BackendKind::WindowsMft => return Err(error),
+            Err(_) => {}
         }
         // Counters may hold a partial read: start over for the folder-by-folder scan.
         for c in [
@@ -494,12 +509,15 @@ pub fn scan_path_with_progress(
         auto_threads()
     };
 
-    let store = Arc::new(Mutex::new(TreeStore::with_capacity(
+    let tree = TreeStore::with_capacity(
         path.to_path_buf(),
         root_meta.allocated_size,
         root_meta.mtime_secs,
         options.estimated_nodes,
-    )));
+    );
+    let mut slots = SlotTable::default();
+    slots.set(0, NodeId::ROOT);
+    let store = Arc::new(Mutex::new((tree, slots)));
     let error_samples = Arc::new(Mutex::new(Vec::<ScanErrorEntry>::new()));
     let denied = Arc::new(Mutex::new(Vec::<DeniedDir>::new()));
     let exclude = Arc::clone(&options.exclude);
@@ -507,8 +525,6 @@ pub fn scan_path_with_progress(
     let mut init_queue = VecDeque::with_capacity(256);
     init_queue.push_back((0u32, path.to_path_buf()));
     let next_slot = Arc::new(AtomicU32::new(1));
-    let slots = Arc::new(Mutex::new(SlotTable::default()));
-    slots.lock().unwrap().set(0, NodeId::ROOT);
 
     let work = Arc::new((
         Mutex::new(WorkQueueState {
@@ -528,7 +544,8 @@ pub fn scan_path_with_progress(
         let mut batch = DirBatch::with_capacity(256);
         let mut local_queue = VecDeque::with_capacity(256);
         local_queue.push_back((NodeId::ROOT, path.to_path_buf()));
-        let mut st = store.lock().unwrap();
+        let mut locked = store.lock().unwrap();
+        let st = &mut locked.0;
 
         while let Some((dir_id, dir_path)) = local_queue.pop_front() {
             if !progress.wait_while_paused() {
@@ -555,15 +572,8 @@ pub fn scan_path_with_progress(
                 }
             }
             let prev_len = local_queue.len();
-            commit_batch(
-                &mut st,
-                dir_id,
-                &dir_path,
-                &batch,
-                &progress,
-                &mut local_queue,
-            );
-            progress.maybe_snapshot(&st);
+            commit_batch(st, dir_id, &dir_path, &batch, &progress, &mut local_queue);
+            progress.maybe_snapshot(st);
             let added_dirs = (local_queue.len() - prev_len) as u64;
             if added_dirs > 0 {
                 progress
@@ -572,7 +582,6 @@ pub fn scan_path_with_progress(
             }
             progress.dirs_completed.fetch_add(1, Ordering::Relaxed);
         }
-        drop(st);
     } else {
         let mut handles = Vec::with_capacity(threads);
         for _ in 0..threads {
@@ -581,7 +590,6 @@ pub fn scan_path_with_progress(
             let store_ref = Arc::clone(&store);
             let progress_ref = Arc::clone(&progress);
             let errors_ref = Arc::clone(&error_samples);
-            let slots_ref = Arc::clone(&slots);
             let denied_ref = Arc::clone(&denied);
             let exclude_ref = Arc::clone(&exclude);
             let next_slot_ref = Arc::clone(&next_slot);
@@ -671,11 +679,10 @@ pub fn scan_path_with_progress(
                     // Ein einzelner ultrakurzer Lock-Commit pro ganzem Verzeichnis
                     child_dirs.clear();
                     {
-                        let mut st = store_ref.lock().unwrap();
-                        let mut tbl = slots_ref.lock().unwrap();
+                        let (st, tbl) = &mut *store_ref.lock().unwrap();
                         commit_slot(
-                            &mut st,
-                            &mut tbl,
+                            st,
+                            tbl,
                             slot,
                             dir_path,
                             &mut batch,
@@ -683,7 +690,7 @@ pub fn scan_path_with_progress(
                             &next_slot_ref,
                             &mut child_dirs,
                         );
-                        progress_ref.maybe_snapshot(&st);
+                        progress_ref.maybe_snapshot(st);
                     }
 
                     // Entdeckte Unterverzeichnisse einreihen & Worker-Status aktualisieren
@@ -723,8 +730,8 @@ pub fn scan_path_with_progress(
     }
 
     progress.finished.store(true, Ordering::Release);
-    let final_store = Arc::try_unwrap(store)
-        .expect("alle Scanner-Worker beendet")
+    let (final_store, _) = Arc::try_unwrap(store)
+        .unwrap_or_else(|_| panic!("alle Scanner-Worker müssen beendet sein"))
         .into_inner()
         .unwrap();
 

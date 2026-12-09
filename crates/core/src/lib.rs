@@ -9,6 +9,7 @@ pub mod json;
 pub mod mc_tools;
 pub mod nav;
 pub mod preview;
+pub mod report;
 pub mod sync;
 pub mod update;
 

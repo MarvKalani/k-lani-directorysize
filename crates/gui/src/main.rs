@@ -25,6 +25,8 @@ mod ui_secondary;
 mod ui_settings;
 mod ui_update;
 mod updater;
+#[cfg(windows)]
+mod windows_admin;
 mod zoom;
 
 use ui_editor::{EditorLayoutCache, GuiEditorModal};
@@ -185,6 +187,8 @@ struct GuiSearchModal {
 }
 
 struct DirectorySizeApp {
+    #[cfg(windows)]
+    running_as_admin: bool,
     vm: ViewModel,
     settings: AppSettings,
     path_input: String,
@@ -211,6 +215,8 @@ struct DirectorySizeApp {
     multi_selected: HashSet<NodeId>,
     selection_anchor: Option<NodeId>,
     lists_cache: ListsCache,
+    top_filter: dirsize_core::report::FileFilter,
+    top_filter_input: dirsize_core::report::FileFilter,
     log_entries: Vec<ActionLogEntry>,
     log_dirty: bool,
     last_scan: Option<ScanTelemetry>,
@@ -301,6 +307,8 @@ impl DirectorySizeApp {
         };
 
         let mut app = Self {
+            #[cfg(windows)]
+            running_as_admin: windows_admin::is_admin(),
             vm,
             settings,
             path_input: if platform::MAC_APP_STORE {
@@ -324,6 +332,8 @@ impl DirectorySizeApp {
             multi_selected: HashSet::new(),
             selection_anchor: None,
             lists_cache: ListsCache::default(),
+            top_filter: Default::default(),
+            top_filter_input: Default::default(),
             log_entries: Vec::new(),
             log_dirty: true,
             last_scan: None,
@@ -391,7 +401,7 @@ impl DirectorySizeApp {
         }
 
         let by_alloc = size_mode == SizeMode::Allocated;
-        self.lists_cache.top_files = store.top_files_in_subtree(focus_dir, 100, by_alloc);
+        self.lists_cache.top_files = self.top_filter.largest(store, focus_dir, 100, by_alloc);
         self.lists_cache.extensions = store.extensions_in_subtree(focus_dir, 40, by_alloc);
         self.lists_cache.generation = gen;
         self.lists_cache.focus_dir = Some(focus_dir);
@@ -412,6 +422,7 @@ impl DirectorySizeApp {
                     denied_dirs,
                 }) => {
                     // Shown live: keep where the user went during the scan.
+                    self.lists_cache = ListsCache::default();
                     if self.vm.last_scan_was_live() {
                         self.ensure_valid_nav_dir();
                     } else {
@@ -494,7 +505,12 @@ impl DirectorySizeApp {
         }
 
         if self.vm.is_busy() {
-            ctx.request_repaint_after(Duration::from_millis(33));
+            let interval_ms = if cfg!(windows) && self.vm.is_live_partial() {
+                100
+            } else {
+                33
+            };
+            ctx.request_repaint_after(Duration::from_millis(interval_ms));
         }
     }
 

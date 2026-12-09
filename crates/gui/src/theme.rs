@@ -169,6 +169,14 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) -> Palette {
         Visuals::light()
     };
 
+    // At fractional Windows zoom levels, prefer pixel-aligned, hinted glyphs.
+    // Egui applies grayscale coverage, so fractional glyph offsets soften vertical stems.
+    #[cfg(windows)]
+    {
+        visuals.text_options.font_hinting = true;
+        visuals.text_options.subpixel_binning = false;
+    }
+
     visuals.panel_fill = pal.bg_panel;
     visuals.window_fill = pal.bg_panel;
     visuals.extreme_bg_color = pal.bg_base;

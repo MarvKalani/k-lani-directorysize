@@ -8,10 +8,9 @@
 //! caller falls back to the normal folder-by-folder scan.
 
 use crate::ScanProgress;
-use dirsize_core::{EntrySpec, NodeId, TreeStore};
+use dirsize_core::{exclude::ExcludeSet, EntrySpec, NodeId, TreeStore};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 /// Random read access to a volume (or a volume image).
 pub trait ReadAt {
@@ -36,6 +35,171 @@ const FRN_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
 const FILETIME_UNIX_OFFSET_SECS: i64 = 11_644_473_600;
 /// Read this much of the MFT at once (a multiple of every record and sector size).
 const CHUNK_BYTES: usize = 4 << 20;
+const PAGE_SIZE: usize = 4096;
+const NO_LINK: u32 = u32::MAX;
+
+#[repr(C, align(4096))]
+struct Page([u8; PAGE_SIZE]);
+
+struct ChunkBuffer(Box<[std::mem::MaybeUninit<Page>]>);
+
+impl ChunkBuffer {
+    fn new(len: usize) -> Self {
+        Self(Box::<[Page]>::new_zeroed_slice(len / PAGE_SIZE))
+    }
+
+    fn bytes(&mut self, len: usize) -> &mut [u8] {
+        assert!(len <= self.0.len() * PAGE_SIZE);
+        // SAFETY: the allocation starts zeroed and each Page occupies 4096 contiguous bytes.
+        unsafe { std::slice::from_raw_parts_mut(self.0.as_mut_ptr().cast::<u8>(), len) }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MftChunk {
+    first_record: u64,
+    offset: u64,
+    len: usize,
+}
+
+struct MftReadPlan {
+    chunks: Vec<MftChunk>,
+    buffer_len: usize,
+}
+
+type VisitChunk<'a> = dyn FnMut(u64, &mut [u8]) -> Result<(), String> + 'a;
+
+impl MftReadPlan {
+    fn new(layout: &MftLayout, total_records: u64) -> Result<Self, String> {
+        let record_size = layout.geometry.record_size as u64;
+        let buffer_len =
+            (layout.valid_bytes.min(CHUNK_BYTES as u64) as usize).next_multiple_of(PAGE_SIZE);
+        let records_per_chunk = (buffer_len as u64) / record_size;
+        let mut chunks = Vec::new();
+        let mut first_record = 0u64;
+        for &(lcn, clusters) in &layout.runs {
+            if first_record == total_records {
+                break;
+            }
+            let run_bytes = clusters
+                .checked_mul(layout.geometry.cluster)
+                .ok_or("bad MFT extent length")?;
+            if !run_bytes.is_multiple_of(record_size) {
+                return Err("MFT record crosses an extent".into());
+            }
+            let records = (run_bytes / record_size).min(total_records - first_record);
+            if let Some(lcn) = lcn {
+                let base = lcn
+                    .checked_mul(layout.geometry.cluster)
+                    .ok_or("bad MFT extent")?;
+                base.checked_add(records * record_size)
+                    .ok_or("bad MFT extent end")?;
+                chunks
+                    .try_reserve(records.div_ceil(records_per_chunk) as usize)
+                    .map_err(|_| "MFT read plan is too large")?;
+                for start in (0..records).step_by(records_per_chunk as usize) {
+                    chunks.push(MftChunk {
+                        first_record: first_record + start,
+                        offset: base + start * record_size,
+                        len: ((records - start).min(records_per_chunk) * record_size) as usize,
+                    });
+                }
+            }
+            first_record += records;
+        }
+        if first_record != total_records {
+            return Err("MFT extent map does not cover the initialized records".into());
+        }
+        Ok(Self { chunks, buffer_len })
+    }
+
+    fn read_chunk<R: ReadAt>(
+        vol: &mut R,
+        chunk: MftChunk,
+        buffer: &mut ChunkBuffer,
+    ) -> Result<(), String> {
+        if vol.read_at(chunk.offset, buffer.bytes(chunk.len)) {
+            Ok(())
+        } else {
+            Err("MFT read error".into())
+        }
+    }
+
+    /// Returns true if the scan was cancelled before the final chunk.
+    fn read<R: ReadAt>(
+        &self,
+        vol: &mut R,
+        progress: &ScanProgress,
+        visit: &mut VisitChunk<'_>,
+    ) -> Result<bool, String> {
+        let mut buffer = ChunkBuffer::new(self.buffer_len);
+        for &chunk in &self.chunks {
+            if !progress.wait_while_paused() {
+                return Ok(true);
+            }
+            Self::read_chunk(vol, chunk, &mut buffer)?;
+            visit(chunk.first_record, buffer.bytes(chunk.len))?;
+        }
+        Ok(false)
+    }
+
+    #[cfg(windows)]
+    fn read_ahead<R: ReadAt + Send>(
+        &self,
+        vol: &mut R,
+        progress: &ScanProgress,
+        visit: &mut VisitChunk<'_>,
+    ) -> Result<bool, String> {
+        use std::{sync::mpsc::sync_channel, thread};
+        if self.chunks.is_empty() || !progress.wait_while_paused() {
+            return Ok(progress.cancelled.load(Ordering::Relaxed));
+        }
+        thread::scope(|scope| {
+            // Two aligned buffers move between the reader and parser. While one is being
+            // parsed the other can be read. Dropping either channel wakes the reader on exit.
+            let (free_tx, free_rx) = sync_channel(2);
+            for _ in 0..2 {
+                assert!(free_tx.send(ChunkBuffer::new(self.buffer_len)).is_ok());
+            }
+            let (ready_tx, ready_rx) = sync_channel(1);
+            let reader = scope.spawn(move || {
+                for &chunk in &self.chunks {
+                    let Ok(mut buffer) = free_rx.recv() else {
+                        return Ok(true);
+                    };
+                    if progress.cancelled.load(Ordering::Relaxed) {
+                        return Ok(true);
+                    }
+                    Self::read_chunk(vol, chunk, &mut buffer)?;
+                    if ready_tx.send((chunk, buffer)).is_err() {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            });
+            let parsed = (|| -> Result<bool, String> {
+                for (chunk, mut buffer) in &ready_rx {
+                    if !progress.wait_while_paused() {
+                        return Ok(true);
+                    }
+                    visit(chunk.first_record, buffer.bytes(chunk.len))?;
+                    let _ = free_tx.send(buffer);
+                }
+                Ok(false)
+            })();
+            drop(ready_rx);
+            drop(free_tx);
+            let read = reader
+                .join()
+                .unwrap_or_else(|_| Err("MFT reader failed".into()));
+            if parsed? {
+                Ok(true)
+            } else {
+                read
+            }
+        })
+    }
+}
 
 const ATTR_STANDARD_INFORMATION: u32 = 0x10;
 const ATTR_ATTRIBUTE_LIST: u32 = 0x20;
@@ -43,6 +207,7 @@ const ATTR_FILE_NAME: u32 = 0x30;
 const ATTR_DATA: u32 = 0x80;
 const ATTR_REPARSE_POINT: u32 = 0xC0;
 const ATTR_END: u32 = 0xFFFF_FFFF;
+const MAX_ATTRIBUTE_LIST_BYTES: u64 = 256 << 10;
 const RECORD_IN_USE: u16 = 0x0001;
 const RECORD_IS_DIRECTORY: u16 = 0x0002;
 const REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
@@ -53,6 +218,12 @@ pub struct Geometry {
     pub cluster: u64,
     pub record_size: usize,
     pub mft_lcn: u64,
+}
+
+pub(crate) struct MftLayout {
+    pub geometry: Geometry,
+    pub valid_bytes: u64,
+    pub runs: Vec<(Option<u64>, u64)>,
 }
 
 fn u16_at(b: &[u8], o: usize) -> Option<u16> {
@@ -135,7 +306,7 @@ pub fn apply_fixup(rec: &mut [u8]) -> bool {
 
 /// Iterates the attributes of a record: `(type, attribute bytes)`.
 fn attributes(rec: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
-    let mut off = u16_at(rec, 20).map_or(usize::MAX, usize::from);
+    let mut off = usize::from(u16_at(rec, 20).unwrap_or(u16::MAX));
     std::iter::from_fn(move || {
         let ty = u32_at(rec, off)?;
         if ty == ATTR_END {
@@ -164,12 +335,16 @@ fn resident_value(attr: &[u8]) -> Option<&[u8]> {
 /// Data runs of a non-resident attribute: `(lcn, clusters)`, `lcn = None` for sparse holes.
 fn data_runs(attr: &[u8]) -> Option<Vec<(Option<u64>, u64)>> {
     let off = usize::from(u16_at(attr, 32)?);
+    if off < 64 {
+        return None;
+    }
     let data = attr.get(off..)?;
     let mut runs = Vec::new();
     let (mut i, mut lcn) = (0usize, 0i64);
-    while let Some(&header) = data.get(i) {
+    loop {
+        let header = *data.get(i)?;
         if header == 0 {
-            break;
+            return Some(runs);
         }
         i += 1;
         let (len_n, off_n) = ((header & 0x0F) as usize, (header >> 4) as usize);
@@ -181,6 +356,9 @@ fn data_runs(attr: &[u8]) -> Option<Vec<(Option<u64>, u64)>> {
             .iter()
             .rev()
             .fold(0u64, |a, &b| (a << 8) | u64::from(b));
+        if count == 0 {
+            return None;
+        }
         i += len_n + off_n;
         if off_n == 0 {
             runs.push((None, count));
@@ -197,40 +375,39 @@ fn data_runs(attr: &[u8]) -> Option<Vec<(Option<u64>, u64)>> {
         }
         runs.push((Some(lcn as u64), count));
     }
-    Some(runs)
 }
 
 /// What one MFT record contributes to the tree.
 #[derive(Default)]
 struct RecordInfo {
-    parent: u64,
-    parent_seq: u16,
-    name: Option<(String, u8)>,
-    mtime: i64,
+    mtime: Option<i64>,
     logical: u64,
     allocated: u64,
     is_link: bool,
 }
 
-fn namespace_rank(ns: u8) -> u8 {
-    match ns {
-        3 => 4, // Win32 + DOS
-        1 => 3, // Win32
-        0 => 2, // POSIX
-        2 => 1, // DOS 8.3 only
-        _ => 0,
-    }
+struct FileName<'a> {
+    parent_ref: u64,
+    raw: &'a [u8],
+    mtime: i64,
+    dos_only: bool,
 }
 
-fn parse_record(rec: &[u8], info: &mut RecordInfo) {
-    let mut si_mtime = None;
+fn parse_record<'a>(
+    rec: &'a [u8],
+    mut add_name: impl FnMut(FileName<'a>) -> Result<(), String>,
+) -> Result<RecordInfo, String> {
+    let mut info = RecordInfo::default();
+    let mut fallback_time = None;
+    let mut has_long_name = false;
+    let mut short_name = None;
     for (ty, attr) in attributes(rec) {
         let non_resident = attr.get(8).copied().unwrap_or(0) != 0;
         let named = attr.get(9).copied().unwrap_or(0) != 0;
         match ty {
             ATTR_STANDARD_INFORMATION => {
                 if let Some(v) = resident_value(attr) {
-                    si_mtime = u64_at(v, 8).map(filetime_to_unix);
+                    info.mtime = u64_at(v, 8).map(filetime_to_unix);
                 }
             }
             ATTR_FILE_NAME => {
@@ -245,21 +422,21 @@ fn parse_record(rec: &[u8], info: &mut RecordInfo) {
                 let Some(raw) = v.get(66..66 + usize::from(chars) * 2) else {
                     continue;
                 };
-                let better = info
-                    .name
-                    .as_ref()
-                    .is_none_or(|(_, cur)| namespace_rank(ns) > namespace_rank(*cur));
-                if better {
-                    let units = raw
-                        .chunks_exact(2)
-                        .map(|c| u16::from_le_bytes([c[0], c[1]]));
-                    let name: String = char::decode_utf16(units)
-                        .map(|r| r.unwrap_or('\u{FFFD}'))
-                        .collect();
-                    info.parent = parent_ref & FRN_MASK;
-                    info.parent_seq = (parent_ref >> 48) as u16;
-                    info.mtime = u64_at(v, 16).map_or(0, filetime_to_unix);
-                    info.name = Some((name, ns));
+                if ns > 3 || raw.is_empty() {
+                    continue;
+                }
+                let name = FileName {
+                    parent_ref,
+                    raw,
+                    mtime: u64_at(v, 16).map_or(0, filetime_to_unix),
+                    dos_only: ns == 2,
+                };
+                if name.dos_only {
+                    short_name.get_or_insert(name);
+                } else {
+                    has_long_name = true;
+                    fallback_time.get_or_insert(name.mtime);
+                    add_name(name)?;
                 }
             }
             // Only the unnamed stream is the file's content (alternate streams are not counted,
@@ -290,23 +467,88 @@ fn parse_record(rec: &[u8], info: &mut RecordInfo) {
             _ => {}
         }
     }
-    if let Some(t) = si_mtime {
-        info.mtime = t;
+    if !has_long_name {
+        if let Some(name) = short_name {
+            fallback_time = Some(name.mtime);
+            add_name(name)?;
+        }
     }
+    info.mtime = info.mtime.or(fallback_time);
+    Ok(info)
 }
 
-/// One in-use base record, as kept between reading the MFT and building the tree.
+/// One base record, indexed by file record number, regardless of how many names it has.
+#[derive(Clone, Default)]
 struct Entry {
-    parent: u64,
-    parent_seq: u16,
-    seq: u16,
-    name_off: u32,
-    name_len: u16,
-    is_dir: bool,
-    is_link: bool,
     logical: u64,
     allocated: u64,
     mtime: i64,
+    seq: u16,
+    flags: u16,
+    nlink: u16,
+    is_link: bool,
+    has_long_name: bool,
+}
+
+impl Entry {
+    fn is_dir(&self) -> bool {
+        self.flags & RECORD_IS_DIRECTORY != 0
+    }
+
+    fn matches_reference(&self, sequence: u16) -> bool {
+        self.flags & RECORD_IN_USE != 0 && (sequence == 0 || self.seq == sequence)
+    }
+}
+
+struct NameLink {
+    child: u32,
+    parent: u32,
+    name_off: u32,
+    next: u32,
+    child_seq: u16,
+    parent_seq: u16,
+    name_len: u16,
+    dos_only: bool,
+}
+
+fn save_name(
+    child: u32,
+    child_seq: u16,
+    name: FileName<'_>,
+    names: &mut String,
+    links: &mut Vec<NameLink>,
+) -> Result<(), String> {
+    let parent = name.parent_ref & FRN_MASK;
+    if parent == u64::from(child) || parent >= u64::from(u32::MAX) {
+        return Ok(());
+    }
+    let start = names.len();
+    let units = name
+        .raw
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]));
+    names.extend(char::decode_utf16(units).map(|c| c.unwrap_or('\u{FFFD}')));
+    let filename = &names[start..];
+    if matches!(filename, "." | "..")
+        || filename.contains(['/', '\0'])
+        || (cfg!(windows) && filename.contains(['\\', ':']))
+    {
+        names.truncate(start);
+        return Ok(());
+    }
+    let name_off = u32::try_from(start).map_err(|_| "MFT name arena is too large")?;
+    let name_len = filename.len() as u16; // FILE_NAME holds at most 255 UTF-16 code units.
+    links.push(NameLink {
+        child,
+        parent: parent as u32,
+        name_off,
+        next: NO_LINK,
+        child_seq,
+        parent_seq: (name.parent_ref >> 48) as u16,
+        name_len,
+        dos_only: name.dos_only,
+    });
+    Ok(())
 }
 
 /// Reads the whole MFT of the volume behind `vol` and builds the tree below record
@@ -319,6 +561,29 @@ pub fn scan_volume<R: ReadAt>(
     dev: u64,
     progress: &ScanProgress,
 ) -> Result<TreeStore, String> {
+    scan_volume_with_excludes(
+        vol,
+        root_path,
+        target,
+        dev,
+        progress,
+        &ExcludeSet::default(),
+    )
+}
+
+pub(crate) fn scan_volume_with_excludes<R: ReadAt>(
+    vol: &mut R,
+    root_path: PathBuf,
+    target: u64,
+    dev: u64,
+    progress: &ScanProgress,
+    exclude: &ExcludeSet,
+) -> Result<TreeStore, String> {
+    let layout = read_mft_layout(vol)?;
+    scan_mft(vol, layout, root_path, target, dev, progress, exclude)
+}
+
+pub(crate) fn read_mft_layout<R: ReadAt>(vol: &mut R) -> Result<MftLayout, String> {
     let mut boot = vec![0u8; 4096];
     if !vol.read_at(0, &mut boot) {
         return Err("boot sector not readable".into());
@@ -331,174 +596,364 @@ pub fn scan_volume<R: ReadAt>(
         .mft_lcn
         .checked_mul(geo.cluster)
         .ok_or("bad MFT position")?;
-    let mut rec0 = vec![0u8; rs.max(4096)];
+    let mut rec0 = vec![0; rs];
     if !vol.read_at(mft_start, &mut rec0) {
         return Err("MFT not readable".into());
     }
-    let rec0 = &mut rec0[..rs];
-    if rec0.get(0..4) != Some(b"FILE") || !apply_fixup(rec0) {
+    if rec0.get(0..4) != Some(b"FILE") || !apply_fixup(&mut rec0) {
         return Err("MFT record 0 damaged".into());
     }
-    let mut runs = None;
-    let mut mft_bytes = 0u64;
-    for (ty, attr) in attributes(rec0) {
-        if ty == ATTR_ATTRIBUTE_LIST {
-            return Err("MFT too fragmented (attribute list)".into());
-        }
-        if ty == ATTR_DATA && attr.get(8) == Some(&1) && attr.get(9) == Some(&0) {
-            mft_bytes = u64_at(attr, 48).unwrap_or(0);
-            runs = data_runs(attr);
-        }
+    let data = unnamed_data_extent(&rec0, 0).ok_or("MFT data attribute missing")?;
+    let valid_bytes = u64_at(data, 56).ok_or("MFT data does not have a size")?;
+    let (runs, covered_vcn) = decode_extent(data, 0).ok_or("invalid MFT data runs")?;
+    if runs.first().and_then(|run| run.0) != Some(geo.mft_lcn) {
+        return Err("MFT data runs disagree with the boot sector".into());
     }
-    let runs = runs.ok_or("MFT data runs missing")?;
-    let total_records = mft_bytes / rs as u64;
-    if total_records == 0 || total_records > (1 << 32) {
+    let mut layout = MftLayout {
+        geometry: geo,
+        valid_bytes,
+        runs,
+    };
+    if covered_vcn < valid_bytes.div_ceil(geo.cluster) {
+        extend_mft_runs(vol, &rec0, &mut layout, covered_vcn)?;
+    }
+    Ok(layout)
+}
+
+fn unnamed_data_extent(record: &[u8], lowest_vcn: u64) -> Option<&[u8]> {
+    attributes(record).find_map(|(ty, attr)| {
+        (ty == ATTR_DATA
+            && attr.get(8..10) == Some(&[1, 0])
+            && u64_at(attr, 16) == Some(lowest_vcn))
+        .then_some(attr)
+    })
+}
+
+fn decode_extent(attr: &[u8], lowest_vcn: u64) -> Option<(Vec<(Option<u64>, u64)>, u64)> {
+    let runs = data_runs(attr)?;
+    let end = runs
+        .iter()
+        .try_fold(lowest_vcn, |vcn, &(_, count)| vcn.checked_add(count))?;
+    let expected_end = u64_at(attr, 24)?.checked_add(1)?;
+    (end > lowest_vcn && end == expected_end).then_some((runs, end))
+}
+
+fn read_run_range(
+    vol: &mut impl ReadAt,
+    runs: &[(Option<u64>, u64)],
+    cluster_size: u64,
+    mut offset: u64,
+    mut output: &mut [u8],
+) -> Option<()> {
+    for &(lcn, clusters) in runs {
+        let bytes = clusters.checked_mul(cluster_size)?;
+        if offset >= bytes {
+            offset -= bytes;
+            continue;
+        }
+        let read_len = (bytes - offset).min(output.len() as u64) as usize;
+        let start = lcn?.checked_mul(cluster_size)?.checked_add(offset)?;
+        if !vol.read_at(start, &mut output[..read_len]) {
+            return None;
+        }
+        output = &mut output[read_len..];
+        if output.is_empty() {
+            return Some(());
+        }
+        offset = 0;
+    }
+    None
+}
+
+fn read_attribute_list<'a>(
+    vol: &mut impl ReadAt,
+    base: &'a [u8],
+    cluster_size: u64,
+) -> Option<std::borrow::Cow<'a, [u8]>> {
+    use std::borrow::Cow;
+
+    let (_, attr) = attributes(base).find(|&(ty, _)| ty == ATTR_ATTRIBUTE_LIST)?;
+    if let Some(value) = resident_value(attr) {
+        return Some(Cow::Borrowed(value));
+    }
+    let len = u64_at(attr, 48)?;
+    if attr.get(8..10) != Some(&[1, 0])
+        || u64_at(attr, 16)? != 0
+        || len == 0
+        || len > MAX_ATTRIBUTE_LIST_BYTES
+        || u64_at(attr, 56)? < len
+    {
+        return None;
+    }
+    let (runs, _) = decode_extent(attr, 0)?;
+    let mut value = vec![0; len as usize];
+    read_run_range(vol, &runs, cluster_size, 0, &mut value)?;
+    Some(Cow::Owned(value))
+}
+
+fn extend_mft_runs(
+    vol: &mut impl ReadAt,
+    base: &[u8],
+    layout: &mut MftLayout,
+    mut covered_vcn: u64,
+) -> Result<(), String> {
+    let geo = layout.geometry;
+    let list =
+        read_attribute_list(vol, base, geo.cluster).ok_or("MFT attribute list unavailable")?;
+    let mut entries = list.as_ref();
+    let mut record = vec![0; geo.record_size];
+    let base_reference = u64::from(u16_at(base, 16).ok_or("MFT base sequence missing")?) << 48;
+    let required_vcn = layout.valid_bytes.div_ceil(geo.cluster);
+    while covered_vcn < required_vcn {
+        let len = usize::from(u16_at(entries, 4).ok_or("incomplete MFT attribute list")?);
+        if len < 26 || !len.is_multiple_of(8) || len > entries.len() {
+            return Err("invalid MFT attribute list entry".into());
+        }
+        let (entry, rest) = entries.split_at(len);
+        entries = rest;
+        if u32_at(entry, 0) != Some(ATTR_DATA) || entry[6] != 0 {
+            continue;
+        }
+        let vcn = u64_at(entry, 8).unwrap();
+        if vcn == 0 {
+            continue; // already loaded from record zero
+        }
+        if vcn != covered_vcn {
+            return Err("MFT extent list is out of order or has a gap".into());
+        }
+        let reference = u64_at(entry, 16).unwrap();
+        let offset = (reference & FRN_MASK)
+            .checked_mul(geo.record_size as u64)
+            .filter(|&offset| offset != 0 && offset < layout.valid_bytes)
+            .ok_or("MFT extension record is out of range")?;
+        // A table's extension records must be reachable through the extents already read.
+        read_run_range(vol, &layout.runs, geo.cluster, offset, &mut record)
+            .ok_or("MFT extension record is not readable from the known extents")?;
+        if record.get(..4) != Some(b"FILE")
+            || u16_at(&record, 16) != Some((reference >> 48) as u16)
+            || u64_at(&record, 32) != Some(base_reference)
+            || u16_at(&record, 22).unwrap_or(0) & RECORD_IN_USE == 0
+            || !apply_fixup(&mut record)
+        {
+            return Err("MFT extension record damaged or stale".into());
+        }
+        let attr = unnamed_data_extent(&record, vcn).ok_or("MFT extension data missing")?;
+        let (more, end) = decode_extent(attr, vcn).ok_or("invalid MFT extension runs")?;
+        layout.runs.extend(more);
+        covered_vcn = end;
+    }
+    Ok(())
+}
+
+pub(crate) fn scan_mft<R: ReadAt>(
+    vol: &mut R,
+    layout: MftLayout,
+    root_path: PathBuf,
+    target: u64,
+    dev: u64,
+    progress: &ScanProgress,
+    exclude: &ExcludeSet,
+) -> Result<TreeStore, String> {
+    scan_mft_using(
+        layout,
+        root_path,
+        target,
+        dev,
+        progress,
+        exclude,
+        |plan, visit| plan.read(vol, progress, visit),
+    )
+}
+
+#[cfg(windows)]
+pub(crate) fn scan_mft_prefetched<R: ReadAt + Send>(
+    vol: &mut R,
+    layout: MftLayout,
+    root_path: PathBuf,
+    target: u64,
+    dev: u64,
+    progress: &ScanProgress,
+    exclude: &ExcludeSet,
+) -> Result<TreeStore, String> {
+    scan_mft_using(
+        layout,
+        root_path,
+        target,
+        dev,
+        progress,
+        exclude,
+        |plan, visit| {
+            // A small table or a single logical CPU doesn't benefit from a second thread.
+            if plan.chunks.len() >= 4
+                && std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() > 1)
+            {
+                plan.read_ahead(vol, progress, visit)
+            } else {
+                plan.read(vol, progress, visit)
+            }
+        },
+    )
+}
+
+fn scan_mft_using(
+    layout: MftLayout,
+    root_path: PathBuf,
+    target: u64,
+    dev: u64,
+    progress: &ScanProgress,
+    exclude: &ExcludeSet,
+    read: impl FnOnce(&MftReadPlan, &mut VisitChunk<'_>) -> Result<bool, String>,
+) -> Result<TreeStore, String> {
+    let geo = layout.geometry;
+    let rs = geo.record_size;
+    let total_records = layout.valid_bytes / rs as u64;
+    if total_records == 0 || total_records >= u64::from(u32::MAX) {
         return Err("implausible MFT size".into());
     }
-
-    let mut entries: Vec<Option<Entry>> = Vec::new();
-    let mut names = String::new();
-    let mut extension_sizes: Vec<(u64, u64, u64)> = Vec::new();
-    let mut buf = vec![0u8; CHUNK_BYTES.max(rs)];
-    let mut frn = 0u64;
-    let mut stopped = false;
-
-    'runs: for (lcn, clusters) in runs {
-        let run_bytes = clusters.saturating_mul(geo.cluster);
-        if !run_bytes.is_multiple_of(rs as u64) {
-            return Err("MFT record crosses an extent".into());
+    let plan = MftReadPlan::new(&layout, total_records)?;
+    let records = total_records as usize;
+    let mut entries = Vec::<Entry>::new();
+    entries
+        .try_reserve_exact(records)
+        .map_err(|_| "MFT record index is too large")?;
+    entries.resize_with(records, Entry::default);
+    let estimated = records.min(1_000_000);
+    let mut names = String::with_capacity(estimated * 16);
+    let mut links = Vec::<NameLink>::with_capacity(estimated);
+    let mut extensions = Vec::new();
+    let stopped = read(&plan, &mut |first_record, buf| {
+        let (mut files, mut dirs, mut bytes, mut logical) = (0u64, 0u64, 0u64, 0u64);
+        for (index, rec) in buf.chunks_exact_mut(rs).enumerate() {
+            let this = first_record + index as u64;
+            if rec.get(0..4) != Some(b"FILE") {
+                continue;
+            }
+            let flags = u16_at(rec, 22).unwrap_or(0);
+            if flags & RECORD_IN_USE == 0 || !apply_fixup(rec) {
+                continue;
+            }
+            let base_ref = u64_at(rec, 32).unwrap_or(0);
+            let seq = u16_at(rec, 16).unwrap_or(0);
+            let owner = if base_ref == 0 {
+                this
+            } else {
+                base_ref & FRN_MASK
+            };
+            if owner >= total_records || (owner < RESERVED_RECORDS && owner != ROOT_FRN) {
+                continue;
+            }
+            let owner_seq = if base_ref == 0 {
+                seq
+            } else {
+                (base_ref >> 48) as u16
+            };
+            let info = parse_record(rec, |name| {
+                save_name(owner as u32, owner_seq, name, &mut names, &mut links)
+            })?;
+            if base_ref != 0 {
+                if info.logical > 0 || info.allocated > 0 || info.is_link {
+                    extensions.push((owner as usize, owner_seq, info));
+                }
+                continue;
+            }
+            let is_dir = flags & RECORD_IS_DIRECTORY != 0;
+            if is_dir {
+                dirs += 1;
+            } else {
+                files += 1;
+                bytes = bytes.saturating_add(info.allocated);
+                logical = logical.saturating_add(info.logical);
+            }
+            entries[this as usize] = Entry {
+                logical: info.logical,
+                allocated: info.allocated,
+                mtime: info.mtime.unwrap_or(0),
+                seq,
+                flags,
+                nlink: u16_at(rec, 18).unwrap_or(1),
+                is_link: info.is_link,
+                has_long_name: false,
+            };
         }
-        let run_records = run_bytes / rs as u64;
-        let Some(lcn) = lcn else {
-            frn += run_records; // sparse hole: records that do not exist
-            continue;
-        };
-        let base = lcn.checked_mul(geo.cluster).ok_or("bad MFT extent")?;
-        let mut done = 0u64;
-        while done < run_bytes && frn < total_records {
-            while progress.paused.load(Ordering::Relaxed) {
-                if progress.cancelled.load(Ordering::Relaxed) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(40));
-            }
-            if progress.cancelled.load(Ordering::Relaxed) {
-                stopped = true;
-                break 'runs;
-            }
-            let left_records = (total_records - frn).min((run_bytes - done) / rs as u64);
-            let n = (buf.len() / rs).min(left_records as usize) * rs;
-            if n == 0 {
-                break;
-            }
-            if !vol.read_at(base + done, &mut buf[..n]) {
-                return Err("MFT read error".into());
-            }
-            let (mut files, mut dirs, mut bytes) = (0u64, 0u64, 0u64);
-            for rec in buf[..n].chunks_exact_mut(rs) {
-                let this = frn;
-                frn += 1;
-                if rec.get(0..4) != Some(b"FILE") {
-                    continue;
-                }
-                let flags = u16_at(rec, 22).unwrap_or(0);
-                if flags & RECORD_IN_USE == 0 || !apply_fixup(rec) {
-                    continue;
-                }
-                let mut info = RecordInfo::default();
-                parse_record(rec, &mut info);
-                let base_ref = u64_at(rec, 32).unwrap_or(0) & FRN_MASK;
-                if base_ref != 0 {
-                    // Extension record of a heavily fragmented file: add its sizes later.
-                    if info.logical > 0 || info.allocated > 0 {
-                        extension_sizes.push((base_ref, info.logical, info.allocated));
-                    }
-                    continue;
-                }
-                let Some((name, _)) = info.name else { continue };
-                let is_dir = flags & RECORD_IS_DIRECTORY != 0;
-                if is_dir {
-                    dirs += 1;
-                } else {
-                    files += 1;
-                    bytes = bytes.saturating_add(info.allocated);
-                }
-                let idx = this as usize;
-                if entries.len() <= idx {
-                    entries.resize_with(idx + 1, || None);
-                }
-                let name_off = names.len() as u32;
-                let name_len = name.len().min(u16::MAX as usize) as u16;
-                names.push_str(&name[..usize::from(name_len)]);
-                entries[idx] = Some(Entry {
-                    parent: info.parent,
-                    parent_seq: info.parent_seq,
-                    seq: u16_at(rec, 16).unwrap_or(0),
-                    name_off,
-                    name_len,
-                    is_dir,
-                    is_link: info.is_link,
-                    logical: info.logical,
-                    allocated: info.allocated,
-                    mtime: info.mtime,
-                });
-            }
-            progress.files.fetch_add(files, Ordering::Relaxed);
-            progress.dirs.fetch_add(dirs, Ordering::Relaxed);
-            progress.allocated_bytes.fetch_add(bytes, Ordering::Relaxed);
-            done += n as u64;
+        progress.files.fetch_add(files, Ordering::Relaxed);
+        progress.dirs.fetch_add(dirs, Ordering::Relaxed);
+        progress.allocated_bytes.fetch_add(bytes, Ordering::Relaxed);
+        progress.logical_bytes.fetch_add(logical, Ordering::Relaxed);
+        Ok(())
+    })?;
+
+    for (base, seq, info) in extensions {
+        let entry = &mut entries[base];
+        if entry.matches_reference(seq) {
+            entry.is_link |= info.is_link;
+            entry.logical = entry.logical.saturating_add(info.logical);
+            entry.allocated = entry.allocated.saturating_add(info.allocated);
         }
     }
 
-    for (base, logical, allocated) in extension_sizes {
-        if let Some(Some(e)) = entries.get_mut(base as usize) {
-            if !e.is_dir {
-                e.logical = e.logical.saturating_add(logical);
-                e.allocated = e.allocated.saturating_add(allocated);
+    let parent_matches = |link: &NameLink, entries: &[Entry]| {
+        entries.get(link.parent as usize).is_some_and(|parent| {
+            parent.is_dir() && !parent.is_link && parent.matches_reference(link.parent_seq)
+        })
+    };
+    if links.iter().any(|link| link.dos_only) {
+        for link in &links {
+            if !link.dos_only && parent_matches(link, &entries) {
+                let entry = &mut entries[link.child as usize];
+                entry.has_long_name |= entry.matches_reference(link.child_seq);
             }
         }
     }
 
-    // Children of every folder: (parent, child) sorted by parent. A child only counts if its
-    // parent is an in-use folder with the same sequence number (else the reference is stale).
-    let mut edges: Vec<(u64, u64)> = Vec::with_capacity(entries.len());
-    for (i, e) in entries.iter().enumerate() {
-        let Some(e) = e else { continue };
-        let i = i as u64;
-        if i == e.parent || (i < RESERVED_RECORDS && i != ROOT_FRN) {
-            continue; // the root points to itself; NTFS metadata files are hidden
-        }
-        let parent_ok = entries
-            .get(e.parent as usize)
-            .and_then(Option::as_ref)
-            .is_some_and(|p| p.is_dir && (e.parent_seq == 0 || p.seq == e.parent_seq));
-        if parent_ok {
-            edges.push((e.parent, i));
+    // Link children by parent record number in linear time. NTFS sequence numbers make
+    // stale references to reused parent or base records harmless.
+    let mut first_child = vec![NO_LINK; records];
+    let mut edges = 0usize;
+    for (i, link) in links.iter_mut().enumerate().rev() {
+        let entry = &entries[link.child as usize];
+        if entry.matches_reference(link.child_seq)
+            && !(link.dos_only && entry.has_long_name)
+            && parent_matches(link, &entries)
+        {
+            let i = u32::try_from(i)
+                .ok()
+                .filter(|&i| i != NO_LINK)
+                .ok_or("too many MFT name links")?;
+            link.next = std::mem::replace(&mut first_child[link.parent as usize], i);
+            edges += 1;
         }
     }
-    edges.sort_unstable();
 
-    let root_mtime = entries
-        .get(target as usize)
-        .and_then(Option::as_ref)
-        .ok_or("start folder not in the MFT")?
-        .mtime;
-    let mut store = TreeStore::with_capacity(root_path, 0, root_mtime, edges.len().max(1024));
-    let mut queue = std::collections::VecDeque::from([(NodeId::ROOT, target)]);
-    let mut visited = vec![false; entries.len()];
+    let target = usize::try_from(target).map_err(|_| "invalid MFT start folder")?;
+    let root = entries
+        .get(target)
+        .filter(|root| root.is_dir() && root.matches_reference(0))
+        .ok_or("start folder not in the MFT")?;
+    let mut queue = std::collections::VecDeque::from([(
+        NodeId::ROOT,
+        target,
+        (!exclude.is_empty()).then(|| root_path.clone()),
+    )]);
+    let mut store = TreeStore::with_capacity(root_path, 0, root.mtime, (edges + 1).max(1024));
+    let mut visited = vec![false; records];
     let (mut all_files, mut all_dirs, mut all_bytes, mut all_logical) = (0u64, 0u64, 0u64, 0u64);
-    while let Some((node, dir)) = queue.pop_front() {
-        if std::mem::replace(&mut visited[dir as usize], true) {
+    while let Some((node, dir, path)) = queue.pop_front() {
+        if !stopped && !progress.wait_while_paused() {
+            break;
+        }
+        if std::mem::replace(&mut visited[dir], true) {
             continue; // never walk a folder twice, even in a damaged MFT
         }
-        let start = edges.partition_point(|&(p, _)| p < dir);
         let (mut lg, mut al, mut fi, mut di) = (0u64, 0u64, 0i64, 0i64);
-        for &(_, child) in edges[start..].iter().take_while(|&&(p, _)| p == dir) {
-            let Some(e) = entries[child as usize].as_ref() else {
-                continue;
-            };
-            let is_dir = e.is_dir && !e.is_link;
-            let name = &names[e.name_off as usize..e.name_off as usize + usize::from(e.name_len)];
+        let mut next = first_child[dir];
+        while next != NO_LINK {
+            let link = &links[next as usize];
+            next = link.next;
+            let child = link.child as usize;
+            let e = &entries[child];
+            let is_dir = e.is_dir() && !e.is_link;
+            let start = link.name_off as usize;
+            let name = &names[start..start + usize::from(link.name_len)];
             let added = store.add_entry_unpropagated(
                 node,
                 EntrySpec {
@@ -506,12 +961,12 @@ pub fn scan_volume<R: ReadAt>(
                     is_dir,
                     is_symlink: e.is_link,
                     has_error: false,
-                    logical_size: if e.is_dir { 0 } else { e.logical },
-                    allocated_size: if e.is_dir { 0 } else { e.allocated },
+                    logical_size: if e.is_dir() { 0 } else { e.logical },
+                    allocated_size: if e.is_dir() { 0 } else { e.allocated },
                     mtime_secs: e.mtime,
                     dev,
-                    ino: child,
-                    nlink: 1,
+                    ino: (u64::from(e.seq) << 48) | u64::from(link.child),
+                    nlink: u64::from(e.nlink),
                 },
             );
             lg = lg.saturating_add(added.counted_logical);
@@ -519,7 +974,12 @@ pub fn scan_volume<R: ReadAt>(
             fi += i64::from(added.counted_files);
             di += i64::from(added.counted_dirs);
             if is_dir {
-                queue.push_back((added.id, child));
+                let path = path.as_ref().map(|parent| parent.join(name));
+                if path.as_ref().is_some_and(|p| exclude.matches(p)) {
+                    store.mark_excluded(added.id);
+                } else {
+                    queue.push_back((added.id, child, path));
+                }
             }
         }
         store.propagate_delta(node, lg as i64, al as i64, fi, di);
@@ -533,10 +993,386 @@ pub fn scan_volume<R: ReadAt>(
     progress.dirs.store(all_dirs, Ordering::Relaxed);
     progress.allocated_bytes.store(all_bytes, Ordering::Relaxed);
     progress.logical_bytes.store(all_logical, Ordering::Relaxed);
-    if stopped {
-        progress.cancelled.store(true, Ordering::Relaxed);
-    }
+    progress
+        .dirs_discovered
+        .store(all_dirs + 1, Ordering::Relaxed);
+    progress
+        .dirs_completed
+        .store(all_dirs + 1, Ordering::Relaxed);
     Ok(store)
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use std::io::{Cursor, Read, Seek, SeekFrom};
+
+    const RECORD_SIZE: usize = 1024;
+    const SEQUENCE: u16 = 7;
+
+    #[test]
+    fn read_plan_keeps_record_numbers_across_fragmented_and_sparse_extents() {
+        let layout = MftLayout {
+            geometry: Geometry {
+                cluster: 4096,
+                record_size: RECORD_SIZE,
+                mft_lcn: 1000,
+            },
+            valid_bytes: 4111 * RECORD_SIZE as u64,
+            runs: vec![(Some(1000), 1025), (None, 2), (Some(5), 1)],
+        };
+        let plan = MftReadPlan::new(&layout, 4111).unwrap();
+        let chunks: Vec<_> = plan
+            .chunks
+            .iter()
+            .map(|chunk| (chunk.first_record, chunk.offset, chunk.len))
+            .collect();
+        assert_eq!(
+            chunks,
+            [
+                (0, 1000 * 4096, CHUNK_BYTES),
+                (4096, 2024 * 4096, 4096),
+                (4108, 5 * 4096, 3 * RECORD_SIZE),
+            ]
+        );
+        assert!(MftReadPlan::new(&layout, 4113).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn prefetch_shuts_down_on_cancellation_and_read_errors() {
+        struct TestVolume {
+            fail_at: Option<u64>,
+        }
+        impl ReadAt for TestVolume {
+            fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> bool {
+                if self.fail_at == Some(offset) {
+                    return false;
+                }
+                buf.fill((offset / 4096) as u8);
+                true
+            }
+        }
+
+        let plan = MftReadPlan {
+            buffer_len: 4096,
+            chunks: (0..5)
+                .map(|i| MftChunk {
+                    first_record: i * 4,
+                    offset: i * 4096,
+                    len: 4096,
+                })
+                .collect(),
+        };
+        let progress = ScanProgress::default();
+        let mut seen = Vec::new();
+        let mut volume = TestVolume {
+            fail_at: Some(4096),
+        };
+        let error = plan
+            .read_ahead(&mut volume, &progress, &mut |first, data| {
+                seen.push((first, data[0]));
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(error, "MFT read error");
+        assert_eq!(seen, [(0, 0)]);
+
+        volume.fail_at = None;
+        let stopped = plan
+            .read_ahead(&mut volume, &progress, &mut |first, data| {
+                seen.push((first, data[0]));
+                progress.cancel();
+                Ok(())
+            })
+            .unwrap();
+        assert!(stopped);
+        assert_eq!(seen, [(0, 0), (0, 0)]);
+    }
+
+    impl ReadAt for Cursor<Vec<u8>> {
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> bool {
+            self.seek(SeekFrom::Start(offset)).is_ok() && self.read_exact(buf).is_ok()
+        }
+    }
+
+    fn resident(record: &mut [u8], offset: usize, ty: u32, value: &[u8]) -> usize {
+        let length = (24 + value.len()).next_multiple_of(8);
+        record[offset..offset + 4].copy_from_slice(&ty.to_le_bytes());
+        record[offset + 4..offset + 8].copy_from_slice(&(length as u32).to_le_bytes());
+        record[offset + 16..offset + 20].copy_from_slice(&(value.len() as u32).to_le_bytes());
+        record[offset + 20..offset + 22].copy_from_slice(&24u16.to_le_bytes());
+        record[offset + 24..offset + 24 + value.len()].copy_from_slice(value);
+        offset + length
+    }
+
+    fn file_record(
+        image: &mut [u8],
+        index: usize,
+        flags: u16,
+        link_count: u16,
+        base: u64,
+        names: &[(u64, u8, &str)],
+        data: &[u8],
+    ) {
+        let record = &mut image[index * RECORD_SIZE..(index + 1) * RECORD_SIZE];
+        record[..4].copy_from_slice(b"FILE");
+        record[4..6].copy_from_slice(&48u16.to_le_bytes()); // Update sequence array.
+        record[6..8].copy_from_slice(&3u16.to_le_bytes());
+        record[16..18].copy_from_slice(&SEQUENCE.to_le_bytes());
+        record[18..20].copy_from_slice(&link_count.to_le_bytes());
+        record[20..22].copy_from_slice(&56u16.to_le_bytes());
+        record[22..24].copy_from_slice(&(RECORD_IN_USE | flags).to_le_bytes());
+        record[32..40].copy_from_slice(&base.to_le_bytes());
+        let mut offset = 56;
+        for &(parent, namespace, name) in names {
+            let mut value = vec![0; 66];
+            value[..8].copy_from_slice(&parent.to_le_bytes());
+            value[64] = name.encode_utf16().count() as u8;
+            value[65] = namespace;
+            for unit in name.encode_utf16() {
+                value.extend(unit.to_le_bytes());
+            }
+            offset = resident(record, offset, ATTR_FILE_NAME, &value);
+        }
+        if !data.is_empty() {
+            offset = resident(record, offset, ATTR_DATA, data);
+        }
+        record[offset..offset + 4].copy_from_slice(&ATTR_END.to_le_bytes());
+        for (i, end) in [510, 1022].into_iter().enumerate() {
+            let original = [record[end], record[end + 1]];
+            record[50 + 2 * i..52 + 2 * i].copy_from_slice(&original);
+            record[end..end + 2].copy_from_slice(&[0xA5, 0x5A]);
+        }
+        record[48..50].copy_from_slice(&[0xA5, 0x5A]);
+    }
+
+    fn nonresident_extent(
+        record: &mut [u8],
+        offset: usize,
+        ty: u32,
+        lowest_vcn: u64,
+        clusters: u8,
+        lcn: u8,
+        data_size: u64,
+    ) -> usize {
+        let attr = &mut record[offset..offset + 72];
+        attr[..4].copy_from_slice(&ty.to_le_bytes());
+        attr[4..8].copy_from_slice(&72u32.to_le_bytes());
+        attr[8] = 1;
+        attr[16..24].copy_from_slice(&lowest_vcn.to_le_bytes());
+        attr[24..32].copy_from_slice(&(lowest_vcn + u64::from(clusters) - 1).to_le_bytes());
+        attr[32..34].copy_from_slice(&64u16.to_le_bytes());
+        attr[48..56].copy_from_slice(&data_size.to_le_bytes());
+        attr[56..64].copy_from_slice(&data_size.to_le_bytes());
+        attr[64..68].copy_from_slice(&[0x11, clusters, lcn, 0]);
+        offset + attr.len()
+    }
+
+    #[test]
+    fn boot_fallback_follows_fragmented_mft_attribute_lists() {
+        const CLUSTER: usize = 4096;
+        const RECORDS_PER_CLUSTER: usize = CLUSTER / RECORD_SIZE;
+        let reference = |index: u64| index | (u64::from(SEQUENCE) << 48);
+
+        for nonresident_list in [false, true] {
+            let mut image = vec![0; 64 * CLUSTER];
+            image[3..11].copy_from_slice(b"NTFS    ");
+            image[0x0B..0x0D].copy_from_slice(&512u16.to_le_bytes());
+            image[0x0D] = 8;
+            image[0x30..0x38].copy_from_slice(&8u64.to_le_bytes());
+            image[0x40] = (-10i8) as u8;
+
+            let base_index = 8 * RECORDS_PER_CLUSTER;
+            file_record(&mut image, base_index, 0, 1, 0, &[], &[]);
+            file_record(
+                &mut image,
+                base_index + ROOT_FRN as usize,
+                RECORD_IS_DIRECTORY,
+                1,
+                0,
+                &[(reference(ROOT_FRN), 1, ".")],
+                &[],
+            );
+            let mut list = [0; 96];
+            for (entry, (vcn, frn)) in list.chunks_exact_mut(32).zip([(0u64, 0), (5, 16), (7, 24)])
+            {
+                entry[..4].copy_from_slice(&ATTR_DATA.to_le_bytes());
+                entry[4..6].copy_from_slice(&32u16.to_le_bytes());
+                entry[8..16].copy_from_slice(&vcn.to_le_bytes());
+                entry[16..24].copy_from_slice(&reference(frn).to_le_bytes());
+            }
+            if nonresident_list {
+                image[48 * CLUSTER..48 * CLUSTER + list.len()].copy_from_slice(&list);
+            }
+            let base = &mut image[8 * CLUSTER..8 * CLUSTER + RECORD_SIZE];
+            let list_end = if nonresident_list {
+                nonresident_extent(base, 56, ATTR_ATTRIBUTE_LIST, 0, 1, 48, list.len() as u64)
+            } else {
+                resident(base, 56, ATTR_ATTRIBUTE_LIST, &list)
+            };
+            let end = nonresident_extent(
+                base,
+                list_end,
+                ATTR_DATA,
+                0,
+                5,
+                8,
+                (32 * RECORD_SIZE) as u64,
+            );
+            base[end..end + 4].copy_from_slice(&ATTR_END.to_le_bytes());
+
+            // The first extension belongs to the base run. The second can only be loaded
+            // once the reader has mapped the first extension's runs.
+            let later_record = 33 * RECORDS_PER_CLUSTER;
+            for (index, vcn, clusters, lcn) in
+                [(base_index + 16, 5, 2, 32), (later_record, 7, 1, 28)]
+            {
+                file_record(&mut image, index, 0, 0, reference(0), &[], &[]);
+                let record = &mut image[index * RECORD_SIZE..(index + 1) * RECORD_SIZE];
+                let end = nonresident_extent(record, 56, ATTR_DATA, vcn, clusters, lcn, 0);
+                record[end..end + 4].copy_from_slice(&ATTR_END.to_le_bytes());
+            }
+            file_record(
+                &mut image,
+                28 * RECORDS_PER_CLUSTER + 1,
+                0,
+                1,
+                0,
+                &[(reference(ROOT_FRN), 1, "fragment.txt")],
+                b"NTFS",
+            );
+
+            let mut volume = Cursor::new(image);
+            let layout = read_mft_layout(&mut volume).unwrap();
+            assert_eq!(
+                layout.runs,
+                vec![(Some(8), 5), (Some(32), 2), (Some(28), 1)]
+            );
+            let tree = scan_volume(
+                &mut volume,
+                PathBuf::from("scan-root"),
+                ROOT_FRN,
+                1,
+                &ScanProgress::default(),
+            )
+            .unwrap();
+            let child = tree.children(NodeId::ROOT).next().unwrap();
+            assert_eq!(tree.name_bytes(child), b"fragment.txt");
+            assert_eq!(tree.live_nodes(), 2);
+            assert_eq!(tree.root().logical_size, 4);
+
+            volume.get_mut()[later_record * RECORD_SIZE + 16] ^= 1;
+            assert!(read_mft_layout(&mut volume).is_err());
+        }
+    }
+
+    #[test]
+    fn table_scan_keeps_hardlink_names_respects_excludes_and_checks_sequence_numbers() {
+        use dirsize_core::exclude::{ExcludeEntry, ExcludeKind};
+
+        let reference = |index: u64| index | (u64::from(SEQUENCE) << 48);
+        let root = reference(ROOT_FRN);
+        let mut image = vec![0; 64 * RECORD_SIZE];
+        file_record(
+            &mut image,
+            ROOT_FRN as usize,
+            RECORD_IS_DIRECTORY,
+            1,
+            0,
+            &[(root, 1, ".")],
+            &[],
+        );
+        file_record(
+            &mut image,
+            24,
+            RECORD_IS_DIRECTORY,
+            1,
+            0,
+            &[(root, 1, "skip")],
+            &[],
+        );
+        file_record(
+            &mut image,
+            25,
+            0,
+            3,
+            0,
+            &[
+                (root, 1, "alpha.txt"),
+                (root, 2, "ALPHA~1.TXT"),
+                (reference(24), 1, "third.txt"),
+            ],
+            b"1234567",
+        );
+        file_record(
+            &mut image,
+            26,
+            0,
+            0,
+            reference(25),
+            &[(root, 1, "beta.txt")],
+            &[],
+        );
+        file_record(
+            &mut image,
+            27,
+            0,
+            1,
+            0,
+            &[(reference(24), 1, "ignored.bin")],
+            b"ignored",
+        );
+        file_record(
+            &mut image,
+            28,
+            0,
+            0,
+            reference(25) ^ (1 << 48),
+            &[(root, 1, "stale.txt")],
+            b"stale",
+        );
+        file_record(
+            &mut image,
+            29,
+            0,
+            1,
+            0,
+            &[(root ^ (1 << 48), 1, "stale-parent.txt")],
+            b"stale",
+        );
+
+        let rule = ExcludeEntry::new(ExcludeKind::Manual, "skip").unwrap();
+        let progress = ScanProgress::default();
+        let scanned = scan_mft(
+            &mut Cursor::new(image),
+            MftLayout {
+                geometry: Geometry {
+                    cluster: 4096,
+                    record_size: RECORD_SIZE,
+                    mft_lcn: 0,
+                },
+                valid_bytes: 64 * RECORD_SIZE as u64,
+                runs: vec![(Some(0), 16)],
+            },
+            PathBuf::from("scan-root"),
+            ROOT_FRN,
+            1,
+            &progress,
+            &ExcludeSet::new([&rule]),
+        )
+        .unwrap();
+        let mut names: Vec<_> = scanned
+            .children(NodeId::ROOT)
+            .map(|id| scanned.name_bytes(id))
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, [b"alpha.txt".as_slice(), b"beta.txt", b"skip"]);
+        assert_eq!(scanned.live_nodes(), 4);
+        assert_eq!(scanned.excluded_count(), 1);
+        assert_eq!(scanned.root().logical_size, 7);
+        assert_eq!(scanned.root().allocated_size, 0);
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

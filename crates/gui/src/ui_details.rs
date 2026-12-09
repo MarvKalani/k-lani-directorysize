@@ -903,8 +903,111 @@ impl DirectorySizeApp {
         }
     }
 
+    fn top_file_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+    ) -> Option<dirsize_core::report::ReportFormat> {
+        use dirsize_core::report::ReportFormat;
+        let de = self.settings.lang == Lang::De;
+        let mut export = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(if de { "Dateiendung" } else { "Extension" });
+            ui.add(
+                TextEdit::singleline(&mut self.top_filter_input.extension)
+                    .desired_width(64.0)
+                    .hint_text(".zip"),
+            );
+            ui.label("Min. MiB");
+            ui.add(egui::DragValue::new(&mut self.top_filter_input.min_mib));
+            ui.label(if de {
+                "Tage seit Änderung ≥"
+            } else {
+                "Days since modified ≥"
+            });
+            ui.add(egui::DragValue::new(
+                &mut self.top_filter_input.min_age_days,
+            ));
+            if ui
+                .add_enabled(
+                    self.top_filter_input != self.top_filter,
+                    egui::Button::new(if de { "Anwenden" } else { "Apply" }),
+                )
+                .clicked()
+            {
+                self.top_filter = self.top_filter_input.clone();
+                self.lists_cache.focus_dir = None;
+            }
+            if ui
+                .add_enabled(
+                    self.top_filter != Default::default()
+                        || self.top_filter_input != Default::default(),
+                    egui::Button::new(if de { "Zurücksetzen" } else { "Reset" }),
+                )
+                .clicked()
+            {
+                self.top_filter = Default::default();
+                self.top_filter_input = Default::default();
+                self.lists_cache.focus_dir = None;
+            }
+            ui.separator();
+            for (label, format) in [("CSV…", ReportFormat::Csv), ("HTML…", ReportFormat::Html)]
+            {
+                if ui
+                    .add_enabled(
+                        !self.vm.is_busy() && self.top_filter == self.top_filter_input,
+                        egui::Button::new(label),
+                    )
+                    .on_hover_text(if de {
+                        "Zielordner für die angezeigte Trefferliste wählen"
+                    } else {
+                        "Choose a destination folder for the displayed results"
+                    })
+                    .clicked()
+                {
+                    export = Some(format);
+                }
+            }
+        });
+        export
+    }
+
+    fn export_top_files(&mut self, format: dirsize_core::report::ReportFormat) {
+        use dirsize_core::report::ReportFormat;
+        let Some(folder) = pick_folder_dialog(None) else {
+            return;
+        };
+        let Some(store) = self.vm.store() else { return };
+        let ext = match format {
+            ReportFormat::Csv => "csv",
+            ReportFormat::Html => "html",
+        };
+        let stamp = dirsize_core::report::filename_timestamp();
+        let path = folder.join(format!("k-dirsize-top-{stamp}.{ext}"));
+        let de = self.settings.lang == Lang::De;
+        let result = platform::require_destination_access(&path).and_then(|_| {
+            format
+                .save_new(&path, store, self.nav_dir, &self.lists_cache.top_files, de)
+                .map_err(|e| e.to_string())
+        });
+        self.status_toast = Some(match result {
+            Ok(()) => (
+                format!(
+                    "{} {}",
+                    if de { "Gespeichert unter" } else { "Saved to" },
+                    path.display()
+                ),
+                false,
+            ),
+            Err(error) => (error, true),
+        });
+    }
+
     pub(super) fn show_top_files_table(&mut self, ui: &mut egui::Ui) {
+        let export = self.top_file_controls(ui);
         self.ensure_lists_cache();
+        if let Some(format) = export {
+            self.export_top_files(format);
+        }
         let pal = self.palette;
         let lang = self.settings.lang;
         let tr = lang.strings();

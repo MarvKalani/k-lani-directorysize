@@ -224,19 +224,20 @@ impl ExtensionTable {
         let Some(ext_bytes) = extract_ext_bytes(name) else {
             return 0;
         };
-        let mut lower = String::with_capacity(ext_bytes.len());
-        for &b in ext_bytes {
-            lower.push((b as char).to_ascii_lowercase());
-        }
-        if let Some(&id) = self.index.get(&lower) {
+        let mut buffer = [0; MAX_EXTENSION_LEN];
+        let lower = &mut buffer[..ext_bytes.len()];
+        lower.copy_from_slice(ext_bytes);
+        lower.make_ascii_lowercase();
+        let lower = std::str::from_utf8(lower).expect("extract_ext_bytes returns ASCII");
+        if let Some(&id) = self.index.get(lower) {
             return id;
         }
         if self.names.len() >= u16::MAX as usize {
             return 0;
         }
         let id = self.names.len() as u16;
-        self.index.insert(lower.clone(), id);
-        self.names.push(lower);
+        self.index.insert(lower.to_owned(), id);
+        self.names.push(lower.to_owned());
         self.stats.push(ExtensionStat::default());
         id
     }
@@ -301,6 +302,8 @@ impl ExtensionTable {
     }
 }
 
+const MAX_EXTENSION_LEN: usize = 16;
+
 fn extract_ext_bytes(name: &[u8]) -> Option<&[u8]> {
     if name.len() < 3 {
         return None;
@@ -311,7 +314,7 @@ fn extract_ext_bytes(name: &[u8]) -> Option<&[u8]> {
         return None;
     }
     let ext = &name[dot_pos + 1..];
-    if ext.len() > 16 || !ext.iter().all(|b| b.is_ascii_alphanumeric()) {
+    if ext.len() > MAX_EXTENSION_LEN || !ext.iter().all(|b| b.is_ascii_alphanumeric()) {
         return None;
     }
     Some(ext)
@@ -698,6 +701,16 @@ impl TreeStore {
         limit: usize,
         by_allocated: bool,
     ) -> Vec<NodeId> {
+        self.top_files_matching(subtree_root, limit, by_allocated, |_, _, _| true)
+    }
+
+    pub(crate) fn top_files_matching(
+        &self,
+        subtree_root: NodeId,
+        limit: usize,
+        by_allocated: bool,
+        matches: impl Fn(NodeId, &Node, u64) -> bool,
+    ) -> Vec<NodeId> {
         if limit == 0 || subtree_root.is_none() {
             return Vec::new();
         }
@@ -708,14 +721,23 @@ impl TreeStore {
             return Vec::new();
         }
         if !start.is_dir() {
-            return vec![subtree_root];
+            let size = if by_allocated {
+                start.allocated_size
+            } else {
+                start.logical_size
+            };
+            return if matches(subtree_root, start, size) {
+                vec![subtree_root]
+            } else {
+                Vec::new()
+            };
         }
 
         // Min-Heap mit (Reverse(size), NodeId) hält genau die Top-`limit` Dateien in O(N log K)
         use std::cmp::Reverse;
         use std::collections::BinaryHeap;
 
-        let mut heap: BinaryHeap<(Reverse<u64>, u32)> = BinaryHeap::with_capacity(limit + 1);
+        let mut heap: BinaryHeap<(Reverse<u64>, u32)> = BinaryHeap::new();
         let mut stack = vec![subtree_root];
 
         while let Some(dir_id) = stack.pop() {
@@ -729,6 +751,9 @@ impl TreeStore {
                     } else {
                         cn.logical_size
                     };
+                    if !matches(cid, &cn, sz) {
+                        continue;
+                    }
                     if heap.len() < limit {
                         heap.push((Reverse(sz), cid.0));
                     } else if let Some(&(Reverse(min_sz), _)) = heap.peek() {

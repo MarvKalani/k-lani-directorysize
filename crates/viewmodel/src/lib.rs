@@ -1,6 +1,7 @@
 use dirsize_core::{
     copy_path_to_dir, move_path_to_dir, undo_action, ActionKind, ActionLog, ActionLogEntry,
-    DeleteDelta, DeleteMode, DeleteProvider, NodeId, RefreshDelta, SystemDeleteProvider, TreeStore,
+    DeleteDelta, DeleteMode, DeleteProvider, MemoryStats, NodeId, RefreshDelta,
+    SystemDeleteProvider, TreeStore,
 };
 use dirsize_scanner::{
     scan_path, scan_path_with_progress, ScanErrorEntry, ScanOptions, ScanProgress, ScanResult,
@@ -211,6 +212,7 @@ struct ChildRowsCacheEntry {
 /// Read-Optimized ViewModel: trennt Geschäftslogik & Projektion strikt von der GUI/CLI/FFI.
 pub struct ViewModel {
     store: Option<TreeStore>,
+    cached_memory_stats: Option<(u64, MemoryStats)>,
     delete_provider: Arc<dyn DeleteProvider>,
     audit_log_enabled: bool,
     expanded: HashSet<NodeId>,
@@ -249,6 +251,7 @@ impl ViewModel {
     pub fn new(delete_provider: Arc<dyn DeleteProvider>) -> Self {
         Self {
             store: None,
+            cached_memory_stats: None,
             delete_provider,
             audit_log_enabled: true,
             expanded: HashSet::new(),
@@ -342,6 +345,7 @@ impl ViewModel {
 
     /// Übernimmt einen bereits erstellten `TreeStore` direkt ins ViewModel.
     pub fn load_store(&mut self, store: TreeStore) {
+        self.cached_memory_stats = None;
         self.store = Some(store);
         self.expanded.clear();
         self.expanded.insert(NodeId::ROOT);
@@ -351,6 +355,19 @@ impl ViewModel {
 
     pub fn store(&self) -> Option<&TreeStore> {
         self.store.as_ref()
+    }
+
+    pub fn memory_stats(&mut self) -> Option<MemoryStats> {
+        let store = self.store.as_ref()?;
+        let generation = store.generation();
+        if let Some((cached_generation, stats)) = self.cached_memory_stats {
+            if cached_generation == generation {
+                return Some(stats);
+            }
+        }
+        let stats = store.memory_stats();
+        self.cached_memory_stats = Some((generation, stats));
+        Some(stats)
     }
 
     pub fn size_mode(&self) -> SizeMode {
@@ -568,11 +585,16 @@ impl ViewModel {
                 .snapshot_cost_us
                 .load(std::sync::atomic::Ordering::Relaxed),
         );
-        let interval = (cost * 20).max(Duration::from_millis(if self.live_shown {
-            500
+        let min_interval = if !self.live_shown {
+            Duration::from_millis(250)
+        } else if cfg!(windows) {
+            // Copying a large partial tree holds the store lock across all scanner workers.
+            // Keep the first view prompt and give directory enumeration longer uninterrupted runs.
+            Duration::from_millis(2500)
         } else {
-            250
-        }));
+            Duration::from_millis(500)
+        };
+        let interval = (cost * 20).max(min_interval);
         if self
             .last_snapshot_request
             .is_none_or(|t| t.elapsed() >= interval)
@@ -1340,6 +1362,36 @@ fn cmp_name_ci(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn memory_stats_follow_replacements_and_in_place_changes() {
+        let mut vm = ViewModel::default();
+        let empty = TreeStore::new(PathBuf::from("root"), 0, 0);
+        let mut larger = empty.clone();
+        let item = larger.add_entry_unpropagated(
+            NodeId::ROOT,
+            dirsize_core::EntrySpec {
+                name: b"item",
+                is_dir: false,
+                is_symlink: false,
+                has_error: false,
+                logical_size: 0,
+                allocated_size: 0,
+                mtime_secs: 0,
+                dev: 0,
+                ino: 0,
+                nlink: 1,
+            },
+        );
+        vm.load_store(empty.clone());
+        assert_eq!(vm.memory_stats().unwrap().live_nodes, 1);
+        vm.load_store(larger); // A new scan can start with the same generation.
+        assert_eq!(vm.memory_stats().unwrap().live_nodes, 2);
+        vm.store.as_mut().unwrap().delete_subtree(item.id).unwrap();
+        assert_eq!(vm.memory_stats().unwrap().live_nodes, 1);
+        vm.install_same_scan_tree(empty);
+        assert_eq!(vm.memory_stats().unwrap().total_nodes, 1);
+    }
 
     #[test]
     fn refresh_subtree_preserves_expanded_nested_folders_after_move() {

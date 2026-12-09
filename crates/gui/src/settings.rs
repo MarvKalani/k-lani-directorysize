@@ -443,6 +443,12 @@ impl AppSettings {
             BackendKind::Auto => "auto",
             BackendKind::LinuxPosix => "posix",
             BackendKind::LinuxIoUring => "io-uring",
+            #[cfg(windows)]
+            BackendKind::WindowsDirectory => "windows-directory",
+            #[cfg(windows)]
+            BackendKind::WindowsFind => "windows-find",
+            #[cfg(windows)]
+            BackendKind::WindowsMft => "windows-mft",
             BackendKind::Portable => "portable",
         };
         let percent_str = match self.percent_mode {
