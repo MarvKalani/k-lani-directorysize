@@ -10,6 +10,7 @@ use std::sync::{mpsc, Arc};
 #[derive(Default)]
 pub(super) struct Analysis {
     pub rings: Option<super::ui_rings::Rings>,
+    pub similar: super::ui_similar::Similar,
     pub reviewed: HashSet<NodeId>,
     pub hide_reviewed: bool,
     pub age: Option<usize>,
@@ -245,6 +246,8 @@ impl DirectorySizeApp {
         }
         self.duplicate_results(ui, lang);
         ui.separator();
+        self.show_similar_photos(ui, lang);
+        ui.separator();
         self.history_controls(ui, lang);
         #[cfg(windows)]
         self.schedule_controls(ui, lang);
@@ -274,12 +277,12 @@ impl DirectorySizeApp {
         let index = &mut self.analysis.group;
         ui.horizontal(|ui| {
             let old = *index;
-            if ui.add_enabled(*index > 0, egui::Button::new("◀")).clicked() {
+            if ui.add_enabled(*index > 0, egui::Button::new("«")).clicked() {
                 *index -= 1
             }
             ui.label(format!("{} / {}", *index + 1, found.groups.len()));
             if ui
-                .add_enabled(*index + 1 < found.groups.len(), egui::Button::new("▶"))
+                .add_enabled(*index + 1 < found.groups.len(), egui::Button::new("»"))
                 .clicked()
             {
                 *index += 1

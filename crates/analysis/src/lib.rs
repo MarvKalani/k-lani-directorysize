@@ -6,6 +6,7 @@ mod json_file;
 pub mod preset;
 pub mod report;
 pub mod schedule;
+pub mod similar;
 mod xlsx;
 
 use std::io::{self, BufWriter, Write};

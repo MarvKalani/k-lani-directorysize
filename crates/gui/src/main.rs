@@ -25,6 +25,7 @@ mod ui_modals;
 mod ui_rings;
 mod ui_secondary;
 mod ui_settings;
+mod ui_similar;
 mod ui_space;
 mod ui_update;
 mod updater;
