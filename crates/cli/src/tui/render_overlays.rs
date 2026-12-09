@@ -703,6 +703,7 @@ pub(super) fn draw_help_frame(
                 "i  |  E",
                 "Was ist das, kann das weg?  |  Wo ist der Rest? + Zugriffsfehler",
             ),
+            ("t", "Ansicht: Details → Top-100 → Aufräumen → Dateitypen"),
         ]
     } else {
         vec![
@@ -747,6 +748,7 @@ pub(super) fn draw_help_frame(
                 "i  |  E",
                 "What is this, can it go?  |  Where is the rest? + access errors",
             ),
+            ("t", "View: Details → Top 100 → Cleanup → File types"),
         ]
     };
     if mc.file_ops {

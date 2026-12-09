@@ -1389,7 +1389,7 @@ pub fn run_tui(
                                     pane.tab,
                                     pane.cursor,
                                     pane.scroll,
-                                    &pane.top_files_cache,
+                                    ids!(pane),
                                     &ids,
                                     false,
                                 );
@@ -1440,7 +1440,7 @@ pub fn run_tui(
                                     &mut pane.cursor,
                                     &mut pane.scroll,
                                     active_list_h,
-                                    &pane.top_files_cache,
+                                    ids!(pane),
                                 );
                                 if ok_count > 0 {
                                     other_refresh_dir = first_parent;
@@ -1476,7 +1476,7 @@ pub fn run_tui(
                                     pane.tab,
                                     pane.cursor,
                                     pane.scroll,
-                                    &pane.top_files_cache,
+                                    ids!(pane),
                                     &ids,
                                     false,
                                 );
@@ -1528,7 +1528,7 @@ pub fn run_tui(
                                     &mut pane.cursor,
                                     &mut pane.scroll,
                                     active_list_h,
-                                    &pane.top_files_cache,
+                                    ids!(pane),
                                 );
                                 if ok_count > 0 {
                                     other_refresh_dir = Some(target.path.clone());
@@ -1568,7 +1568,7 @@ pub fn run_tui(
                                     pane.tab,
                                     pane.cursor,
                                     pane.scroll,
-                                    &pane.top_files_cache,
+                                    ids!(pane),
                                     &[],
                                     true,
                                 );
@@ -1616,7 +1616,7 @@ pub fn run_tui(
                                     &mut pane.cursor,
                                     &mut pane.scroll,
                                     active_list_h,
-                                    &pane.top_files_cache,
+                                    ids!(pane),
                                 );
                                 if ok_count > 0 {
                                     other_refresh_dir = Some(target.path.clone());
@@ -1706,7 +1706,7 @@ pub fn run_tui(
                 } else {
                     let single = match pane.tab {
                         Tab::Details => pane.vm.visible_rows().get(pane.cursor).map(|r| r.id),
-                        Tab::TopFiles => pane.top_files_cache.get(pane.cursor).copied(),
+                        Tab::TopFiles | Tab::Cleanup => ids!(pane).get(pane.cursor).copied(),
                         _ => None,
                     };
                     single
@@ -1826,7 +1826,8 @@ pub fn run_tui(
                     let pane = panes[active_pane].as_mut().unwrap();
                     pane.tab = match pane.tab {
                         Tab::Details => Tab::TopFiles,
-                        Tab::TopFiles => Tab::Extensions,
+                        Tab::TopFiles => Tab::Cleanup,
+                        Tab::Cleanup => Tab::Extensions,
                         Tab::Extensions => Tab::Details,
                         Tab::Errors => Tab::Details,
                     };
@@ -1838,7 +1839,8 @@ pub fn run_tui(
                 let pane = panes[active_pane].as_mut().unwrap();
                 pane.tab = match pane.tab {
                     Tab::Details => Tab::TopFiles,
-                    Tab::TopFiles => Tab::Extensions,
+                    Tab::TopFiles => Tab::Cleanup,
+                    Tab::Cleanup => Tab::Extensions,
                     Tab::Extensions => Tab::Details,
                     Tab::Errors => Tab::Details,
                 };
@@ -2000,7 +2002,7 @@ pub fn run_tui(
                     let pane = panes[active_pane].as_mut().unwrap();
                     let nid = match pane.tab {
                         Tab::Details => pane.vm.visible_rows().get(pane.cursor).map(|r| r.id),
-                        Tab::TopFiles => pane.top_files_cache.get(pane.cursor).copied(),
+                        Tab::TopFiles | Tab::Cleanup => ids!(pane).get(pane.cursor).copied(),
                         _ => None,
                     };
                     nid.filter(|&id| id != NodeId::ROOT)
@@ -2188,7 +2190,7 @@ pub fn run_tui(
                     let pane = panes[active_pane].as_mut().unwrap();
                     let nid = match pane.tab {
                         Tab::Details => pane.vm.visible_rows().get(pane.cursor).map(|r| r.id),
-                        Tab::TopFiles => pane.top_files_cache.get(pane.cursor).copied(),
+                        Tab::TopFiles | Tab::Cleanup => ids!(pane).get(pane.cursor).copied(),
                         _ => None,
                     };
                     nid.and_then(|id| pane.vm.store().map(|s| s.full_path(id)))
@@ -2208,7 +2210,7 @@ pub fn run_tui(
                     let pane = panes[active_pane].as_mut().unwrap();
                     let nid = match pane.tab {
                         Tab::Details => pane.vm.visible_rows().get(pane.cursor).map(|r| r.id),
-                        Tab::TopFiles => pane.top_files_cache.get(pane.cursor).copied(),
+                        Tab::TopFiles | Tab::Cleanup => ids!(pane).get(pane.cursor).copied(),
                         _ => None,
                     };
                     nid.filter(|&id| id != NodeId::ROOT)
@@ -2395,8 +2397,8 @@ pub fn run_tui(
                                         }
                                     }
                                 }
-                            } else if pane.tab == Tab::TopFiles {
-                                if let Some(&fid) = pane.top_files_cache.get(pane.cursor) {
+                            } else if matches!(pane.tab, Tab::TopFiles | Tab::Cleanup) {
+                                if let Some(&fid) = ids!(pane).get(pane.cursor) {
                                     if let Some(p) = pane.vm.store().map(|s| s.full_path(fid)) {
                                         match read_file_preview(&p, 64 * 1024) {
                                             Ok(prev) => {
@@ -2421,7 +2423,7 @@ pub fn run_tui(
                 let total = pane.total_items();
                 let cur_id = match pane.tab {
                     Tab::Details => pane.vm.visible_rows().get(pane.cursor).map(|r| r.id),
-                    Tab::TopFiles => pane.top_files_cache.get(pane.cursor).copied(),
+                    Tab::TopFiles | Tab::Cleanup => ids!(pane).get(pane.cursor).copied(),
                     _ => None,
                 };
                 if let Some(id) = cur_id {
@@ -2461,8 +2463,8 @@ pub fn run_tui(
                             }
                         }
                     }
-                } else if pane.tab == Tab::TopFiles {
-                    if let Some(&fid) = pane.top_files_cache.get(pane.cursor) {
+                } else if matches!(pane.tab, Tab::TopFiles | Tab::Cleanup) {
+                    if let Some(&fid) = ids!(pane).get(pane.cursor) {
                         let _ = pane.vm.dispatch(Command::RevealNode(fid));
                         pane.tab = Tab::Details;
                         if let Some(pos) = pane.vm.visible_rows().iter().position(|r| r.id == fid) {
@@ -2481,8 +2483,7 @@ pub fn run_tui(
                         .copied()
                         .filter(|r| !r.is_dir)
                         .and_then(|r| pane.vm.store().map(|s| s.full_path(r.id))),
-                    Tab::TopFiles => pane
-                        .top_files_cache
+                    Tab::TopFiles | Tab::Cleanup => ids!(pane)
                         .get(pane.cursor)
                         .copied()
                         .and_then(|fid| pane.vm.store().map(|s| s.full_path(fid))),
@@ -2515,8 +2516,7 @@ pub fn run_tui(
                         .get(pane.cursor)
                         .copied()
                         .and_then(|r| pane.vm.store().map(|s| s.full_path(r.id))),
-                    Tab::TopFiles => pane
-                        .top_files_cache
+                    Tab::TopFiles | Tab::Cleanup => ids!(pane)
                         .get(pane.cursor)
                         .copied()
                         .and_then(|fid| pane.vm.store().map(|s| s.full_path(fid))),
@@ -2594,16 +2594,13 @@ pub fn run_tui(
                                 (s.full_path(r.id), pid)
                             })
                         }),
-                    Tab::TopFiles => {
-                        pane.top_files_cache
-                            .get(pane.cursor)
-                            .copied()
-                            .and_then(|fid| {
-                                pane.vm.store().map(|s| {
-                                    let pid = s.get(fid).map(|n| n.parent).filter(|p| p.is_some());
-                                    (s.full_path(fid), pid)
-                                })
+                    Tab::TopFiles | Tab::Cleanup => {
+                        ids!(pane).get(pane.cursor).copied().and_then(|fid| {
+                            pane.vm.store().map(|s| {
+                                let pid = s.get(fid).map(|n| n.parent).filter(|p| p.is_some());
+                                (s.full_path(fid), pid)
                             })
+                        })
                     }
                     _ => None,
                 };
@@ -2671,7 +2668,7 @@ pub fn run_tui(
                         pane.tab,
                         pane.cursor,
                         pane.scroll,
-                        &pane.top_files_cache,
+                        ids!(pane),
                         &[],
                         true,
                     );
@@ -2694,7 +2691,7 @@ pub fn run_tui(
                                 &mut pane.cursor,
                                 &mut pane.scroll,
                                 active_list_h,
-                                &pane.top_files_cache,
+                                ids!(pane),
                             );
                             status_msg = if lang == Lang::De {
                                 format!("Rückgängig: {}", restored_path.display())
@@ -2773,7 +2770,7 @@ pub fn run_tui(
                             pane.tab,
                             pane.cursor,
                             pane.scroll,
-                            &pane.top_files_cache,
+                            ids!(pane),
                             &[],
                             true,
                         );
@@ -2794,7 +2791,7 @@ pub fn run_tui(
                                     &mut pane.cursor,
                                     &mut pane.scroll,
                                     active_list_h,
-                                    &pane.top_files_cache,
+                                    ids!(pane),
                                 );
                                 let sign = if delta.delta_allocated >= 0 { "+" } else { "-" };
                                 status_msg = format!(

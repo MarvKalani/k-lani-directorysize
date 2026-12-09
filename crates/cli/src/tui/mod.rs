@@ -116,10 +116,24 @@ impl Heatmap {
     }
 }
 
+/// Node ids of the list tab on screen (Top files or Cleanup). A macro rather than a method so
+/// callers can borrow `pane.vm` mutably at the same time.
+macro_rules! ids {
+    ($pane:expr) => {
+        match $pane.tab {
+            Tab::Cleanup => &$pane.cleanup_ids[..],
+            _ => &$pane.top_files_cache[..],
+        }
+    };
+}
+pub(super) use ids;
+
 #[derive(Copy, Clone, Eq, PartialEq)]
 enum Tab {
     Details,
     TopFiles,
+    /// Cleanup finds (build output, caches, dependencies, leftovers), as in the desktop app.
+    Cleanup,
     Extensions,
     Errors,
 }
@@ -262,6 +276,11 @@ struct PaneState {
     scroll: usize,
     marked: HashSet<NodeId>,
     top_files_cache: Vec<NodeId>,
+    /// Cleanup finds and their node ids (same order), computed when the tab is opened.
+    cleanup_cache: Vec<dirsize_core::cleanup::Finding>,
+    cleanup_ids: Vec<NodeId>,
+    cleanup_gen: Option<u64>,
+    cleanup_rules: Vec<dirsize_core::cleanup::Rule>,
     ext_cache: Vec<(String, dirsize_core::ExtensionStat)>,
     cache_gen: u64,
 }
@@ -319,6 +338,10 @@ impl PaneState {
             scroll: 0,
             marked: HashSet::new(),
             top_files_cache: Vec::new(),
+            cleanup_cache: Vec::new(),
+            cleanup_ids: Vec::new(),
+            cleanup_gen: None,
+            cleanup_rules: dirsize_core::cleanup::builtin_rules(),
             ext_cache: Vec::new(),
             cache_gen: 0,
         };
@@ -338,12 +361,27 @@ impl PaneState {
             }
             self.cache_gen = cur_gen;
         }
+        // Cleanup finds walk the whole tree: only when the tab is open and the tree changed.
+        if self.tab == Tab::Cleanup && self.cleanup_gen != Some(cur_gen) {
+            if let Some(store) = self.vm.store() {
+                let home = dirsize_core::cleanup::user_home();
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                self.cleanup_cache =
+                    dirsize_core::cleanup::find(store, &self.cleanup_rules, home.as_deref(), now);
+                self.cleanup_ids = self.cleanup_cache.iter().map(|f| f.node).collect();
+            }
+            self.cleanup_gen = Some(cur_gen);
+        }
     }
 
     fn total_items(&mut self) -> usize {
         match self.tab {
             Tab::Details => self.vm.visible_rows().len(),
             Tab::TopFiles => self.top_files_cache.len(),
+            Tab::Cleanup => self.cleanup_ids.len(),
             Tab::Extensions => self.ext_cache.len(),
             Tab::Errors => self.error_tab_lines(Lang::En).len(),
         }
@@ -353,7 +391,7 @@ impl PaneState {
     fn cursor_node(&mut self) -> Option<NodeId> {
         match self.tab {
             Tab::Details => self.vm.visible_rows().get(self.cursor).map(|r| r.id),
-            Tab::TopFiles => self.top_files_cache.get(self.cursor).copied(),
+            Tab::TopFiles | Tab::Cleanup => ids!(self).get(self.cursor).copied(),
             _ => None,
         }
     }
@@ -795,7 +833,7 @@ fn capture_cursor_anchor(
                 }
             }
         }
-        Tab::TopFiles => {
+        Tab::TopFiles | Tab::Cleanup => {
             if let Some(store) = vm.store() {
                 if let Some(&cid) = top_files.get(cursor) {
                     if keep_current && !is_being_removed(store, cid) {
@@ -861,7 +899,7 @@ fn restore_cursor_anchor(
                 *scroll = desired_scroll.min(max_scroll);
             }
         }
-        Tab::TopFiles => {
+        Tab::TopFiles | Tab::Cleanup => {
             if let Some(new_idx) = top_files.iter().position(|&id| id == found_id) {
                 *cursor = new_idx;
                 let desired_scroll = new_idx.saturating_sub(anchor.screen_offset);
@@ -907,7 +945,7 @@ fn resolve_action_targets(
     }
     let single = match tab {
         Tab::Details => vm.visible_rows().get(cursor).map(|r| r.id),
-        Tab::TopFiles => top_files.get(cursor).copied(),
+        Tab::TopFiles | Tab::Cleanup => top_files.get(cursor).copied(),
         _ => None,
     };
     match single {
@@ -925,7 +963,7 @@ fn current_dir_path_for_cursor(
 ) -> PathBuf {
     let cur_id = match tab {
         Tab::Details => vm.visible_rows().get(cursor).map(|r| r.id),
-        Tab::TopFiles => top_files.get(cursor).copied(),
+        Tab::TopFiles | Tab::Cleanup => top_files.get(cursor).copied(),
         _ => None,
     };
     if let (Some(id), Some(store)) = (cur_id, vm.store()) {

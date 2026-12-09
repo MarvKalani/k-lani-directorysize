@@ -142,6 +142,8 @@ fn format_dual_pane_title(pane: &PaneState, is_active: bool, width: usize, lang:
         (Tab::Details, _) => "",
         (Tab::TopFiles, Lang::De) => "[Top] ",
         (Tab::TopFiles, Lang::En) => "[Top] ",
+        (Tab::Cleanup, Lang::De) => "[Aufr] ",
+        (Tab::Cleanup, Lang::En) => "[Clean] ",
         (Tab::Extensions, Lang::De) => "[Typ] ",
         (Tab::Extensions, Lang::En) => "[Ext] ",
         (Tab::Errors, Lang::De) => "[Err] ",
@@ -171,6 +173,8 @@ fn format_dual_col_header(
         let lbl = match (tab, lang) {
             (Tab::TopFiles, Lang::De) => "  Größe     Pfad",
             (Tab::TopFiles, Lang::En) => "  Size      Path",
+            (Tab::Cleanup, Lang::De) => "  Belegt    Fund",
+            (Tab::Cleanup, Lang::En) => "  Alloc     Find",
             (Tab::Extensions, Lang::De) => "  Dateityp        Belegt",
             (Tab::Extensions, Lang::En) => "  Extension       Alloc",
             _ => "  Fehler / Errors",
@@ -237,7 +241,7 @@ fn render_dual_row_cell(
     };
     let row_node_id = match pane.tab {
         Tab::Details => rows_snapshot.get(item_idx).map(|r| r.id),
-        Tab::TopFiles => pane.top_files_cache.get(item_idx).copied(),
+        Tab::TopFiles | Tab::Cleanup => ids!(pane).get(item_idx).copied(),
         _ => None,
     };
     let is_marked = row_node_id
@@ -295,6 +299,21 @@ fn render_dual_row_cell(
                 } else {
                     format!("{sel_start}{marker}{name_col} {sz:>sz_w$}\x1b[0m")
                 }
+            } else {
+                " ".repeat(width)
+            }
+        }
+        Tab::Cleanup => {
+            if let Some(f) = pane.cleanup_cache.get(item_idx) {
+                let sz = fmt_size(f.bytes, lang);
+                let path_w = width.saturating_sub(13).max(8);
+                let full = store.full_path(f.node).to_string_lossy().into_owned();
+                let shown = truncate_path_left(&full, path_w);
+                let pad = path_w.saturating_sub(shown.chars().count());
+                format!(
+                    "{sel_start}{marker}{sz:>9} {shown}{}\x1b[0m",
+                    " ".repeat(pad)
+                )
             } else {
                 " ".repeat(width)
             }
@@ -361,6 +380,8 @@ pub(super) fn draw_full_width_pane(
         (Tab::Details, _) => "[Details]",
         (Tab::TopFiles, Lang::De) => "[Top-100 Dateien]",
         (Tab::TopFiles, Lang::En) => "[Top 100 Files]",
+        (Tab::Cleanup, Lang::De) => "[Aufräumen]",
+        (Tab::Cleanup, Lang::En) => "[Cleanup]",
         (Tab::Extensions, Lang::De) => "[Dateitypen]",
         (Tab::Extensions, Lang::En) => "[File Types]",
         (Tab::Errors, Lang::De) => "[Fehler]",
@@ -494,6 +515,24 @@ pub(super) fn draw_full_width_pane(
                 truncate_chars(&header_line, cols)
             );
         }
+        Tab::Cleanup => {
+            let header_line = format!(
+                "  {:>10}  {:>9}  {:<24} {}",
+                if lang == Lang::De { "Belegt" } else { "Alloc" },
+                if lang == Lang::De {
+                    "Geändert"
+                } else {
+                    "Changed"
+                },
+                if lang == Lang::De { "Fund" } else { "Find" },
+                if lang == Lang::De { "Pfad" } else { "Path" }
+            );
+            let _ = writeln!(
+                buf,
+                "{hdr_base}{}\x1b[0m\x1b[K\r",
+                truncate_chars(&header_line, cols)
+            );
+        }
         Tab::Extensions => {
             let header_line = format!(
                 "  {:<18} {:>11}  {:^16} {:>12}",
@@ -536,7 +575,7 @@ pub(super) fn draw_full_width_pane(
         let is_sel = item_idx == pane.cursor;
         let row_node_id = match pane.tab {
             Tab::Details => rows_snapshot.get(item_idx).map(|r| r.id),
-            Tab::TopFiles => pane.top_files_cache.get(item_idx).copied(),
+            Tab::TopFiles | Tab::Cleanup => ids!(pane).get(item_idx).copied(),
             _ => None,
         };
         let is_marked = row_node_id
@@ -607,6 +646,34 @@ pub(super) fn draw_full_width_pane(
                             if row.is_dir { row.file_count } else { 1 },
                         );
                     }
+                }
+            }
+            Tab::Cleanup => {
+                if let Some(f) = pane.cleanup_cache.get(item_idx) {
+                    let de = lang == Lang::De;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    let days = f.age_days(now);
+                    let age = match (days, de) {
+                        (0, true) => "heute".to_string(),
+                        (0, false) => "today".to_string(),
+                        (d, true) => format!("vor {d} T"),
+                        (d, false) => format!("{d} d ago"),
+                    };
+                    let rule = &pane.cleanup_rules[f.rule];
+                    let what = truncate_chars(rule.label(de), 24);
+                    let path_w = cols.saturating_sub(52).max(20);
+                    let full = store.full_path(f.node).to_string_lossy().into_owned();
+                    let _ = write!(
+                        buf,
+                        "{marker}{sel_start}{:>10}  {:>9}  {:<24} {}",
+                        fmt_size(f.bytes, lang),
+                        age,
+                        what,
+                        truncate_path_left(&full, path_w)
+                    );
                 }
             }
             Tab::TopFiles => {
@@ -917,7 +984,7 @@ pub(super) fn draw_bottom_chrome(
     } else {
         let cur_node_id = match pane.tab {
             Tab::Details => rows_snapshot.get(pane.cursor).map(|r| r.id),
-            Tab::TopFiles => pane.top_files_cache.get(pane.cursor).copied(),
+            Tab::TopFiles | Tab::Cleanup => ids!(pane).get(pane.cursor).copied(),
             _ => None,
         };
         let target_badge = if dual_pane {
