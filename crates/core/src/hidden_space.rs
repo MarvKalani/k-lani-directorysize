@@ -200,14 +200,17 @@ impl Reason {
                 if de {
                     format!("{n} Ordner ohne Leserecht: ihr Inhalt fehlt im Scan. {how}")
                 } else {
-                    format!("{n} folders without read access: their content is missing. {how}")
+                    let folders = if n == 1 { "folder" } else { "folders" };
+                    format!("{n} {folders} without read access: their content is missing. {how}")
                 }
             }
             Reason::Excluded(n) => {
                 if de {
-                    format!("{n} ausgelassene Ordner oder Muster (Einstellungen) wurden nicht gezählt.")
+                    let verb = if n == 1 { "wurde" } else { "wurden" };
+                    format!("{n} ausgelassene Ordner oder Muster (Einstellungen) {verb} nicht gezählt.")
                 } else {
-                    format!("{n} skipped folders or patterns (settings) were not counted.")
+                    let what = if n == 1 { "skipped folder or pattern" } else { "skipped folders or patterns" };
+                    format!("{n} {what} (settings) were not counted.")
                 }
             }
             Reason::Snapshots => if de {
