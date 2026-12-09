@@ -554,6 +554,7 @@ fn cpu_safe_threads() -> usize {
 /// [`SlotTable`] auf den Baumknoten, sobald der Elternordner eingetragen ist.
 struct WorkQueueState {
     queue: VecDeque<(u32, PathBuf)>,
+    // Workers that own at least one folder (including their private queues).
     in_flight: usize,
     done: bool,
 }
@@ -756,7 +757,8 @@ pub fn scan_path_with_progress(
                 let mut local_entries = 0usize;
                 let mut spare: Vec<DirBatch> = Vec::new();
                 let mut new_dirs: Vec<(u32, PathBuf)> = Vec::with_capacity(64);
-                let mut next_task: Option<(u32, PathBuf)> = None;
+                const LOCAL_TASKS: usize = 16;
+                let mut tasks = VecDeque::with_capacity(LOCAL_TASKS);
                 let flush = |local: &mut Vec<(u32, PathBuf, DirBatch)>,
                              spare: &mut Vec<DirBatch>| {
                     flush_local(&store_ref, local, spare, &progress_ref, &next_slot_ref);
@@ -770,7 +772,7 @@ pub fn scan_path_with_progress(
                         cvar.notify_all();
                         return;
                     }
-                    let (slot, dir_path) = match next_task.take() {
+                    let (slot, dir_path) = match tasks.pop_front() {
                         Some(task) => task,
                         None => {
                             let (lock, cvar) = &*work_ref;
@@ -853,7 +855,8 @@ pub fn scan_path_with_progress(
                             new_dirs.push((s, dir_path.join(bytes_to_os_str(name))));
                         }
                     }
-                    {
+                    progress_ref.dirs_completed.fetch_add(1, Ordering::Relaxed);
+                    if tasks.is_empty() || !new_dirs.is_empty() {
                         let (lock, cvar) = &*work_ref;
                         let mut wq = lock.lock().unwrap();
                         let pushed = new_dirs.len();
@@ -861,25 +864,24 @@ pub fn scan_path_with_progress(
                             progress_ref
                                 .dirs_discovered
                                 .fetch_add(pushed as u64, Ordering::Relaxed);
+                            wq.queue.extend(new_dirs.drain(..));
                         }
-                        progress_ref.dirs_completed.fetch_add(1, Ordering::Relaxed);
-                        wq.queue.extend(new_dirs.drain(..));
-                        wq.in_flight -= 1;
-                        // Take the next folder in the same lock.
-                        if let Some(task) = wq.queue.pop_front() {
-                            wq.in_flight += 1;
-                            next_task = Some(task);
+                        if tasks.is_empty() {
+                            if wq.queue.is_empty() {
+                                wq.in_flight -= 1;
+                                if wq.in_flight == 0 {
+                                    wq.done = true;
+                                    cvar.notify_all();
+                                }
+                            } else {
+                                // Keep small queues available to idle workers. On a wide tree,
+                                // take a fair share and scan consecutive leaves without locking.
+                                let count = wq.queue.len().div_ceil(threads).min(LOCAL_TASKS);
+                                tasks.extend(wq.queue.drain(..count));
+                            }
                         }
-                        let others = wq.queue.len().min(pushed);
-                        // Nur so viele Worker wecken, wie neue Arbeit da ist – `notify_all`
-                        // weckte bei 48 Threads für jeden Ordner alle, die dann um die
-                        // Warteschlange stritten.
-                        for _ in 0..others.min(threads) {
+                        for _ in 0..pushed.min(wq.queue.len()).min(threads) {
                             cvar.notify_one();
-                        }
-                        if next_task.is_none() && wq.queue.is_empty() && wq.in_flight == 0 {
-                            wq.done = true;
-                            cvar.notify_all();
                         }
                     }
 

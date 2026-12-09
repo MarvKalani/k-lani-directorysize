@@ -4,6 +4,10 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+### Verbessert
+
+- Beim parallelen Ordnerscan holen Worker bis zu 16 Ordner pro Zugriff aus der gemeinsamen Warteschlange. Bei wenigen wartenden Ordnern bleiben Aufgaben für andere Worker verfügbar.
+
 ## [0.1.2612092] – Wo ist der Rest?, Was ist das?, ähnliche Fotos, Updates mit einem Klick
 
 ### Neu
