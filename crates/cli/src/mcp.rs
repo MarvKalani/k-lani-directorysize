@@ -46,6 +46,8 @@ struct CachedScan {
     elapsed: Duration,
     backend: &'static str,
     errors: u64,
+    /// Drive used vs. scan found (whole-drive scans only), frozen at scan time.
+    space: Option<dirsize_core::hidden_space::SpaceCheck>,
     last_used: u64,
 }
 
@@ -613,11 +615,15 @@ impl Server {
             backend,
             elapsed,
             errors,
+            denied_dirs,
             ..
         } = outcome
         else {
             return Err("unexpected scan outcome".into());
         };
+        let space = vm.store().filter(|_| !cross_fs).and_then(|store| {
+            dirsize_scanner::space_check(path, store.root().allocated_size, denied_dirs.len(), 0)
+        });
 
         // Older scans of this tree or of folders inside it are superseded.
         self.cache
@@ -635,6 +641,7 @@ impl Server {
             elapsed,
             backend,
             errors,
+            space,
             last_used: self.tick,
         });
         Ok((self.cache.len() - 1, NodeId::ROOT))
@@ -655,7 +662,7 @@ impl Server {
 
     fn scan_info(&self, slot: usize) -> Json {
         let c = &self.cache[slot];
-        Json::obj(vec![
+        let mut pairs = vec![
             ("root", path_json(&c.root)),
             ("age_seconds", Json::from(c.scanned_at.elapsed().as_secs())),
             (
@@ -665,7 +672,11 @@ impl Server {
             ("backend", Json::str(c.backend)),
             ("skipped_unreadable", Json::from(c.errors)),
             ("cross_filesystems", Json::Bool(c.cross_fs)),
-        ])
+        ];
+        if let Some(check) = &c.space {
+            pairs.push(("drive_check", space_check_json(check)));
+        }
+        Json::obj(pairs)
     }
 
     // ---------------------------------------------------------------- tools
@@ -951,6 +962,35 @@ fn disk_overview() -> Json {
         })
         .collect();
     Json::obj(vec![("drives", Json::Arr(drives))])
+}
+
+/// "Where is the rest?" for a whole-drive scan: drive used vs. scan found, with reasons.
+fn space_check_json(check: &dirsize_core::hidden_space::SpaceCheck) -> Json {
+    use dirsize_core::hidden_space::Verdict;
+    let (verdict, diff) = match check.verdict() {
+        Verdict::Matches => ("matches", 0),
+        Verdict::Hidden(b) => ("hidden", b),
+        Verdict::Over(b) => ("over", b),
+    };
+    Json::obj(vec![
+        ("drive_used", Json::from(check.drive_used)),
+        ("scan_found", Json::from(check.scanned)),
+        ("verdict", Json::str(verdict)),
+        ("difference", Json::from(diff)),
+        ("difference_human", Json::Str(format_bytes_iec(diff))),
+        ("approximate", Json::Bool(check.pooled())),
+        ("filesystem", Json::Str(check.fs_type.clone())),
+        (
+            "reasons",
+            Json::Arr(
+                check
+                    .reasons()
+                    .into_iter()
+                    .map(|r| Json::Str(r.text(false, check.os)))
+                    .collect(),
+            ),
+        ),
+    ])
 }
 
 fn action_log(args: &Json) -> ToolResult {

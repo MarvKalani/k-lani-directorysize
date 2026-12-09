@@ -120,6 +120,11 @@ impl ExcludeSet {
         set
     }
 
+    /// Number of entries (paths, names and patterns).
+    pub fn len(&self) -> usize {
+        self.paths.len() + self.names.len() + self.name_patterns.len() + self.path_patterns.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.paths.is_empty()
             && self.names.is_empty()

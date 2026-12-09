@@ -65,7 +65,10 @@ pub fn run_tui(
     let mut editor_overlay: Option<EditorOverlay> = None;
     let mut search_overlay: Option<SearchOverlay> = None;
     let mut bookmarks_overlay: Option<BookmarksOverlay> = None;
-    let mut status_msg = String::new();
+    let mut status_msg = panes[0]
+        .as_ref()
+        .and_then(|p| p.space_hint(lang))
+        .unwrap_or_default();
 
     let mut frame = String::with_capacity(32 * 1024);
 

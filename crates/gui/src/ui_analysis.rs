@@ -174,6 +174,7 @@ impl DirectorySizeApp {
 
     pub(super) fn show_analysis(&mut self, ui: &mut egui::Ui) {
         let lang = self.settings.lang;
+        self.show_space_check(ui);
         egui::CollapsingHeader::new(lang.text("Ordner als Ringdiagramm", "Folder ring chart"))
             .default_open(true)
             .show(ui, |ui| self.show_rings(ui, lang));

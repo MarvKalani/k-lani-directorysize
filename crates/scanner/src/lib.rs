@@ -257,6 +257,150 @@ pub fn filesystem_used_bytes(path: &Path) -> Option<u64> {
     filesystem_space(path).map(|s| s.used_bytes)
 }
 
+/// Is `path` the root of a drive (mount point, `C:\`)? Only then can a scan of it be compared
+/// with what the drive reports as used.
+pub fn is_volume_root(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(meta) = std::fs::metadata(path) else {
+            return false;
+        };
+        match path.parent() {
+            None => true,
+            Some(parent) => std::fs::metadata(parent).is_ok_and(|p| p.dev() != meta.dev()),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Component;
+        let mut c = path.components();
+        matches!(
+            (c.next(), c.next(), c.next()),
+            (Some(Component::Prefix(_)), Some(Component::RootDir), None)
+        )
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// The drive root that contains `path` (walks up to the last folder on the same device).
+pub fn volume_root_of(path: &Path) -> Option<PathBuf> {
+    let mut cur = path.to_path_buf();
+    loop {
+        if is_volume_root(&cur) {
+            return Some(cur);
+        }
+        cur = cur.parent()?.to_path_buf();
+    }
+}
+
+/// File system type of a drive root as the system names it (`ext4`, `btrfs`, `apfs`, `NTFS`).
+pub fn filesystem_type(root: &Path) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let content = std::fs::read_to_string("/proc/self/mounts").ok()?;
+        let want = root.to_string_lossy();
+        // The last matching line wins (later mounts hide earlier ones).
+        content
+            .lines()
+            .rev()
+            .filter_map(|l| {
+                let mut p = l.split_whitespace();
+                let _dev = p.next()?;
+                let mp = p.next()?.replace("\\040", " ");
+                let fs = p.next()?;
+                (mp == want).then(|| fs.to_string())
+            })
+            .next()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{CStr, CString};
+        use std::os::unix::ffi::OsStrExt;
+        let c = CString::new(root.as_os_str().as_bytes()).ok()?;
+        let mut sf = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+        if unsafe { libc::statfs(c.as_ptr(), sf.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        let sf = unsafe { sf.assume_init() };
+        let name = unsafe { CStr::from_ptr(sf.f_fstypename.as_ptr()) };
+        Some(name.to_string_lossy().into_owned())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetVolumeInformationW(
+                root: *const u16,
+                name: *mut u16,
+                name_len: u32,
+                serial: *mut u32,
+                max_component: *mut u32,
+                flags: *mut u32,
+                fs_name: *mut u16,
+                fs_name_len: u32,
+            ) -> i32;
+        }
+        let mut wide: Vec<u16> = root.as_os_str().encode_wide().collect();
+        if wide.last() != Some(&(b'\\' as u16)) {
+            wide.push(b'\\' as u16);
+        }
+        wide.push(0);
+        let mut fs = [0u16; 64];
+        let ok = unsafe {
+            GetVolumeInformationW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                fs.as_mut_ptr(),
+                fs.len() as u32,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let end = fs.iter().position(|&c| c == 0).unwrap_or(fs.len());
+        Some(String::from_utf16_lossy(&fs[..end]))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = root;
+        None
+    }
+}
+
+/// Compares a finished scan of a whole drive with what the drive reports as used.
+/// `None` unless `root` is a drive root (a scan of a subfolder cannot be compared).
+/// Only call it for scans that finished and stayed on one file system.
+pub fn space_check(
+    root: &Path,
+    scanned_allocated: u64,
+    denied_dirs: usize,
+    excluded: usize,
+) -> Option<dirsize_core::hidden_space::SpaceCheck> {
+    if !is_volume_root(root) {
+        return None;
+    }
+    let space = filesystem_space(root)?;
+    Some(dirsize_core::hidden_space::SpaceCheck {
+        drive_used: space.used_bytes,
+        drive_total: space.total_bytes,
+        scanned: scanned_allocated,
+        denied_dirs,
+        excluded,
+        fs_type: filesystem_type(root).unwrap_or_default(),
+        os: dirsize_core::hidden_space::Os::CURRENT,
+    })
+}
+
 /// Ergebnis eines vollständigen Scans inkl. Telemetrie.
 #[derive(Debug)]
 pub struct ScanResult {
@@ -925,6 +1069,18 @@ fn bytes_to_os_str(bytes: &[u8]) -> &OsStr {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn volume_roots_are_found() {
+        let tmp = std::env::temp_dir();
+        let root = volume_root_of(&tmp).expect("temp dir lies on some drive");
+        assert!(is_volume_root(&root));
+        assert!(tmp.starts_with(&root));
+        #[cfg(unix)]
+        assert!(is_volume_root(Path::new("/")));
+        #[cfg(windows)]
+        assert!(is_volume_root(Path::new("C:\\")) && !is_volume_root(Path::new("C:\\Windows")));
+    }
+
     use super::*;
 
     fn temp_tree(tag: &str, dirs: usize) -> PathBuf {

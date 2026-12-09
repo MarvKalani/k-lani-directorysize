@@ -255,6 +255,8 @@ struct PaneState {
     scan_elapsed: Duration,
     total_errors: u64,
     error_samples: Vec<ScanErrorEntry>,
+    /// Drive used vs. scan found (whole-drive scans only), frozen when the scan finished.
+    space: Option<dirsize_core::hidden_space::SpaceCheck>,
     tab: Tab,
     cursor: usize,
     scroll: usize,
@@ -284,10 +286,25 @@ impl PaneState {
                 elapsed,
                 errors,
                 error_samples,
+                denied_dirs,
                 ..
-            } => (backend, threads, elapsed, errors, error_samples),
+            } => {
+                let space = vm
+                    .store()
+                    .filter(|_| scan_opts.one_file_system)
+                    .and_then(|store| {
+                        dirsize_scanner::space_check(
+                            &path,
+                            store.root().allocated_size,
+                            denied_dirs.len(),
+                            scan_opts.exclude.len(),
+                        )
+                    });
+                (backend, threads, elapsed, errors, (error_samples, space))
+            }
             _ => unreachable!(),
         };
+        let (error_samples, space) = error_samples;
         let mut pane = Self {
             vm,
             root_path: path,
@@ -296,6 +313,7 @@ impl PaneState {
             scan_elapsed,
             total_errors,
             error_samples,
+            space,
             tab: Tab::Details,
             cursor: 0,
             scroll: 0,
@@ -327,8 +345,57 @@ impl PaneState {
             Tab::Details => self.vm.visible_rows().len(),
             Tab::TopFiles => self.top_files_cache.len(),
             Tab::Extensions => self.ext_cache.len(),
-            Tab::Errors => self.error_samples.len(),
+            Tab::Errors => self.error_tab_lines(Lang::En).len(),
         }
+    }
+
+    /// Lines of the "E" view: "Where is the rest?" for whole-drive scans, then skipped paths.
+    fn error_tab_lines(&self, lang: Lang) -> Vec<String> {
+        let de = lang == Lang::De;
+        let mut out = Vec::new();
+        if let Some(check) = &self.space {
+            out.push(
+                if de {
+                    "Wo ist der Rest?"
+                } else {
+                    "Where is the rest?"
+                }
+                .to_string(),
+            );
+            out.extend(
+                check
+                    .lines(de, |b| fmt_size(b, lang))
+                    .into_iter()
+                    .map(|l| format!("  {l}")),
+            );
+            out.push(String::new());
+        }
+        out.extend(
+            self.error_samples
+                .iter()
+                .map(|e| format!("{} -> {}", e.path.display(), e.reason)),
+        );
+        out
+    }
+
+    /// Status line hint after a scan when the drive uses clearly more than the scan found.
+    fn space_hint(&self, lang: Lang) -> Option<String> {
+        let check = self.space.as_ref()?;
+        matches!(
+            check.verdict(),
+            dirsize_core::hidden_space::Verdict::Hidden(_)
+        )
+        .then(|| {
+            format!(
+                "{}  {}",
+                check.headline(lang == Lang::De, |b| fmt_size(b, lang)),
+                if lang == Lang::De {
+                    "(E: warum)"
+                } else {
+                    "(E: why)"
+                }
+            )
+        })
     }
 
     fn clamp_view(&mut self, view_h: usize) {

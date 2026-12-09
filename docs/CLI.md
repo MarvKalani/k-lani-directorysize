@@ -31,6 +31,8 @@
 - `--threads N` setzt die Workerzahl. 0 bedeutet automatische Auswahl.
 - `--cross-fs` schließt eingebundene Dateisysteme in die Suche ein.
 
+Wird ein ganzes Laufwerk gescannt (`/`, ein Einhängepunkt oder `C:\`), folgt der Abschnitt „Wo ist der Rest?“: belegter Platz laut Laufwerk, im Scan gefundener Platz und die wahrscheinlichen Gründe für einen Unterschied, etwa Ordner ohne Leserecht, Snapshots oder Dateisystemverwaltung. Mit `--cross-fs` entfällt der Vergleich.
+
 ## report
 
 `k-dirsize report PFAD --output DATEI [OPTIONEN]` exportiert die größten passenden Dateien im gesamten Teilbaum. Die Filter werden gemeinsam vor der Rangliste angewendet.

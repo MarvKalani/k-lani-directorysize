@@ -521,7 +521,8 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
     vm.dispatch(Command::SetSizeMode(size_mode))?;
     vm.dispatch(Command::ExpandToDepth(depth))?;
 
-    let (backend_name, threads_used, elapsed, nodes, errors, error_samples) = match outcome {
+    let (backend_name, threads_used, elapsed, nodes, errors, error_samples, denied) = match outcome
+    {
         CommandOutcome::Scanned {
             backend,
             threads,
@@ -529,8 +530,16 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
             nodes,
             errors,
             error_samples,
-            ..
-        } => (backend, threads, elapsed, nodes, errors, error_samples),
+            denied_dirs,
+        } => (
+            backend,
+            threads,
+            elapsed,
+            nodes,
+            errors,
+            error_samples,
+            denied_dirs.len(),
+        ),
         _ => unreachable!(),
     };
 
@@ -613,6 +622,21 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
                     t("logisch", "logical"),
                     format_bytes_iec(st.logical_size),
                 );
+            }
+        }
+    }
+
+    // Whole-drive scans: compare with what the drive reports as used.
+    if one_file_system {
+        if let Some(check) = dirsize_scanner::space_check(
+            &store.full_path(dirsize_core::NodeId::ROOT),
+            store.root().allocated_size,
+            denied,
+            0,
+        ) {
+            println!("\n{}", t("Wo ist der Rest?", "Where is the rest?"));
+            for line in check.lines(de, format_bytes_iec) {
+                println!("  {line}");
             }
         }
     }

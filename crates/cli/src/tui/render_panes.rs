@@ -332,8 +332,8 @@ fn render_dual_row_cell(
             }
         }
         Tab::Errors => {
-            if let Some(err) = pane.error_samples.get(item_idx) {
-                let line = format!("{marker}{} -> {}", err.path.display(), err.reason);
+            if let Some(text) = pane.error_tab_lines(lang).get(item_idx) {
+                let line = format!("{marker}{text}");
                 format!("{sel_start}{}\x1b[0m", truncate_chars(&line, width))
             } else {
                 " ".repeat(width)
@@ -514,9 +514,9 @@ pub(super) fn draw_full_width_pane(
         }
         Tab::Errors => {
             let header_line = if lang == Lang::De {
-                "  Übersprungene Pfade / Zugriffsfehler"
+                "  Laufwerk und übersprungene Pfade"
             } else {
-                "  Skipped paths / access errors"
+                "  Drive check and skipped paths"
             };
             let _ = writeln!(
                 buf,
@@ -526,6 +526,11 @@ pub(super) fn draw_full_width_pane(
         }
     }
 
+    let error_lines = if pane.tab == Tab::Errors {
+        pane.error_tab_lines(lang)
+    } else {
+        Vec::new()
+    };
     for line_idx in 0..list_height {
         let item_idx = pane.scroll + line_idx;
         let is_sel = item_idx == pane.cursor;
@@ -654,8 +659,8 @@ pub(super) fn draw_full_width_pane(
                 }
             }
             Tab::Errors => {
-                if let Some(err) = pane.error_samples.get(item_idx) {
-                    let line = format!("{marker}{} -> {}", err.path.display(), err.reason);
+                if let Some(text) = error_lines.get(item_idx) {
+                    let line = format!("{marker}{text}");
                     buf.push_str(&truncate_chars(&line, cols));
                 }
             }

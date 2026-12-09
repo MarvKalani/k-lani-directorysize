@@ -25,6 +25,7 @@ mod ui_modals;
 mod ui_rings;
 mod ui_secondary;
 mod ui_settings;
+mod ui_space;
 mod ui_update;
 mod updater;
 #[cfg(windows)]
@@ -113,6 +114,8 @@ struct ScanTelemetry {
     errors: u64,
     error_samples: Vec<ScanErrorEntry>,
     denied_dirs: Vec<dirsize_scanner::DeniedDir>,
+    /// Drive used vs. scan found, frozen when the scan finished (whole-drive scans only).
+    space: Option<dirsize_core::hidden_space::SpaceCheck>,
 }
 
 /// Ein Ort im Verlauf: welcher Ordner wurde gescannt und welcher Unterordner war offen.
@@ -507,7 +510,21 @@ impl DirectorySizeApp {
                     if std::mem::take(&mut self.pending_start_split) && !self.dual_pane {
                         self.toggle_dual_pane();
                     }
+                    // Only a finished scan that stayed on one drive can be compared.
+                    let space = self
+                        .vm
+                        .store()
+                        .filter(|_| !self.vm.last_scan_stopped() && self.settings.one_file_system)
+                        .and_then(|store| {
+                            dirsize_scanner::space_check(
+                                &store.full_path(NodeId::ROOT),
+                                store.root().allocated_size,
+                                denied_dirs.len(),
+                                self.settings.scan_excludes.len(),
+                            )
+                        });
                     self.last_scan = Some(ScanTelemetry {
+                        space,
                         backend,
                         threads,
                         elapsed,
