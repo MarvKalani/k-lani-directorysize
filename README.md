@@ -42,11 +42,47 @@ Windows is not code-signed yet: on first start click *More info → Run anyway*.
 
 </details>
 
-![k-dirsize desktop app](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-gui-cleanup.gif)
+![k-dirsize: where the rest of the drive went, ring chart, similar photos, what a folder is](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-analysis.gif)
+
+## What it does
+
+**Find what takes the space.** A fast scan of a folder or a whole drive shows the folder tree with sizes and share bars, the 100 biggest files and the space per file type. The ring chart shows six levels at once; hover a piece to see its branch, click to go in. On Windows, scanning a whole NTFS drive as administrator reads its file table directly.
+
+**Where is the rest?** After scanning a whole drive, k-dirsize compares the space the drive reports as used with what it found in folders and explains the gap: folders without access, snapshots, System Restore, file system overhead, deleted files still held open.
+
+**What is this, can it go?** Well-known big folders and files such as `WinSxS`, `hiberfil.sys`, Docker data, iPhone backups or downloaded AI models get a colored mark: green can go, amber only with the right tool (the command is shown), blue keep.
+
+**Free space safely.** Cleanup finds build output, dependencies like `node_modules`, caches, old installers and the trash, with size and age. Duplicate files are found by content; a copy can be replaced by a hard link. **Similar photos** finds series shots and near-identical pictures by an image fingerprint, without an AI model and without uploading anything. Collect items from any view in the delete basket, check the total, then move them to the trash; `Ctrl+Z` brings them back.
+
+![Cleanup finds and the delete basket](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-gui-cleanup.gif)
+
+**Work with files.** Two panes (`F9`) to compare, copy and move, rename, select by pattern, pack and unpack archives, preview pictures and text, edit in the built-in editor, open a terminal in the folder. Back and forward return to the same view, item and scroll position.
+
+**Reports and automation.** Export the biggest files filtered by type, size and age to CSV, HTML, Excel or PDF, once or every day (Task Scheduler on Windows, a systemd timer on Linux, launchd on macOS). Save snapshots and compare them later to see what grew. AI agents can ask the built-in MCP server.
+
+**In the terminal.** `k-dirsize -t` runs the terminal UI, also over SSH: tree, Top 100, Cleanup and file types, two panes, editor and trash with undo. `i` explains the folder under the cursor, `E` shows where the rest of the drive went.
+
+![Terminal UI: cleanup, explanations, where the rest went](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-tui-cleanup.gif)
+
+| | Desktop app | Terminal UI | Command |
+| :-- | :-: | :-: | :-- |
+| Folder tree, Top 100, file types | ✓ | ✓ | `scan` |
+| Ring chart | ✓ | | |
+| Where is the rest? | ✓ | `E` | `scan`, MCP |
+| What is this, can it go? | ✓ | `i` | MCP |
+| Cleanup finds | ✓ | ✓ | |
+| Duplicate files | ✓ | | `duplicates`, `dedupe` |
+| Similar photos | ✓ | | |
+| Trash with undo, delete basket | ✓ | trash, undo | |
+| Two panes, editor, archives | ✓ | ✓ | |
+| Filtered reports, daily schedule | ✓ | | `report`, `schedule` |
+| Snapshots and comparison | ✓ | | `snapshot`, `compare` |
+| Sync folders | | | `sync` |
 
 <details>
-<summary><b>More demos</b>: two panes, editor, terminal UI, speed vs. <code>du</code></summary>
+<summary><b>More demos</b>: Back to the same spot, two panes, editor, terminal UI, speed vs. <code>du</code></summary>
 
+![Top files: filter, jump to a file, back to the same spot](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-topfiles.gif)
 ![Two panes: compare, copy, move](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-gui.gif)
 ![Preview, editor, themes, settings](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-gui-tools.gif)
 ![Terminal UI](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-tui.gif)
@@ -59,7 +95,7 @@ Windows is not code-signed yet: on first start click *More info → Run anyway*.
 
 Run `k-dirsize /?` for the full [command-line reference (German)](docs/CLI.md), or `k-dirsize report --help` for one command. The same reference is available offline in the desktop settings.
 
-Open **Analysis** after a scan to explore folder sizes as rings, find duplicate files, or save a snapshot for a later comparison. **Top files** exports the selected columns and filtered results to CSV, HTML, XLSX or PDF. The [feature checklist and tool comparison (German)](docs/ANALYSE-PLAN.md) covers the desktop and command-line workflows.
+The [feature checklist and tool comparison (German)](docs/ANALYSE-PLAN.md) covers the desktop and command-line workflows in detail.
 
 ```bash
 k-dirsize-gui ~             # desktop app (macOS: open the app, or k-dirsize -g ~)
@@ -88,7 +124,7 @@ It shows a preview and asks before changing anything. Files are written under a 
 claude mcp add k-dirsize -- k-dirsize mcp
 ```
 
-Your agent can then answer *"why is my disk full?"*: drives and free space, biggest folders, files and file types, search. Read-only; add `--allow-trash` to let it move things to the trash. [Tools and setup for other clients](docs/MCP.md)
+Your agent can then answer *"why is my disk full?"*: drives and free space, biggest folders, files and file types, search, where the rest of a drive went and what well-known folders are. Read-only; add `--allow-trash` to let it move things to the trash. [Tools and setup for other clients](docs/MCP.md)
 
 ## Support
 
