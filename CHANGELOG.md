@@ -4,6 +4,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+## [0.1.2612094] – Ringnavigation und Dateikennzeichnung
+
 ### Verbessert
 
 - Im Ring sind Ordner einfarbig und Dateien schraffiert. Legende und Auswahl zeigen den Typ auch als Symbol oder Text. Die Segmente einer Ebene werden gemeinsam gezeichnet. Neue Zeigereingaben können den laufenden Zoom sofort beenden.

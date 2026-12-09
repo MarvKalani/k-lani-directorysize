@@ -7,13 +7,13 @@
     "url": "https://github.com/MarvKalani/k-lani-directorysize",
     "source": "github"
   },
-  "version": "0.1.2612093",
+  "version": "0.1.2612094",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@k-lani/k-dirsize",
-      "version": "0.1.2612093",
+      "version": "0.1.2612094",
       "transport": {
         "type": "stdio"
       },
