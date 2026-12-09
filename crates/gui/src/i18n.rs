@@ -292,6 +292,8 @@ pub struct Strings {
     pub upd_manual_text: &'static str,
     pub upd_open_download: &'static str,
     pub upd_copy: &'static str,
+    pub upd_restart: &'static str,
+    pub upd_save_first: &'static str,
 }
 
 static DE: Strings = Strings {
@@ -570,6 +572,8 @@ static DE: Strings = Strings {
     upd_manual_text: "Diese Kopie kann sich nicht selbst aktualisieren (macOS-App oder schreibgeschützter Ordner). Lade die neue Version von der Release-Seite.",
     upd_open_download: "Download-Seite öffnen",
     upd_copy: "Befehl kopieren",
+    upd_restart: "Update installiert – neu starten",
+    upd_save_first: "Update installiert. Erst die Änderungen im Editor speichern, dann unten auf „neu starten“ klicken.",
 };
 
 static EN: Strings = Strings {
@@ -848,4 +852,6 @@ static EN: Strings = Strings {
     upd_manual_text: "This copy cannot update itself (macOS app or read-only folder). Download the new version from the release page.",
     upd_open_download: "Open download page",
     upd_copy: "Copy command",
+    upd_restart: "Update installed – restart",
+    upd_save_first: "Update installed. Save your editor changes first, then click “restart” at the bottom.",
 };

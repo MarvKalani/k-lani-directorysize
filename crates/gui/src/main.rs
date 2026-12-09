@@ -270,6 +270,8 @@ struct DirectorySizeApp {
     update: updater::UpdateState,
     update_kind: dirsize_core::update::InstallKind,
     update_dialog: bool,
+    /// Neustart nach installiertem Update angefordert.
+    update_restart: bool,
 }
 
 impl DirectorySizeApp {
@@ -363,6 +365,7 @@ impl DirectorySizeApp {
             update: updater::UpdateState::Idle,
             update_kind: updater::install_kind(),
             update_dialog: false,
+            update_restart: false,
         };
         app.init_updates();
 

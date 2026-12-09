@@ -32,10 +32,23 @@ impl DirectorySizeApp {
 
     /// Advances the background check/install; restarts once the new version is in place.
     pub(super) fn poll_update(&mut self, ctx: &egui::Context) {
+        let was_installing = matches!(self.update, UpdateState::Installing(..));
         if self.update.poll() {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
+        if was_installing && matches!(self.update, UpdateState::Installed(_)) {
+            self.update_restart = true;
+        }
+        if !std::mem::take(&mut self.update_restart) {
+            return;
+        }
         if let UpdateState::Installed(exe) = &self.update {
+            // Unsaved text in the editor would be lost: restart later from the status bar.
+            if self.editor_modal.as_ref().is_some_and(|ed| ed.doc.dirty) {
+                let tr = self.settings.lang.strings();
+                self.status_toast = Some((tr.upd_save_first.to_string(), true));
+                return;
+            }
             let exe = exe.clone();
             self.save_settings();
             let open = self.vm.store().map(|s| s.root_path().to_path_buf());
@@ -56,13 +69,18 @@ impl DirectorySizeApp {
             }
             UpdateState::Installing(..) => (tr.upd_installing.to_string(), pal.text_secondary),
             UpdateState::Failed(..) => (tr.upd_failed.to_string(), pal.danger),
+            UpdateState::Installed(_) => (tr.upd_restart.to_string(), pal.accent),
             _ => return,
         };
         let resp = ui.add(
             egui::Button::new(RichText::new(text).size(11.5).strong().color(color)).frame(false),
         );
-        if resp.clicked() && !matches!(self.update, UpdateState::Installing(..)) {
-            self.update_dialog = true;
+        if resp.clicked() {
+            match self.update {
+                UpdateState::Installing(..) => {}
+                UpdateState::Installed(_) => self.update_restart = true,
+                _ => self.update_dialog = true,
+            }
         }
         ui.label(RichText::new("•").size(11.5).color(pal.text_muted));
     }
