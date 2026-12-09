@@ -1200,8 +1200,7 @@ impl DirectorySizeApp {
                 };
                 egui::Frame::new().fill(fill).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if ui
-                            .selectable_label(self.analysis.reviewed.contains(&fid), "✓")
+                        if reviewed_toggle(ui, self.analysis.reviewed.contains(&fid))
                             .on_hover_text(if lang == Lang::De {
                                 "Als geprüft markieren"
                             } else {
@@ -1855,6 +1854,33 @@ fn code_label(ui: &mut egui::Ui, text: &str) {
         job.append(part, 0.0, format);
     }
     ui.label(job);
+}
+
+/// "Reviewed" toggle of a Top files row: a painted check mark, because the default fonts
+/// have no glyph for ✓ (it showed as an empty box).
+fn reviewed_toggle(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+    let visuals = ui.style().interact_selectable(&resp, on);
+    let painter = ui.painter();
+    if on || resp.hovered() {
+        painter.rect_filled(rect.shrink(1.0), 3.0, visuals.weak_bg_fill);
+    }
+    let color = if on {
+        visuals.fg_stroke.color
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let c = rect.center();
+    let pts = vec![
+        c + egui::vec2(-4.5, 0.5),
+        c + egui::vec2(-1.5, 3.5),
+        c + egui::vec2(4.5, -3.5),
+    ];
+    painter.add(egui::Shape::line(
+        pts,
+        egui::Stroke::new(if on { 2.0 } else { 1.2 }, color),
+    ));
+    resp
 }
 
 #[cfg(test)]
