@@ -183,6 +183,10 @@ pub struct AppSettings {
     pub show_quick_access: bool,
     /// Geöffneten Ordner auf Änderungen von außen beobachten und automatisch aktualisieren.
     pub live_refresh: bool,
+    /// Einmal am Tag bei npm nach einer neuen Version fragen.
+    pub update_check: bool,
+    /// Zeitpunkt der letzten Update-Prüfung (Unix-Sekunden).
+    pub update_last_check: u64,
     pub mc_features: McFeatures,
     pub move_targets: Vec<MoveTarget>,
     pub active_move_target: usize,
@@ -242,6 +246,8 @@ impl Default for AppSettings {
             scan_excludes: Vec::new(),
             show_quick_access: true,
             live_refresh: true,
+            update_check: true,
+            update_last_check: 0,
             mc_features: McFeatures::all(),
             move_targets: Vec::new(),
             active_move_target: 0,
@@ -385,6 +391,10 @@ impl AppSettings {
                 }
                 "quick_access" => s.show_quick_access = parse_bool(v, s.show_quick_access),
                 "live_refresh" => s.live_refresh = parse_bool(v, s.live_refresh),
+                "update_check" => s.update_check = parse_bool(v, s.update_check),
+                "update_last_check" => {
+                    s.update_last_check = v.trim().parse().unwrap_or(s.update_last_check)
+                }
                 "feat_file_ops" => s.mc_features.file_ops = parse_bool(v, s.mc_features.file_ops),
                 "feat_search_filter" => {
                     s.mc_features.search_filter = parse_bool(v, s.mc_features.search_filter)
@@ -511,6 +521,8 @@ impl AppSettings {
             self.active_move_target,
         );
         body.push_str(&format!("live_refresh={}\n", self.live_refresh));
+        body.push_str(&format!("update_check={}\n", self.update_check));
+        body.push_str(&format!("update_last_check={}\n", self.update_last_check));
         body.push_str(&format!("start_view={}\n", self.start_view.as_str()));
         if !self.cleanup_disabled.is_empty() {
             body.push_str(&format!(

@@ -4,6 +4,10 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+### Neu
+- **Update-Prüfung (GUI):** Einmal am Tag fragt die App bei `registry.npmjs.org` nach der neuesten Version; unten rechts erscheint dann „Update verfügbar: vX“. In den Einstellungen abschaltbar, Microsoft-Store- und Mac-App-Store-Versionen prüfen nicht
+- **Update mit einem Klick** für entpackte Windows- und Linux-Kopien: Das npm-Paket wird mit der dort veröffentlichten SHA-512-Prüfsumme verglichen, die Programmdateien werden ausgetauscht (die alten bleiben bis zum nächsten Start als `.old` liegen), dann startet die App mit dem offenen Ordner neu. Mit npm oder winget installierte Kopien zeigen den passenden Befehl, macOS verweist auf die Download-Seite
+
 ## [0.1.2612091] – Windows-Scan mit 8 Threads, Kopfleiste, Versionsanzeige
 
 ### Verbessert

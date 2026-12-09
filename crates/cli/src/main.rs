@@ -1,6 +1,6 @@
 mod bench;
 #[cfg(feature = "mcp")]
-mod json;
+use dirsize_core::json;
 #[cfg(feature = "mcp")]
 mod mcp;
 #[cfg(feature = "sync")]

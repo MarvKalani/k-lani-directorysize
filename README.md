@@ -30,6 +30,8 @@ Windows is not code-signed yet: on first start click *More info → Run anyway*.
 
 **With npm** (all systems): `npm i -g @k-lani/k-dirsize`
 
+**Updates:** once a day the desktop app asks `registry.npmjs.org` for the latest version (no personal data; turn it off in Settings). An unpacked Windows or Linux copy updates with one click: the npm package is checked against its published SHA-512, then the app restarts. npm, winget and macOS copies only show how to update.
+
 <details>
 <summary><b>macOS</b>: terminal command, Full Disk Access, keys</summary>
 

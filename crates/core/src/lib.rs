@@ -5,10 +5,12 @@ pub mod delete;
 pub mod editor;
 pub mod exclude;
 pub mod format;
+pub mod json;
 pub mod mc_tools;
 pub mod nav;
 pub mod preview;
 pub mod sync;
+pub mod update;
 
 /// Unterstützungs-Link (fest verdrahtet, wird in CLI-Hilfe, TUI-Hilfe und GUI angezeigt).
 /// Internal key under which files without an extension are grouped.

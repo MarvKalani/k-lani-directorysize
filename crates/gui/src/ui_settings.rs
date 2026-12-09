@@ -966,6 +966,24 @@ impl DirectorySizeApp {
                     {
                         changed = true;
                     }
+                    if self.update_kind.checks_for_updates()
+                        && ui
+                            .checkbox(&mut self.settings.update_check, tr.set_update_check)
+                            .on_hover_text(tr.set_update_check_tip)
+                            .changed()
+                    {
+                        changed = true;
+                        if self.settings.update_check {
+                            // Sofort einmal prüfen statt erst beim nächsten Start.
+                            self.settings.update_last_check = 0;
+                            self.init_updates();
+                        } else if matches!(
+                            self.update,
+                            updater::UpdateState::Checking(_) | updater::UpdateState::Available(_)
+                        ) {
+                            self.update = updater::UpdateState::Idle;
+                        }
+                    }
                 });
 
                 ui.add_space(10.0);

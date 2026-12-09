@@ -411,6 +411,7 @@ dependencies = [
  "dirsize-scanner",
  "dirsize-viewmodel",
  "eframe",
+ "flate2",
  "image",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

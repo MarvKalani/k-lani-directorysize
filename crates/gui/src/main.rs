@@ -23,6 +23,8 @@ mod ui_excludes;
 mod ui_modals;
 mod ui_secondary;
 mod ui_settings;
+mod ui_update;
+mod updater;
 mod zoom;
 
 use ui_editor::{EditorLayoutCache, GuiEditorModal};
@@ -264,6 +266,10 @@ struct DirectorySizeApp {
     excludes_page: ui_excludes::ExcludesPage,
     /// Gesammelter Strg+Mausrad-Weg bis zur nächsten Zoomstufe.
     zoom_wheel_acc: f32,
+    /// Update-Prüfung bei npm und Installation per Klick.
+    update: updater::UpdateState,
+    update_kind: dirsize_core::update::InstallKind,
+    update_dialog: bool,
 }
 
 impl DirectorySizeApp {
@@ -354,7 +360,11 @@ impl DirectorySizeApp {
             cleanup_form: ui_cleanup::RuleForm::default(),
             excludes_page: ui_excludes::ExcludesPage::default(),
             zoom_wheel_acc: 0.0,
+            update: updater::UpdateState::Idle,
+            update_kind: updater::install_kind(),
+            update_dialog: false,
         };
+        app.init_updates();
 
         if let Some(p) = initial_path {
             app.start_scan(p);
@@ -1199,6 +1209,7 @@ impl eframe::App for DirectorySizeApp {
         }
 
         self.poll_jobs(&ctx);
+        self.poll_update(&ctx);
         if let Some(z) = zoom::handle_input(&ctx, self.settings.ui_zoom, &mut self.zoom_wheel_acc) {
             self.set_ui_zoom(&ctx, z);
         }
@@ -1221,6 +1232,7 @@ impl eframe::App for DirectorySizeApp {
         self.show_prompt_modal(&ctx);
         self.show_search_modal(&ctx);
         self.show_bookmarks_modal(&ctx);
+        self.show_update_dialog(&ctx);
     }
 }
 

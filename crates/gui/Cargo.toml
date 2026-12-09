@@ -20,6 +20,7 @@ mac-app-store = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dirs
 dirsize-core = { path = "../core" }
 dirsize-scanner = { path = "../scanner" }
 dirsize-viewmodel = { path = "../viewmodel" }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "clipboard"] }
 

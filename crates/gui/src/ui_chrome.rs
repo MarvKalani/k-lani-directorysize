@@ -1149,6 +1149,7 @@ impl DirectorySizeApp {
                                 .color(pal.text_muted),
                         )
                         .on_hover_text(concat!("k-dirsize ", env!("CARGO_PKG_VERSION")));
+                        self.update_status_widget(ui);
                         if self.vm.store().is_some() {
                             ui.label(RichText::new("•").size(11.5).color(pal.text_muted));
                         }

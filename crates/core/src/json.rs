@@ -1,4 +1,4 @@
-//! Minimal zero-dependency JSON (RFC 8259) for the MCP server: parse and serialize.
+//! Minimal zero-dependency JSON (RFC 8259): parse and serialize (MCP server, update check).
 //!
 //! Deliberately small: numbers are `f64` (integers up to 2^53 are exact, which covers byte
 //! counts up to 8 PiB), objects keep insertion order, nesting depth is capped.
