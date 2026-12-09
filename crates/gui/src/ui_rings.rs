@@ -5,7 +5,6 @@
 
 use super::*;
 use dirsize_core::TreeStore;
-use std::cell::Cell;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 pub(super) struct Rings {
@@ -14,7 +13,7 @@ pub(super) struct Rings {
     total: u64,
     levels: usize,
     /// Legend row under the mouse in the last frame (the legend is drawn after the ring).
-    legend_hover: Cell<Option<usize>>,
+    legend_hover: Option<usize>,
     legend_scope: NodeId,
 }
 
@@ -71,7 +70,7 @@ impl Rings {
             arcs: Vec::new(),
             total: size(key.1),
             levels: 1,
-            legend_hover: Cell::new(None),
+            legend_hover: None,
             legend_scope: key.1,
         };
         let mut pending = vec![(key.1, 0u8, 0., TAU, None)];
@@ -373,8 +372,7 @@ impl DirectorySizeApp {
                         .dnd_set_drag_payload(ui_basket::CollectDrag(vec![store.full_path(id)]));
                 }
             }
-            let hovered =
-                ring_hit.or_else(|| rings.legend_hover.get().filter(|&i| i < rings.arcs.len()));
+            let hovered = ring_hit.or_else(|| rings.legend_hover.filter(|&i| i < rings.arcs.len()));
             let marked = |id: Option<NodeId>| {
                 !self.basket.is_empty()
                     && id.is_some_and(|id| {
@@ -726,7 +724,7 @@ impl DirectorySizeApp {
                         }
                     }
                 }
-                rings.legend_hover.set(legend_hover);
+                rings.legend_hover = legend_hover;
             });
         });
         // Full path of what is under the mouse (the centre has only room for the name).

@@ -11,7 +11,6 @@ impl DirectorySizeApp {
         let total_count = pending.paths.len();
         let preview_paths = &pending.paths[..total_count.min(8)];
         let warnings = pending.warnings.clone();
-        let _total_size = &pending.total_size_label;
 
         let mut do_confirm = false;
         let mut do_cancel = false;

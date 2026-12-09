@@ -206,7 +206,6 @@ struct ChildRowsCacheEntry {
     dir: NodeId,
     epoch: u64,
     generation: u64,
-    filter: String,
     rows: Arc<[VisibleRow]>,
 }
 
@@ -1113,7 +1112,6 @@ impl ViewModel {
                 && e.tree == tree
                 && e.epoch == self.rows_epoch
                 && e.generation == generation
-                && e.filter == self.filter
         }) {
             let entry = cache.remove(pos);
             let rows = Arc::clone(&entry.rows);
@@ -1136,7 +1134,6 @@ impl ViewModel {
             dir: dir_id,
             epoch: self.rows_epoch,
             generation,
-            filter: self.filter.clone(),
             rows: Arc::clone(&rows),
         });
         rows

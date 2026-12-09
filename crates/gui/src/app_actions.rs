@@ -718,15 +718,30 @@ impl DirectorySizeApp {
     }
 
     pub(super) fn ask_permanent_delete_nodes(&mut self, ids: Vec<NodeId>) {
+        self.prepare_permanent_delete(ids, false);
+    }
+
+    fn prepare_permanent_delete(&mut self, ids: Vec<NodeId>, right: bool) {
         let tr = self.settings.lang.strings();
-        let Some(store) = self.vm.store() else { return };
+        let store = if right {
+            self.secondary_pane
+                .as_ref()
+                .and_then(|pane| pane.vm.store())
+        } else {
+            self.vm.store()
+        };
+        let Some(store) = store else { return };
         let mut deduped = store.dedup_selection(&ids);
         if deduped.is_empty() {
             self.status_toast = Some((tr.err_root_delete.into(), true));
             return;
         }
         // Größte zuerst: die Vorschau zeigt dann, was am meisten Platz bringt.
-        deduped.sort_by_key(|&id| std::cmp::Reverse(store.get(id).map_or(0, |n| n.allocated_size)));
+        if !right {
+            deduped.sort_by_key(|&id| {
+                std::cmp::Reverse(store.get(id).map_or(0, |n| n.allocated_size))
+            });
+        }
         let total_bytes: u64 = deduped
             .iter()
             .filter_map(|&id| store.get(id).map(|n| n.allocated_size))
@@ -751,59 +766,8 @@ impl DirectorySizeApp {
         let warnings = ui_cleanup::delete_warnings(store, &deduped, &self.settings);
         self.pending_perm_delete = Some(PendingPermanentDelete {
             paths,
-            right: false,
+            right,
             headline,
-            total_size_label,
-            warnings,
-        });
-    }
-
-    /// Shift+Entf im rechten Panel: gleiche Rückfrage wie links, Knoten aus `sp.vm`.
-    pub(super) fn ask_permanent_delete_right(&mut self, ids: Vec<NodeId>) {
-        let tr = self.settings.lang.strings();
-        let Some(store) = self.secondary_pane.as_ref().and_then(|sp| sp.vm.store()) else {
-            return;
-        };
-        let deduped: Vec<NodeId> = store
-            .dedup_selection(&ids)
-            .into_iter()
-            .filter(|&id| id != NodeId::ROOT)
-            .collect();
-        if deduped.is_empty() {
-            self.status_toast = Some((tr.err_root_delete.into(), true));
-            return;
-        }
-        let total_bytes: u64 = deduped
-            .iter()
-            .filter_map(|&id| store.get(id).map(|n| n.allocated_size))
-            .sum();
-        let total_size_label = format_size_locale(
-            total_bytes,
-            self.settings.size_unit_style,
-            self.settings.lang,
-        );
-        let headline = if deduped.len() == 1 {
-            let id = deduped[0];
-            let kind = if store.get(id).map(|n| n.is_dir()).unwrap_or(false) {
-                tr.kind_dir
-            } else {
-                tr.kind_file
-            };
-            format!("{kind} „{}“ ({total_size_label})", store.name_lossy(id))
-        } else {
-            format!(
-                "{} {} ({total_size_label})",
-                deduped.len(),
-                tr.toast_entries
-            )
-        };
-        let paths: Vec<PathBuf> = deduped.iter().map(|&id| store.full_path(id)).collect();
-        let warnings = ui_cleanup::delete_warnings(store, &deduped, &self.settings);
-        self.pending_perm_delete = Some(PendingPermanentDelete {
-            paths,
-            right: true,
-            headline,
-            total_size_label,
             warnings,
         });
     }
@@ -2132,7 +2096,7 @@ impl DirectorySizeApp {
             });
         }
         if let Some(ids) = perm_del {
-            self.ask_permanent_delete_right(ids);
+            self.prepare_permanent_delete(ids, true);
         }
         if let Some(op) = op {
             self.run_secondary_op(op);

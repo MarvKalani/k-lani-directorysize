@@ -103,7 +103,6 @@ struct PendingPermanentDelete {
     /// true = Knoten gehören zum rechten Panel (Split-Ansicht).
     right: bool,
     headline: String,
-    total_size_label: String,
     /// Hinweise zu erkannten Ordnern (z. B. Rust-Build-Ordner), vor dem Bestätigen angezeigt.
     warnings: Vec<String>,
 }
