@@ -4,6 +4,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+## [0.1.2612092] – Wo ist der Rest?, Was ist das?, ähnliche Fotos, Updates mit einem Klick
+
 ### Neu
 
 - **Ko-fi in der TUI:** Der Unterstützen-Link steht wie in der Desktop-App rechts in der Titelzeile (nur bei genug Breite). Wurde in einer Sitzung etwas in den Papierkorb gelegt oder gelöscht, nennt k-dirsize beim Beenden die Menge und den Link. `npm fund` zeigt den Link bei global installierten Paketen grundsätzlich nicht an; im Paket ist er hinterlegt und erscheint auf npmjs.com
