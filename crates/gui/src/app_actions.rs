@@ -109,9 +109,19 @@ impl DirectorySizeApp {
                 self.history.visit(from, &to);
             }
         }
+        let came_from = self
+            .vm
+            .store()
+            .and_then(|s| child_on_path(s, dir_id, self.nav_dir));
         self.nav_dir = dir_id;
         self.nav_dir_path = self.vm.store().map(|s| s.full_path(dir_id));
         let _ = self.vm.dispatch(Command::RevealNode(dir_id));
+        // Nach oben (auch per Zurück oder Pfadleiste): der Ordner, aus dem man kam, wird
+        // ausgewählt und in den sichtbaren Bereich gerollt, wo immer er jetzt in der Liste steht.
+        if let Some(child) = came_from {
+            self.select_single(child);
+            self.kbd_scroll = true;
+        }
         if matches!(self.main_view, MainView::Settings | MainView::Excludes) {
             self.main_view = MainView::Details;
         }
@@ -2357,5 +2367,56 @@ impl DirectorySizeApp {
             }
             self.status_toast = Some(("Kein Terminal-Emulator gefunden.".into(), true));
         }
+    }
+}
+
+/// Liegt `ancestor` über `from`: der direkte Unterordner von `ancestor` auf dem Weg zu `from`.
+fn child_on_path(
+    store: &dirsize_core::TreeStore,
+    ancestor: NodeId,
+    from: NodeId,
+) -> Option<NodeId> {
+    if ancestor == from {
+        return None;
+    }
+    let chain = store.ancestors(from);
+    let pos = chain.iter().position(|&id| id == ancestor)?;
+    chain
+        .get(pos + 1)
+        .copied()
+        .filter(|&c| store.get(c).is_some_and(|n| !n.is_deleted()))
+}
+
+#[cfg(test)]
+mod came_from_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn going_up_picks_the_folder_one_came_from() {
+        let base = std::env::temp_dir().join(format!("k-dirsize-came-from-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("a").join("deep").join("deeper")).unwrap();
+        fs::create_dir_all(base.join("b")).unwrap();
+
+        let mut vm = ViewModel::default();
+        vm.set_audit_log_enabled(false);
+        vm.dispatch(Command::ScanSync {
+            path: base.clone(),
+            options: dirsize_scanner::ScanOptions::default(),
+        })
+        .unwrap();
+        let s = vm.store().unwrap();
+        let id = |p: &str| s.find_node_by_path(&base.join(p)).unwrap();
+        let (a, deep, deeper) = (id("a"), id("a/deep"), id("a/deep/deeper"));
+
+        assert_eq!(child_on_path(s, a, deep), Some(deep));
+        // Several levels up at once (path bar): the child on the way down.
+        assert_eq!(child_on_path(s, NodeId::ROOT, deeper), Some(a));
+        // Not an ancestor, same folder, going down: nothing to pick.
+        assert_eq!(child_on_path(s, id("b"), deep), None);
+        assert_eq!(child_on_path(s, a, a), None);
+        assert_eq!(child_on_path(s, deep, a), None);
+        let _ = fs::remove_dir_all(&base);
     }
 }
