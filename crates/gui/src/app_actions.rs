@@ -431,12 +431,14 @@ impl DirectorySizeApp {
                 self.main_view = target.view;
                 self.kbd_scroll = false;
                 self.center_selected = false;
-                self.view_restore = Some(ViewRestore {
-                    view: target.view,
-                    selected: target.selected.clone(),
-                    row: target.row,
-                    scroll: target.scroll,
-                });
+                // Nur die Listen merken sich Auswahl und Scrollposition.
+                self.view_restore = matches!(target.view, MainView::Details | MainView::TopFiles)
+                    .then(|| ViewRestore {
+                        view: target.view,
+                        selected: target.selected.clone(),
+                        row: target.row,
+                        scroll: target.scroll,
+                    });
             }
             None => {
                 // Frühere Wurzel neu einlesen und danach in den Ordner von damals springen.
@@ -2449,7 +2451,7 @@ impl DirectorySizeApp {
 /// Ansicht, die sich der Verlauf merkt; Seiten wie Einstellungen zählen als Details.
 fn from_view(v: MainView) -> MainView {
     match v {
-        MainView::TopFiles | MainView::Extensions => v,
+        MainView::TopFiles | MainView::Extensions | MainView::Analysis => v,
         _ => MainView::Details,
     }
 }
