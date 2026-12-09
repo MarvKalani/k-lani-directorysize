@@ -24,8 +24,10 @@ impl<T: PartialEq> NavHistory<T> {
         if from == *to {
             return;
         }
-        if self.back.last() != Some(&from) {
-            self.back.push(from);
+        // Same place again: keep the newest state of it (e.g. selection and scroll position).
+        match self.back.last_mut() {
+            Some(last) if *last == from => *last = from,
+            _ => self.back.push(from),
         }
         if self.back.len() > self.cap {
             self.back.remove(0);
@@ -121,5 +123,24 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 64);
+    }
+
+    /// A place with extra state (selection) that does not make it a different place.
+    #[derive(Clone, Debug)]
+    struct At(&'static str, u32);
+    impl PartialEq for At {
+        fn eq(&self, o: &Self) -> bool {
+            self.0 == o.0
+        }
+    }
+
+    #[test]
+    fn same_place_again_keeps_the_newest_state() {
+        let mut h = NavHistory::default();
+        h.visit(At("a", 1), &At("b", 0));
+        h.visit(At("a", 7), &At("c", 0));
+        let back = h.back(At("c", 0), |_| true).unwrap();
+        assert_eq!((back.0, back.1), ("a", 7));
+        assert!(!h.can_back());
     }
 }

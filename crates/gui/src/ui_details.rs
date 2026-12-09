@@ -237,6 +237,20 @@ impl DirectorySizeApp {
         }
 
         let rows = self.vm.children_rows(self.nav_dir);
+        let mut restore_offset = None;
+        if let Some(r) = self.view_restore.take_if(|r| r.view == MainView::Details) {
+            let ids: Vec<NodeId> = rows.iter().map(|r| r.id).collect();
+            let remembered = r
+                .selected
+                .as_ref()
+                .and_then(|p| self.vm.store().and_then(|s| s.find_node_by_path(p)));
+            if let Some(id) =
+                app_actions::restore_pick(&ids, remembered, r.selected.is_some(), r.row)
+            {
+                self.select_single(id);
+            }
+            restore_offset = Some(r.scroll);
+        }
         let selected = self.vm.selected();
         let show_inline_name_bar = self.settings.show_name_inline_bar;
         let dark_mode = self.settings.dark_mode;
@@ -280,15 +294,28 @@ impl DirectorySizeApp {
         let mut table_scroll = ScrollArea::both()
             .id_salt("details_table_scroll")
             .auto_shrink([false, false]);
+        let pitch = ROW_HEIGHT + ui.spacing().item_spacing.y;
+        let sel_row = selected.and_then(|s| ordered_ids.iter().position(|&id| id == s));
         if std::mem::take(&mut self.kbd_scroll) {
-            let pitch = ROW_HEIGHT + ui.spacing().item_spacing.y;
             let (cur, view_h) = self.details_scroll;
-            if let Some(off) = selected
-                .and_then(|s| ordered_ids.iter().position(|&id| id == s))
-                .and_then(|i| scroll_offset_for_row(i, pitch, cur, view_h))
-            {
+            if let Some(off) = sel_row.and_then(|i| scroll_offset_for_row(i, pitch, cur, view_h)) {
                 table_scroll = table_scroll.vertical_scroll_offset(off);
             }
+        }
+        if std::mem::take(&mut self.center_selected) {
+            // Sprung aus einer anderen Ansicht: Zeile mittig zeigen (auch wenn die Liste
+            // noch nie gezeichnet wurde und ihre Höhe unbekannt ist).
+            if let Some(i) = sel_row {
+                let view_h = match self.details_scroll.1 {
+                    h if h > 0.0 => h,
+                    _ => ui.available_height(),
+                };
+                let off = (i as f32 * pitch - (view_h - pitch) / 2.0).max(0.0);
+                table_scroll = table_scroll.vertical_scroll_offset(off);
+            }
+        }
+        if let Some(off) = restore_offset {
+            table_scroll = table_scroll.vertical_scroll_offset(off);
         }
         let table_out = table_scroll.show_rows(ui, ROW_HEIGHT, rows.len(), |ui, row_range| {
             let store = self.vm.store().unwrap();
@@ -1024,7 +1051,22 @@ impl DirectorySizeApp {
         let focus_dir = self.nav_dir;
         let size_mode = self.vm.size_mode();
 
+        let mut top_restore_offset = None;
+        if let Some(r) = self.view_restore.take_if(|r| r.view == MainView::TopFiles) {
+            let list = self.visible_top_files();
+            let remembered = r
+                .selected
+                .as_ref()
+                .and_then(|p| self.vm.store().and_then(|s| s.find_node_by_path(p)));
+            self.top_sel =
+                app_actions::restore_pick(&list, remembered, r.selected.is_some(), r.row);
+            top_restore_offset = Some(r.scroll);
+        }
+        let top_sel = self.top_sel;
+        let row_sel_bg = self.palette.bg_row_selected;
+
         let mut reveal_file: Option<NodeId> = None;
+        let mut picked_file: Option<NodeId> = None;
         let mut trash_file: Option<NodeId> = None;
         let mut move_file: Option<NodeId> = None;
         let mut preview_file: Option<NodeId> = None;
@@ -1064,31 +1106,41 @@ impl DirectorySizeApp {
         );
         ui.separator();
 
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.lists_cache.top_files.is_empty() {
-                    ui.label(RichText::new(tr.top_files_empty).color(pal.text_muted));
-                    return;
+        let mut top_area = ScrollArea::vertical()
+            .id_salt("top_files_scroll")
+            .auto_shrink([false, false]);
+        if let Some(off) = top_restore_offset {
+            top_area = top_area.vertical_scroll_offset(off);
+        }
+        let top_out = top_area.show(ui, |ui| {
+            if self.lists_cache.top_files.is_empty() {
+                ui.label(RichText::new(tr.top_files_empty).color(pal.text_muted));
+                return;
+            }
+            for (rank, &fid) in self.lists_cache.top_files.iter().enumerate() {
+                let Some(n) = store.get(fid) else { continue };
+                if n.is_deleted() {
+                    continue;
                 }
-                for (rank, &fid) in self.lists_cache.top_files.iter().enumerate() {
-                    let Some(n) = store.get(fid) else { continue };
-                    if n.is_deleted() {
-                        continue;
-                    }
-                    let sz = match size_mode {
-                        SizeMode::Allocated => n.allocated_size,
-                        SizeMode::Logical => n.logical_size,
-                    };
-                    let share_dir = (sz as f64 / focus_total as f64) as f32;
-                    let rel_to_top = (sz as f64 / max_file_size as f64) as f32;
-                    let full = store.full_path(fid);
-                    let mark = if self.basket.is_empty() {
-                        BasketMark::None
-                    } else {
-                        self.basket.mark(&full)
-                    };
+                let sz = match size_mode {
+                    SizeMode::Allocated => n.allocated_size,
+                    SizeMode::Logical => n.logical_size,
+                };
+                let share_dir = (sz as f64 / focus_total as f64) as f32;
+                let rel_to_top = (sz as f64 / max_file_size as f64) as f32;
+                let full = store.full_path(fid);
+                let mark = if self.basket.is_empty() {
+                    BasketMark::None
+                } else {
+                    self.basket.mark(&full)
+                };
 
+                let fill = if top_sel == Some(fid) {
+                    row_sel_bg
+                } else {
+                    Color32::TRANSPARENT
+                };
+                egui::Frame::new().fill(fill).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if ui
                             .selectable_label(self.analysis.reviewed.contains(&fid), "✓")
@@ -1160,6 +1212,7 @@ impl DirectorySizeApp {
                             .clicked()
                         {
                             reveal_file = Some(fid);
+                            picked_file = Some(fid);
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if icon_only_button(
@@ -1173,6 +1226,7 @@ impl DirectorySizeApp {
                             .clicked()
                             {
                                 trash_file = Some(fid);
+                                picked_file = Some(fid);
                             }
                             if icon_only_button(
                                 ui,
@@ -1185,6 +1239,7 @@ impl DirectorySizeApp {
                             .clicked()
                             {
                                 move_file = Some(fid);
+                                picked_file = Some(fid);
                             }
                             if icon_only_button(
                                 ui,
@@ -1197,24 +1252,20 @@ impl DirectorySizeApp {
                             .clicked()
                             {
                                 preview_file = Some(fid);
+                                picked_file = Some(fid);
                             }
                         });
-                    });
-                }
-            });
-
-        if let Some(fid) = reveal_file {
-            if let Some(parent) = self
-                .vm
-                .store()
-                .and_then(|s| s.get(fid))
-                .map(|n| n.parent)
-                .filter(|p| p.is_some())
-            {
-                self.navigate_to_dir(parent, true);
+                    })
+                });
             }
-            let _ = self.vm.dispatch(Command::Select(Some(fid)));
-            self.main_view = MainView::Details;
+        });
+        self.top_scroll = top_out.state.clamped_offset().y;
+
+        if let Some(id) = picked_file {
+            self.top_sel = Some(id);
+        }
+        if let Some(fid) = reveal_file {
+            self.reveal_from_top_files(fid);
         }
         if let Some(id) = preview_file {
             self.open_preview(id);

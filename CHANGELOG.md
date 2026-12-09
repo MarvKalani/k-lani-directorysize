@@ -13,6 +13,7 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ### Verbessert
 
+- **Zurück führt dorthin, wo man war (GUI):** Nach einem Klick in den Top-Dateien bringt Zurück wieder zu den Top-Dateien, an dieselbe Scrollposition und mit dem angeklickten Eintrag markiert; wurde er inzwischen gelöscht, ist der Eintrag markiert, der jetzt an seiner Stelle steht. Das gilt auch für die Detailliste. Die angeklickte Datei steht in den Details ausgewählt und mittig im Bild
 - **Nach oben (GUI):** Geht man in einen höheren Ordner zurück (Backspace, Pfeil nach oben, Zurück oder Pfadleiste), ist der Ordner ausgewählt, aus dem man kam, und die Liste rollt zu ihm, auch wenn er nach dem Löschen weit unten steht
 - Bekannte Dateiendungen benötigen beim Scannen keine temporäre Heap-Allokation mehr. Der NTFS-MFT-Scanner reserviert den Wurzelknoten beim Baumaufbau mit. Die Desktop-App verwendet die Speicherstatistik für die Statusleiste erneut, solange sich der Baum nicht ändert. Die [Windows-Messhistorie](docs/WINDOWS-PERFORMANCE.md#drei-optimierungen-am-9-dezember-2026) enthält die Vorher-Nachher-Messungen auf `C:\`.
 

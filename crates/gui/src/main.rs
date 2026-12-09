@@ -117,10 +117,33 @@ struct ScanTelemetry {
 
 /// Ein Ort im Verlauf: welcher Ordner wurde gescannt und welcher Unterordner war offen.
 /// Zurück über einen Neu-Scan hinweg stellt so die frühere Ansicht samt Elternordnern wieder her.
-#[derive(Clone, Debug, PartialEq)]
+/// Dazu die Ansicht (Details/Top-Dateien) mit Auswahl und Scrollposition, damit Zurück genau
+/// dorthin führt, wo man war.
+#[derive(Clone, Debug)]
 struct NavPoint {
     root: PathBuf,
     dir: PathBuf,
+    view: MainView,
+    /// Ausgewählter Eintrag und seine Zeile (Ersatz, falls er inzwischen gelöscht wurde).
+    selected: Option<PathBuf>,
+    row: usize,
+    scroll: f32,
+}
+
+/// Gleicher Ort = gleicher Ordner in derselben Ansicht; Auswahl und Scrollen zählen nicht.
+impl PartialEq for NavPoint {
+    fn eq(&self, other: &Self) -> bool {
+        self.root == other.root && self.dir == other.dir && self.view == other.view
+    }
+}
+
+/// Beim Zurückkehren wiederherzustellen (einmalig, in der Zeichenfunktion der Ansicht).
+#[derive(Clone, Debug)]
+struct ViewRestore {
+    view: MainView,
+    selected: Option<PathBuf>,
+    row: usize,
+    scroll: f32,
 }
 
 impl NavPoint {
@@ -128,6 +151,10 @@ impl NavPoint {
         Self {
             root: root.to_path_buf(),
             dir,
+            view: MainView::Details,
+            selected: None,
+            row: 0,
+            scroll: 0.0,
         }
     }
 
@@ -253,6 +280,13 @@ struct DirectorySizeApp {
     kbd_scroll: bool,
     /// Scroll-Offset & sichtbare Höhe der linken Liste aus dem letzten Frame.
     details_scroll: (f32, f32),
+    /// Zurück/Vor: Auswahl und Scrollposition der Zielansicht.
+    view_restore: Option<ViewRestore>,
+    /// Ausgewählten Eintrag der Detailliste mittig ins Bild rollen (Sprung aus Top-Dateien).
+    center_selected: bool,
+    /// Top-Dateien: zuletzt angeklickter Eintrag und Scrollposition.
+    top_sel: Option<NodeId>,
+    top_scroll: f32,
     prompt_modal: Option<GuiPromptModal>,
     search_modal: Option<GuiSearchModal>,
     show_bookmarks_modal: bool,
@@ -367,6 +401,10 @@ impl DirectorySizeApp {
             focus_path: None,
             kbd_scroll: false,
             details_scroll: (0.0, 0.0),
+            view_restore: None,
+            center_selected: false,
+            top_sel: None,
+            top_scroll: 0.0,
             prompt_modal: None,
             search_modal: None,
             show_bookmarks_modal: false,

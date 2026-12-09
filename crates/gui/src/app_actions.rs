@@ -102,9 +102,10 @@ impl DirectorySizeApp {
         if push_history && self.nav_dir != dir_id {
             if let (Some(from), Some(to)) = (
                 self.current_location(),
-                self.vm
-                    .store()
-                    .map(|s| NavPoint::at(s.root_path(), s.full_path(dir_id))),
+                self.vm.store().map(|s| NavPoint {
+                    view: from_view(self.main_view),
+                    ..NavPoint::at(s.root_path(), s.full_path(dir_id))
+                }),
             ) {
                 self.history.visit(from, &to);
             }
@@ -333,10 +334,74 @@ impl DirectorySizeApp {
         }
     }
 
+    /// Wo man gerade ist: Ordner, Ansicht, Auswahl samt Zeile und Scrollposition.
     pub(super) fn current_location(&self) -> Option<NavPoint> {
-        self.vm
+        let s = self.vm.store()?;
+        let mut p = NavPoint::at(s.root_path(), s.full_path(self.nav_dir));
+        p.view = from_view(self.main_view);
+        let (sel, list, scroll): (Option<NodeId>, Vec<NodeId>, f32) = match p.view {
+            MainView::TopFiles => (self.top_sel, self.visible_top_files(), self.top_scroll),
+            MainView::Details => (
+                self.vm.selected(),
+                self.vm
+                    .children_rows(self.nav_dir)
+                    .iter()
+                    .map(|r| r.id)
+                    .collect(),
+                self.details_scroll.0,
+            ),
+            _ => (None, Vec::new(), 0.0),
+        };
+        p.scroll = scroll;
+        if let Some(i) = sel.and_then(|id| list.iter().position(|&x| x == id)) {
+            p.row = i;
+            p.selected = Some(s.full_path(list[i]));
+        }
+        Some(p)
+    }
+
+    /// Klick auf eine Top-Datei: ihren Ordner in den Details öffnen, die Datei auswählen und
+    /// mittig zeigen. Zurück führt wieder zu den Top-Dateien an dieselbe Stelle.
+    pub(super) fn reveal_from_top_files(&mut self, fid: NodeId) {
+        self.top_sel = Some(fid);
+        let from = self.current_location();
+        let Some(parent) = self
+            .vm
             .store()
-            .map(|s| NavPoint::at(s.root_path(), s.full_path(self.nav_dir)))
+            .and_then(|s| s.get(fid))
+            .map(|n| n.parent)
+            .filter(|p| p.is_some())
+        else {
+            return;
+        };
+        self.navigate_to_dir(parent, false);
+        self.main_view = MainView::Details;
+        // Ein Filter der Detailliste würde die Datei verstecken.
+        if !self.vm.children_rows(parent).iter().any(|r| r.id == fid)
+            && !self.filter_input.is_empty()
+        {
+            self.filter_input.clear();
+            let _ = self.vm.dispatch(Command::SetFilter(String::new()));
+        }
+        self.select_single(fid);
+        self.kbd_scroll = false;
+        self.center_selected = true;
+        if let (Some(from), Some(to)) = (from, self.current_location()) {
+            self.history.visit(from, &to);
+        }
+    }
+
+    /// Die Top-Dateien, wie sie gerade angezeigt werden (ohne gelöschte).
+    pub(super) fn visible_top_files(&self) -> Vec<NodeId> {
+        let Some(s) = self.vm.store() else {
+            return Vec::new();
+        };
+        self.lists_cache
+            .top_files
+            .iter()
+            .copied()
+            .filter(|&id| s.get(id).is_some_and(|n| !n.is_deleted()))
+            .collect()
     }
 
     /// Zurück (`forward = false`) bzw. Vor im linken Panel; liegt das Ziel außerhalb
@@ -361,7 +426,18 @@ impl DirectorySizeApp {
                 .filter(|&id| s.get(id).is_some_and(|n| n.is_dir() && !n.is_deleted()))
         });
         match in_tree {
-            Some(id) => self.navigate_to_dir(id, false),
+            Some(id) => {
+                self.navigate_to_dir(id, false);
+                self.main_view = target.view;
+                self.kbd_scroll = false;
+                self.center_selected = false;
+                self.view_restore = Some(ViewRestore {
+                    view: target.view,
+                    selected: target.selected.clone(),
+                    row: target.row,
+                    scroll: target.scroll,
+                });
+            }
             None => {
                 // Frühere Wurzel neu einlesen und danach in den Ordner von damals springen.
                 self.start_scan_with(target.scan_root(), false);
@@ -2370,6 +2446,31 @@ impl DirectorySizeApp {
     }
 }
 
+/// Ansicht, die sich der Verlauf merkt; Seiten wie Einstellungen zählen als Details.
+fn from_view(v: MainView) -> MainView {
+    match v {
+        MainView::TopFiles | MainView::Extensions => v,
+        _ => MainView::Details,
+    }
+}
+
+/// Zurück zu einer Liste: der gemerkte Eintrag, falls es ihn noch gibt, sonst der, der jetzt
+/// in derselben Zeile steht (der Blick bleibt an derselben Stelle).
+pub(super) fn restore_pick(
+    list: &[NodeId],
+    selected: Option<NodeId>,
+    had_selection: bool,
+    row: usize,
+) -> Option<NodeId> {
+    if let Some(id) = selected.filter(|id| list.contains(id)) {
+        return Some(id);
+    }
+    if !had_selection || list.is_empty() {
+        return None;
+    }
+    Some(list[row.min(list.len() - 1)])
+}
+
 /// Liegt `ancestor` über `from`: der direkte Unterordner von `ancestor` auf dem Weg zu `from`.
 fn child_on_path(
     store: &dirsize_core::TreeStore,
@@ -2418,5 +2519,25 @@ mod came_from_tests {
         assert_eq!(child_on_path(s, a, a), None);
         assert_eq!(child_on_path(s, deep, a), None);
         let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    #[test]
+    fn deleted_selection_falls_back_to_the_same_row() {
+        let ids: Vec<NodeId> = (1..=5).map(NodeId).collect();
+        // Still there (even if it moved): that one.
+        assert_eq!(restore_pick(&ids, Some(ids[3]), true, 1), Some(ids[3]));
+        // Gone from the middle: whatever is in its row now (the next one moved up).
+        let after: Vec<NodeId> = ids.iter().copied().filter(|&x| x != ids[2]).collect();
+        assert_eq!(restore_pick(&after, None, true, 2), Some(ids[3]));
+        // The last one gone: the one above it.
+        assert_eq!(restore_pick(&ids[..4], None, true, 4), Some(ids[3]));
+        // Nothing was selected, or the list is empty: no selection.
+        assert_eq!(restore_pick(&ids, None, false, 2), None);
+        assert_eq!(restore_pick(&[], None, true, 0), None);
     }
 }
