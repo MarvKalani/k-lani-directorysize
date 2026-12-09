@@ -964,6 +964,23 @@ fn disk_overview() -> Json {
     Json::obj(vec![("drives", Json::Arr(drives))])
 }
 
+/// "What is this, can it go?" for a well-known folder or file.
+fn explanation_json(e: &dirsize_core::explain::Explanation) -> Json {
+    use dirsize_core::explain::Verdict;
+    Json::obj(vec![
+        (
+            "can_delete",
+            Json::str(match e.verdict {
+                Verdict::CanGo => "yes",
+                Verdict::UseTool => "only_with_tool",
+                Verdict::Keep => "no",
+            }),
+        ),
+        ("what", Json::Str(e.what.clone())),
+        ("how", Json::Str(e.how.clone())),
+    ])
+}
+
 /// "Where is the rest?" for a whole-drive scan: drive used vs. scan found, with reasons.
 fn space_check_json(check: &dirsize_core::hidden_space::SpaceCheck) -> Json {
     use dirsize_core::hidden_space::Verdict;
@@ -1032,6 +1049,9 @@ fn children_json(
     let mut out = Vec::with_capacity(shown);
     for &k in &kids[..shown] {
         let mut fields = entry_fields(store, k, by_alloc, total);
+        if let Some(e) = dirsize_core::explain::explain_path(&store.full_path(k), false) {
+            fields.push(("about", explanation_json(&e)));
+        }
         let is_dir = store.get(k).is_some_and(|n| n.is_dir());
         if depth > 1 && is_dir {
             let (sub, omitted) = children_json(store, k, depth - 1, limit, by_alloc, total);

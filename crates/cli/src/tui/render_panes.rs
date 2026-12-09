@@ -962,7 +962,25 @@ pub(super) fn draw_bottom_chrome(
                 .unwrap_or_default();
             let prefix = format!(" ▶ {name_disp}");
             let prefix_len = prefix.chars().count();
-            let suffix_raw = if !status_msg.is_empty() {
+            let explanation = if status_msg.is_empty() {
+                pane.explain_node(nid, lang)
+            } else {
+                None
+            };
+            let suffix_color = match explanation.as_ref().map(|e| e.verdict) {
+                Some(dirsize_core::explain::Verdict::CanGo) => "\x1b[38;2;34;197;94m",
+                Some(dirsize_core::explain::Verdict::UseTool) => "\x1b[38;2;245;158;11m",
+                Some(dirsize_core::explain::Verdict::Keep) => "\x1b[38;2;96;165;250m",
+                None => "\x1b[38;2;52;211;153m",
+            };
+            let suffix_raw = if let Some(e) = &explanation {
+                format!(
+                    "  ·  {}: {}  (i: {})",
+                    e.verdict.label(lang == Lang::De),
+                    e.what,
+                    if lang == Lang::De { "wie" } else { "how" }
+                )
+            } else if !status_msg.is_empty() {
                 let st = dirsize_core::sanitize_terminal_text(status_msg);
                 if target_badge.is_empty() {
                     format!("  |  {st}")
@@ -1003,7 +1021,7 @@ pub(super) fn draw_bottom_chrome(
                 let rem = cols.saturating_sub(prefix_len);
                 let suffix = if suffix_raw.chars().count() <= rem {
                     suffix_raw
-                } else if !status_msg.is_empty() {
+                } else if !status_msg.is_empty() || explanation.is_some() {
                     truncate_chars(&suffix_raw, rem).trim_end().to_string()
                 } else if rem > 6 {
                     format!(
@@ -1015,7 +1033,7 @@ pub(super) fn draw_bottom_chrome(
                 };
                 let _ = writeln!(
                     buf,
-                    "\x1b[38;2;248;250;252m\x1b[1m{prefix}\x1b[0m\x1b[38;2;52;211;153m{suffix}\x1b[0m\x1b[K\r"
+                    "\x1b[38;2;248;250;252m\x1b[1m{prefix}\x1b[0m{suffix_color}{suffix}\x1b[0m\x1b[K\r"
                 );
             }
         } else {

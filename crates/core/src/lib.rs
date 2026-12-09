@@ -4,6 +4,7 @@ pub mod cleanup;
 pub mod delete;
 pub mod editor;
 pub mod exclude;
+pub mod explain;
 pub mod format;
 pub mod hidden_space;
 pub mod json;

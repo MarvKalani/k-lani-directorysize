@@ -59,7 +59,7 @@ use settings::{
     format_date_locale, format_int_locale, format_percent_locale, format_size_locale, AppSettings,
     HeatmapPreset, LaunchMode, SizeUnitStyle, StartView,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -116,6 +116,12 @@ struct ScanTelemetry {
     denied_dirs: Vec<dirsize_scanner::DeniedDir>,
     /// Drive used vs. scan found, frozen when the scan finished (whole-drive scans only).
     space: Option<dirsize_core::hidden_space::SpaceCheck>,
+}
+
+#[derive(Default)]
+struct ExplainCache {
+    key: (u64, bool),
+    map: HashMap<NodeId, Option<dirsize_core::explain::Explanation>>,
 }
 
 /// Ein Ort im Verlauf: welcher Ordner wurde gescannt und welcher Unterordner war offen.
@@ -261,6 +267,8 @@ struct DirectorySizeApp {
     log_dirty: bool,
     last_scan: Option<ScanTelemetry>,
     show_errors_modal: bool,
+    /// "What is this?" per node, valid for one tree generation and language.
+    explain_cache: ExplainCache,
     preview_modal: Option<(FilePreview, Option<NodeId>)>,
     /// Bildvorschau (Leertaste/F3 auf PNG/JPEG/GIF/WebP/BMP), einmal pro Datei dekodiert.
     preview_image: Option<(PathBuf, PreviewImageResult)>,
@@ -390,6 +398,7 @@ impl DirectorySizeApp {
             log_dirty: true,
             last_scan: None,
             show_errors_modal: false,
+            explain_cache: ExplainCache::default(),
             preview_modal: None,
             preview_image: None,
             editor_modal: None,

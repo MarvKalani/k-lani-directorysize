@@ -2886,6 +2886,26 @@ pub fn run_tui(
                     ..Default::default()
                 });
             }
+            InputEvent::Char('i') => {
+                // "What is this, can it go?" – how to free the space.
+                let pane = panes[active_pane].as_mut().unwrap();
+                status_msg = match pane
+                    .cursor_node()
+                    .and_then(|id| pane.explain_node(id, lang))
+                {
+                    Some(e) => format!(
+                        "{}: {}",
+                        e.verdict.label(lang == Lang::De),
+                        e.how.replace('`', "")
+                    ),
+                    None => if lang == Lang::De {
+                        "Zu diesem Eintrag ist nichts Besonderes bekannt."
+                    } else {
+                        "Nothing special is known about this entry."
+                    }
+                    .to_string(),
+                };
+            }
             InputEvent::Char('C') => {
                 heatmap = heatmap.next();
                 let _ = save_shared_settings_patch(&SharedSettingsPatch {

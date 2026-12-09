@@ -290,6 +290,21 @@ impl DirectorySizeApp {
             .collect();
         let ordered_ids: Vec<NodeId> = rows.iter().map(|r| r.id).collect();
         let multi_snap = self.multi_selected.clone();
+        // "What is this, can it go?" for well-known folders and cleanup finds.
+        let explain_rules = super::ui_cleanup::rules_from(&self.settings);
+        let explain_home = dirsize_core::cleanup::user_home();
+        let explain_de = lang == Lang::De;
+        let mut explain_cache = std::mem::take(&mut self.explain_cache);
+        let explain_key = (
+            self.vm.store().map(|s| s.generation()).unwrap_or(0),
+            explain_de,
+        );
+        if explain_cache.key != explain_key {
+            explain_cache = ExplainCache {
+                key: explain_key,
+                map: HashMap::new(),
+            };
+        }
 
         let mut table_scroll = ScrollArea::both()
             .id_salt("details_table_scroll")
@@ -484,13 +499,45 @@ impl DirectorySizeApp {
                 let name_font = FontId::proportional(13.0);
                 let (shown_name, truncated) =
                     elide_middle_keep_ext(&painter, &display_name, &name_font, name_max_x - name_x);
-                painter.with_clip_rect(name_clip).text(
+                let name_rect = painter.with_clip_rect(name_clip).text(
                     Pos2::new(name_x, rect.center().y),
                     Align2::LEFT_CENTER,
                     shown_name,
                     name_font,
                     text_col,
                 );
+                let explanation = if row.id == NodeId::ROOT {
+                    None
+                } else {
+                    explain_cache
+                        .map
+                        .entry(row.id)
+                        .or_insert_with(|| {
+                            dirsize_core::explain::explain(
+                                store,
+                                row.id,
+                                &explain_rules,
+                                explain_home.as_deref(),
+                                explain_de,
+                            )
+                        })
+                        .clone()
+                };
+                if let Some(e) = &explanation {
+                    // Small "i" badge after the name, colored by the verdict.
+                    let c = Pos2::new(name_rect.right() + 10.0, rect.center().y);
+                    if c.x + 6.0 < name_max_x {
+                        let col = verdict_color(e.verdict);
+                        painter.circle_stroke(c, 6.0, egui::Stroke::new(1.2, col));
+                        painter.text(
+                            c,
+                            Align2::CENTER_CENTER,
+                            "i",
+                            FontId::proportional(10.0),
+                            col,
+                        );
+                    }
+                }
                 let mark_col = match basket_mark {
                     BasketMark::Exact => Some(pal.danger),
                     BasketMark::Covered => Some(pal.danger.gamma_multiply(0.45)),
@@ -503,6 +550,12 @@ impl DirectorySizeApp {
                 }
                 let resp = if over_mark && row.id != NodeId::ROOT {
                     resp.on_hover_text(tr.basket_mark_tip)
+                } else if let Some(e) = &explanation {
+                    let title = display_name.clone();
+                    resp.on_hover_ui(|ui| {
+                        ui.set_max_width(380.0);
+                        explanation_ui(ui, &title, e, explain_de);
+                    })
                 } else if truncated {
                     resp.on_hover_text(display_name)
                 } else {
@@ -624,6 +677,10 @@ impl DirectorySizeApp {
                     } else {
                         let nm = store.name_lossy(row.id);
                         ui.label(RichText::new(nm.as_ref()).strong());
+                        if let Some(e) = &explanation {
+                            ui.set_max_width(380.0);
+                            explanation_ui(ui, "", e, explain_de);
+                        }
                     }
                     ui.separator();
 
@@ -860,6 +917,7 @@ impl DirectorySizeApp {
                 });
             }
         });
+        self.explain_cache = explain_cache;
         self.details_scroll = (
             table_out.state.clamped_offset().y,
             table_out.inner_rect.height(),
@@ -1741,6 +1799,62 @@ impl DirectorySizeApp {
             }
         }
     }
+}
+
+/// Color for "can it go?": green = can go, amber = only with the right tool, blue = keep.
+pub(super) fn verdict_color(v: dirsize_core::explain::Verdict) -> Color32 {
+    use dirsize_core::explain::Verdict;
+    match v {
+        Verdict::CanGo => Color32::from_rgb(34, 197, 94),
+        Verdict::UseTool => Color32::from_rgb(245, 158, 11),
+        Verdict::Keep => Color32::from_rgb(96, 165, 250),
+    }
+}
+
+/// Body of the "What is this?" tooltip and context-menu block.
+pub(super) fn explanation_ui(
+    ui: &mut egui::Ui,
+    title: &str,
+    e: &dirsize_core::explain::Explanation,
+    de: bool,
+) {
+    if !title.is_empty() {
+        ui.label(RichText::new(title).strong());
+    }
+    ui.label(
+        RichText::new(e.verdict.label(de))
+            .strong()
+            .color(verdict_color(e.verdict)),
+    );
+    code_label(ui, &e.what);
+    code_label(ui, &e.how);
+}
+
+/// Label in which `backtick` parts are shown as monospace (commands to type).
+fn code_label(ui: &mut egui::Ui, text: &str) {
+    let style = ui.style();
+    let body = egui::TextStyle::Body.resolve(style);
+    let mono = FontId::monospace(body.size - 0.5);
+    let color = ui.visuals().text_color();
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = ui.available_width();
+    for (i, part) in text.split('`').enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        let format = if i % 2 == 1 {
+            egui::TextFormat {
+                font_id: mono.clone(),
+                color,
+                background: ui.visuals().code_bg_color,
+                ..Default::default()
+            }
+        } else {
+            egui::TextFormat::simple(body.clone(), color)
+        };
+        job.append(part, 0.0, format);
+    }
+    ui.label(job);
 }
 
 #[cfg(test)]

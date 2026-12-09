@@ -349,6 +349,26 @@ impl PaneState {
         }
     }
 
+    /// Node under the cursor in the Details or Top-files list.
+    fn cursor_node(&mut self) -> Option<NodeId> {
+        match self.tab {
+            Tab::Details => self.vm.visible_rows().get(self.cursor).map(|r| r.id),
+            Tab::TopFiles => self.top_files_cache.get(self.cursor).copied(),
+            _ => None,
+        }
+    }
+
+    /// "What is this, can it go?" for a node (built-in knowledge, then the cleanup rules).
+    fn explain_node(&self, id: NodeId, lang: Lang) -> Option<dirsize_core::explain::Explanation> {
+        if id == NodeId::ROOT {
+            return None;
+        }
+        let store = self.vm.store()?;
+        let rules = dirsize_core::cleanup::builtin_rules();
+        let home = dirsize_core::cleanup::user_home();
+        dirsize_core::explain::explain(store, id, &rules, home.as_deref(), lang == Lang::De)
+    }
+
     /// Lines of the "E" view: "Where is the rest?" for whole-drive scans, then skipped paths.
     fn error_tab_lines(&self, lang: Lang) -> Vec<String> {
         let de = lang == Lang::De;

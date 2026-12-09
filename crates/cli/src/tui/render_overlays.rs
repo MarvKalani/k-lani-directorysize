@@ -699,6 +699,10 @@ pub(super) fn draw_help_frame(
                 "r / Strg+R / u / s / S",
                 "Refresh / Undo / Sortierspalte / Richtung ▲▼",
             ),
+            (
+                "i  |  E",
+                "Was ist das, kann das weg?  |  Wo ist der Rest? + Zugriffsfehler",
+            ),
         ]
     } else {
         vec![
@@ -738,6 +742,10 @@ pub(super) fn draw_help_frame(
             (
                 "r / Ctrl+R / u / s / S",
                 "Refresh / Undo / Sort column / flip ▲▼",
+            ),
+            (
+                "i  |  E",
+                "What is this, can it go?  |  Where is the rest? + access errors",
             ),
         ]
     };

@@ -39,7 +39,7 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn rules_from(settings: &AppSettings) -> Vec<Rule> {
+pub(super) fn rules_from(settings: &AppSettings) -> Vec<Rule> {
     cleanup::active_rules(&settings.cleanup_disabled, &settings.cleanup_rules)
 }
 
