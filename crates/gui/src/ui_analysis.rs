@@ -174,10 +174,9 @@ impl DirectorySizeApp {
 
     pub(super) fn show_analysis(&mut self, ui: &mut egui::Ui) {
         let lang = self.settings.lang;
-        ui.collapsing(
-            lang.text("Ordner als Ringdiagramm", "Folder ring chart"),
-            |ui| self.show_rings(ui, lang),
-        );
+        egui::CollapsingHeader::new(lang.text("Ordner als Ringdiagramm", "Folder ring chart"))
+            .default_open(true)
+            .show(ui, |ui| self.show_rings(ui, lang));
         let Some(store) = self.vm.store() else { return };
         let scope = store.full_path(self.nav_dir);
         if self.analysis.scope.as_ref() != Some(&scope) {
