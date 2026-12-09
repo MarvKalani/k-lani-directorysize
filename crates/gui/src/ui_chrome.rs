@@ -25,187 +25,148 @@ impl DirectorySizeApp {
                     );
                     ui.add_space(6.0);
 
-                    // Rechte Gruppe zuerst (rechts nach links), damit Einstellungen und Ko-fi bei
-                    // schmalem Fenster sichtbar bleiben; das Pfadfeld bekommt den Rest der Breite.
+                    // Reserve the controls first and give the path field the remaining width.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // Einstellungen & Protokoll nur hier oben (selten gebraucht, keine Tabs).
-                        for (view, icon, tip) in [
-                            (MainView::Log, Icon::History, tr.log_tip),
-                            (MainView::Settings, Icon::Settings, tr.settings_tip),
-                        ] {
-                            let active = self.main_view == view;
-                            if icon_only_button(
-                                ui,
-                                icon,
-                                if active { pal.accent } else { pal.text_primary },
-                                pal,
-                                true,
-                                tip,
-                            )
-                            .clicked()
-                            {
-                                self.toggle_side_view(view);
-                            }
-                        }
-
-                        if !platform::MAC_APP_STORE
-                            && ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Ko-fi")
-                                            .size(12.0)
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    )
-                                    .fill(Color32::from_rgb(41, 171, 224))
-                                    .corner_radius(CornerRadius::same(6)),
+                        let lang = self.settings.lang;
+                        ui.menu_button("•••", |ui| {
+                            for (view, icon, label, tip) in [
+                                (
+                                    MainView::Settings,
+                                    Icon::Settings,
+                                    lang.text("Einstellungen…", "Settings…"),
+                                    tr.settings_tip,
+                                ),
+                                (
+                                    MainView::Log,
+                                    Icon::History,
+                                    lang.text("Aktionsprotokoll", "Action log"),
+                                    tr.log_tip,
+                                ),
+                            ] {
+                                if icon_text_button(
+                                    ui,
+                                    icon,
+                                    label,
+                                    pal.text_secondary,
+                                    pal.text_primary,
+                                    pal.bg_panel,
+                                    pal.bg_panel,
+                                    Some(tip),
                                 )
-                                .on_hover_text(if self.settings.lang == Lang::De {
-                                    format!("k-dirsize unterstützen: {}", dirsize_core::KO_FI_URL)
-                                } else {
-                                    format!("Support k-dirsize: {}", dirsize_core::KO_FI_URL)
-                                })
                                 .clicked()
-                        {
-                            if let Err(e) = platform::open_url(dirsize_core::KO_FI_URL) {
-                                self.status_toast = Some((e, true));
+                                {
+                                    self.toggle_side_view(view);
+                                    ui.close();
+                                }
                             }
-                        }
-
-                        if icon_only_button(
-                            ui,
-                            if self.settings.dark_mode {
-                                Icon::Sun
-                            } else {
-                                Icon::Moon
-                            },
-                            pal.text_primary,
-                            pal,
-                            true,
-                            tr.theme_tip,
-                        )
-                        .clicked()
-                        {
-                            self.settings.dark_mode = !self.settings.dark_mode;
-                            settings_changed = true;
-                        }
-
-                        // Zoom der ganzen Oberfläche: Prozentanzeige, Klick öffnet Stufen.
-                        let zoom_now = self.settings.ui_zoom;
-                        let zoom_resp = icon_text_button(
-                            ui,
-                            Icon::Search,
-                            &format!("{zoom_now} %"),
-                            pal.accent,
-                            pal.text_primary,
-                            pal.bg_elevated,
-                            pal.border,
-                            Some(tr.zoom_tip),
-                        );
-                        let mut zoom_pick: Option<u16> = None;
-                        egui::Popup::menu(&zoom_resp)
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                            .show(|ui| {
+                            if ui
+                                .selectable_label(self.dual_pane, "Commander  (F9)")
+                                .clicked()
+                            {
+                                self.toggle_dual_pane();
+                                ui.close();
+                            }
+                            if ui
+                                .checkbox(
+                                    &mut self.settings.one_file_system,
+                                    lang.text("Nur dieses Dateisystem", "Stay on this filesystem"),
+                                )
+                                .on_hover_text(tr.one_fs_tip)
+                                .changed()
+                            {
+                                settings_changed = true;
+                            }
+                            ui.menu_button(lang.text("Darstellung", "Appearance"), |ui| {
                                 ui.horizontal(|ui| {
                                     if icon_only_button(
+                                        ui,
+                                        if self.settings.dark_mode {
+                                            Icon::Sun
+                                        } else {
+                                            Icon::Moon
+                                        },
+                                        pal.text_primary,
+                                        pal,
+                                        true,
+                                        tr.theme_tip,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.settings.dark_mode = !self.settings.dark_mode;
+                                        settings_changed = true;
+                                    }
+                                    if icon_text_button(
+                                        ui,
+                                        Icon::Globe,
+                                        lang.code(),
+                                        pal.text_secondary,
+                                        pal.text_primary,
+                                        pal.bg_panel,
+                                        pal.border,
+                                        Some(tr.lang_tip),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.settings.lang = lang.toggle();
+                                        settings_changed = true;
+                                    }
+                                });
+                                let z = self.settings.ui_zoom;
+                                ui.horizontal(|ui| {
+                                    let out = icon_only_button(
                                         ui,
                                         Icon::Minus,
                                         pal.text_primary,
                                         pal,
-                                        zoom_now > zoom::MIN,
+                                        z > zoom::MIN,
                                         tr.zoom_out_tip,
                                     )
-                                    .clicked()
-                                    {
-                                        zoom_pick = Some(zoom::step(zoom_now, false));
-                                    }
-                                    if ui
-                                        .button(format!("{zoom_now} %"))
+                                    .clicked();
+                                    let reset = ui
+                                        .button(format!("{z} %"))
                                         .on_hover_text(tr.zoom_reset)
-                                        .clicked()
-                                    {
-                                        zoom_pick = Some(zoom::DEFAULT);
-                                    }
-                                    if icon_only_button(
+                                        .clicked();
+                                    let enlarge = icon_only_button(
                                         ui,
                                         Icon::Plus,
                                         pal.text_primary,
                                         pal,
-                                        zoom_now < zoom::MAX,
+                                        z < zoom::MAX,
                                         tr.zoom_in_tip,
                                     )
-                                    .clicked()
-                                    {
-                                        zoom_pick = Some(zoom::step(zoom_now, true));
+                                    .clicked();
+                                    if out || reset || enlarge {
+                                        self.set_ui_zoom(
+                                            ui.ctx(),
+                                            if reset {
+                                                zoom::DEFAULT
+                                            } else {
+                                                zoom::step(z, enlarge)
+                                            },
+                                        );
                                     }
                                 });
-                                ui.separator();
-                                for &z in zoom::STEPS {
-                                    if ui
-                                        .selectable_label(z == zoom_now, format!("{z} %"))
-                                        .clicked()
-                                    {
-                                        zoom_pick = Some(z);
-                                    }
-                                }
                             });
-                        if let Some(z) = zoom_pick.filter(|&z| z != zoom_now) {
-                            let ctx = ui.ctx().clone();
-                            self.set_ui_zoom(&ctx, z);
-                        }
-
-                        if icon_text_button(
-                            ui,
-                            Icon::Globe,
-                            self.settings.lang.code(),
-                            pal.accent,
-                            pal.text_primary,
-                            pal.bg_elevated,
-                            pal.border,
-                            Some(tr.lang_tip),
-                        )
-                        .clicked()
-                        {
-                            self.settings.lang = self.settings.lang.toggle();
-                            settings_changed = true;
-                        }
-
-                        if ui
-                            .checkbox(&mut self.settings.one_file_system, "-x")
-                            .on_hover_text(tr.one_fs_tip)
-                            .changed()
-                        {
-                            settings_changed = true;
-                        }
-
-                        let split_lbl = if self.settings.lang == Lang::De {
-                            if self.dual_pane {
-                                "Split: An (F9)"
-                            } else {
-                                "Split (F9)"
+                            if !platform::MAC_APP_STORE {
+                                ui.separator();
+                                if ui
+                                    .button(
+                                        lang.text("Auf Ko-fi unterstützen ↗", "Support on Ko-fi ↗"),
+                                    )
+                                    .clicked()
+                                {
+                                    if let Err(e) = platform::open_url(dirsize_core::KO_FI_URL) {
+                                        self.status_toast = Some((e, true));
+                                    }
+                                    ui.close();
+                                }
                             }
-                        } else if self.dual_pane {
-                            "Split: On (F9)"
-                        } else {
-                            "Split (F9)"
-                        };
-                        if ui
-                            .selectable_label(
-                                self.dual_pane,
-                                RichText::new(split_lbl).strong().size(12.0),
-                            )
-                            .on_hover_text(if self.settings.lang == Lang::De {
-                                "Optionale Commander-Doppelansicht ein-/ausblenden (F9)"
-                            } else {
-                                "Toggle optional Commander dual-pane view (F9)"
-                            })
-                            .clicked()
-                        {
-                            self.toggle_dual_pane();
+                        })
+                        .response
+                        .on_hover_text(lang.text("Menü", "Menu"));
+                        if self.size_tree_active() {
+                            self.show_places_menu(ui);
                         }
-
-                        ui.separator();
-
                         if self.vm.is_busy() {
                             let paused = self.vm.scan_paused();
                             if icon_text_button(
@@ -240,8 +201,8 @@ impl DirectorySizeApp {
                             ui,
                             Icon::Scan,
                             tr.scan,
-                            Color32::from_rgb(12, 16, 24),
-                            Color32::from_rgb(12, 16, 24),
+                            pal.on_accent,
+                            pal.on_accent,
                             pal.accent,
                             pal.accent,
                             None,
@@ -380,16 +341,16 @@ impl DirectorySizeApp {
                         let bar_size = Vec2::new(180.0, 16.0);
                         let (bar_rect, _) = ui.allocate_exact_size(bar_size, Sense::hover());
                         let p = ui.painter();
-                        p.rect_filled(bar_rect, CornerRadius::same(4), pal.bar_track);
+                        p.rect_filled(bar_rect, CornerRadius::ZERO, pal.bar_track);
                         let fill_w = (bar_rect.width() * ratio.clamp(0.0, 1.0)).max(3.0);
                         p.rect_filled(
                             Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height())),
-                            CornerRadius::same(4),
+                            CornerRadius::ZERO,
                             pal.accent,
                         );
                         p.rect_stroke(
                             bar_rect,
-                            CornerRadius::same(4),
+                            CornerRadius::ZERO,
                             Stroke::new(1.0, pal.border),
                             egui::StrokeKind::Inside,
                         );
@@ -397,9 +358,9 @@ impl DirectorySizeApp {
                             bar_rect.center(),
                             Align2::CENTER_CENTER,
                             format!("{pct}%"),
-                            FontId::monospace(11.0),
+                            FontId::proportional(11.0),
                             if ratio > 0.45 {
-                                Color32::from_rgb(12, 16, 24)
+                                pal.on_accent
                             } else {
                                 pal.text_primary
                             },
@@ -476,7 +437,7 @@ impl DirectorySizeApp {
         });
     }
 
-    /// Linke Navigations-Sidebar (wie TreeSize-Dark):
+    /// Linke Navigation der klassischen Ansicht:
     /// Oben = Verzeichnisbaum mit Größenbalken (steuert den rechten Bereich),
     /// Unten = Laufwerke-Tabelle (Name | Gesamt | Frei | % Frei).
     pub(super) fn show_left_navbar(&mut self, ui: &mut egui::Ui) {
@@ -573,30 +534,36 @@ impl DirectorySizeApp {
                                 let is_marked = self.multi_selected.contains(&row.id);
                                 let (rect, resp) = ui.allocate_exact_size(
                                     Vec2::new(ui.available_width(), NAV_ROW_HEIGHT),
-                                    Sense::click(),
+                                    Sense::click_and_drag(),
                                 );
 
+                                if row.id != NodeId::ROOT
+                                    && resp.drag_started_by(egui::PointerButton::Primary)
+                                {
+                                    resp.dnd_set_drag_payload(ui_basket::CollectDrag(vec![
+                                        store.full_path(row.id)
+                                    ]));
+                                }
+                                let collected = !self.basket.is_empty()
+                                    && self.basket.mark(&store.full_path(row.id))
+                                        != basket::BasketMark::None;
                                 let painter = ui.painter_at(rect);
                                 if is_active || is_marked {
                                     painter.rect_filled(
                                         rect,
-                                        CornerRadius::same(4),
+                                        CornerRadius::ZERO,
                                         pal.bg_row_selected,
                                     );
                                     if is_marked && self.multi_selected.len() > 1 {
                                         painter.rect_stroke(
                                             rect,
-                                            CornerRadius::same(4),
+                                            CornerRadius::ZERO,
                                             Stroke::new(1.0, pal.accent),
                                             egui::StrokeKind::Inside,
                                         );
                                     }
                                 } else if resp.hovered() {
-                                    painter.rect_filled(
-                                        rect,
-                                        CornerRadius::same(4),
-                                        pal.bg_row_hover,
-                                    );
+                                    painter.rect_filled(rect, CornerRadius::ZERO, pal.bg_row_hover);
                                 }
 
                                 let indent = (row.depth as f32 * 13.0).min(120.0);
@@ -637,7 +604,7 @@ impl DirectorySizeApp {
                                     pal.folder_tint,
                                 );
 
-                                // TreeSize-Signatur in der linken Navbar:
+                                // Größenbalken in der linken Navigation:
                                 // Dezenter Heatmap-Balken direkt hinter [Größe] + Ordnername!
                                 let content_x = chev_x + 30.0;
                                 let content_max = (rect.right() - 4.0).max(content_x + 20.0);
@@ -653,7 +620,7 @@ impl DirectorySizeApp {
                                                 rect.bottom() - 2.0,
                                             ),
                                         ),
-                                        CornerRadius::same(3),
+                                        CornerRadius::ZERO,
                                         fill_c,
                                     );
                                     painter.rect_filled(
@@ -684,15 +651,19 @@ impl DirectorySizeApp {
                                     Pos2::new(content_x + sz_col_w - 4.0, rect.center().y),
                                     Align2::RIGHT_CENTER,
                                     sz_str,
-                                    FontId::monospace(11.5),
-                                    if is_active {
+                                    FontId::proportional(11.5),
+                                    if collected {
+                                        pal.text_muted
+                                    } else if is_active {
                                         pal.accent
                                     } else {
                                         pal.text_secondary
                                     },
                                 );
                                 let excluded = store.is_excluded(row.id);
-                                let tree_name = if excluded {
+                                let tree_name = if collected {
+                                    format!("✓ {}", store.name_lossy(row.id))
+                                } else if excluded {
                                     format!("{} · {}", store.name_lossy(row.id), tr.excluded_tag)
                                 } else {
                                     store.name_lossy(row.id).into_owned()
@@ -702,7 +673,7 @@ impl DirectorySizeApp {
                                     Align2::LEFT_CENTER,
                                     tree_name,
                                     FontId::proportional(12.5),
-                                    if excluded {
+                                    if excluded || collected {
                                         pal.text_muted
                                     } else if is_active {
                                         pal.text_primary
@@ -833,13 +804,9 @@ impl DirectorySizeApp {
                                     let is_cur = cur_path.as_deref() == Some(path.as_path());
                                     let exists = path.is_dir();
                                     if is_cur {
-                                        p.rect_filled(
-                                            r,
-                                            CornerRadius::same(4),
-                                            pal.bg_row_selected,
-                                        );
+                                        p.rect_filled(r, CornerRadius::ZERO, pal.bg_row_selected);
                                     } else if resp.hovered() || drag == Some(i) {
-                                        p.rect_filled(r, CornerRadius::same(4), pal.bg_row_hover);
+                                        p.rect_filled(r, CornerRadius::ZERO, pal.bg_row_hover);
                                     }
                                     paint_icon(
                                         &p,
@@ -1000,9 +967,9 @@ impl DirectorySizeApp {
                             );
                             let p = ui.painter_at(r);
                             if is_cur {
-                                p.rect_filled(r, CornerRadius::same(4), pal.bg_row_selected);
+                                p.rect_filled(r, CornerRadius::ZERO, pal.bg_row_selected);
                             } else if resp.hovered() {
-                                p.rect_filled(r, CornerRadius::same(4), pal.bg_row_hover);
+                                p.rect_filled(r, CornerRadius::ZERO, pal.bg_row_hover);
                             }
 
                             paint_icon(
@@ -1040,7 +1007,7 @@ impl DirectorySizeApp {
                                     Pos2::new(r.left() + w_drv + w_tot - 4.0, r.center().y),
                                     Align2::RIGHT_CENTER,
                                     format_size_locale(sp.total_bytes, unit_style, lang),
-                                    FontId::monospace(10.5),
+                                    FontId::proportional(10.5),
                                     pal.text_secondary,
                                 );
                                 p.text(
@@ -1050,7 +1017,7 @@ impl DirectorySizeApp {
                                     ),
                                     Align2::RIGHT_CENTER,
                                     format_size_locale(sp.free_bytes, unit_style, lang),
-                                    FontId::monospace(10.5),
+                                    FontId::proportional(10.5),
                                     pal.text_secondary,
                                 );
 
@@ -1063,7 +1030,7 @@ impl DirectorySizeApp {
                                     ),
                                     Vec2::new((w_pct_free - 6.0).max(32.0), 14.0),
                                 );
-                                p.rect_filled(bar_r, CornerRadius::same(3), pal.bar_track);
+                                p.rect_filled(bar_r, CornerRadius::ZERO, pal.bar_track);
                                 let bar_col = if free_r > 0.20 {
                                     Color32::from_rgb(34, 197, 94)
                                 } else if free_r > 0.10 {
@@ -1074,7 +1041,7 @@ impl DirectorySizeApp {
                                 let fw = (bar_r.width() * free_r).max(2.0);
                                 p.rect_filled(
                                     Rect::from_min_size(bar_r.min, Vec2::new(fw, bar_r.height())),
-                                    CornerRadius::same(3),
+                                    CornerRadius::ZERO,
                                     Color32::from_rgba_unmultiplied(
                                         bar_col.r(),
                                         bar_col.g(),
@@ -1084,7 +1051,7 @@ impl DirectorySizeApp {
                                 );
                                 p.rect_stroke(
                                     bar_r,
-                                    CornerRadius::same(3),
+                                    CornerRadius::ZERO,
                                     Stroke::new(1.0, pal.border),
                                     egui::StrokeKind::Inside,
                                 );
@@ -1092,7 +1059,7 @@ impl DirectorySizeApp {
                                     bar_r.center(),
                                     Align2::CENTER_CENTER,
                                     format!("{:.0} %", free_r * 100.0),
-                                    FontId::monospace(10.5),
+                                    FontId::proportional(10.5),
                                     pal.text_primary,
                                 );
                             }
@@ -1174,7 +1141,7 @@ impl DirectorySizeApp {
                         } else {
                             pal.success
                         }));
-                    } else {
+                    } else if self.vm.store().is_some() {
                         ui.label(
                             RichText::new(tr.status_shortcuts)
                                 .size(12.0)
@@ -1191,72 +1158,13 @@ impl DirectorySizeApp {
                         )
                         .on_hover_text(concat!("k-dirsize ", env!("CARGO_PKG_VERSION")));
                         self.update_status_widget(ui);
-                        if self.vm.store().is_some() {
-                            ui.label(RichText::new("•").size(11.5).color(pal.text_muted));
-                        }
-                        if let Some(mem) = self.vm.memory_stats() {
-                            let proj_us =
-                                self.vm.last_projection_elapsed().as_secs_f64() * 1_000_000.0;
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} Nodes • {:.1} B/Node ({}) • Proj {:.0} µs",
-                                    format_int_locale(mem.live_nodes as u64, self.settings.lang),
-                                    mem.bytes_per_node,
-                                    self.fmt_size(mem.total_bytes as u64),
-                                    proj_us,
-                                ))
-                                .size(11.5)
-                                .color(pal.text_secondary),
-                            );
-
-                            if let Some(s) = &self.last_scan {
-                                ui.label(RichText::new("•").size(11.5).color(pal.text_muted));
-                                let err_text = format!(
-                                    "{} {}",
-                                    format_int_locale(s.errors, self.settings.lang),
-                                    tr.errors_label
-                                );
-                                if s.errors > 0 {
-                                    let tip = if self.settings.lang == Lang::De {
-                                        "Übersprungene Pfade / Zugriffsfehler – Klicken für Details"
-                                    } else {
-                                        "Skipped paths / access errors – Click for details"
-                                    };
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(err_text)
-                                                    .size(11.5)
-                                                    .color(pal.danger)
-                                                    .underline(),
-                                            )
-                                            .frame(false),
-                                        )
-                                        .on_hover_text(tip)
-                                        .clicked()
-                                    {
-                                        self.show_errors_modal = true;
-                                    }
-                                } else {
-                                    ui.label(
-                                        RichText::new(err_text)
-                                            .size(11.5)
-                                            .color(pal.text_secondary),
-                                    );
-                                }
-
-                                let eps_m = (s.nodes as f64 / s.elapsed.as_secs_f64().max(1e-9))
-                                    / 1_000_000.0;
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} ({}T) • {:.1} ms ({eps_m:.2}M/s) •",
-                                        s.backend,
-                                        s.threads,
-                                        s.elapsed.as_secs_f64() * 1000.0,
-                                    ))
-                                    .size(11.5)
-                                    .color(pal.text_secondary),
-                                );
+                        if let Some(scan) = &self.last_scan {
+                            if scan.errors > 0
+                                && ui
+                                    .button(format!("{} {}", scan.errors, tr.errors_label))
+                                    .clicked()
+                            {
+                                self.show_errors_modal = true;
                             }
                         }
                     });
@@ -1270,7 +1178,7 @@ impl DirectorySizeApp {
             .frame(
                 egui::Frame::NONE
                     .fill(pal.bg_base)
-                    .inner_margin(egui::Margin::same(10)),
+                    .inner_margin(egui::Margin::symmetric(16, 10)),
             )
             .show(ui, |ui| {
                 if self.main_view == MainView::Settings {
@@ -1354,7 +1262,7 @@ impl DirectorySizeApp {
                             let active_rect = if self.right_active { second } else { first };
                             ui.painter().rect_stroke(
                                 active_rect,
-                                CornerRadius::same(6),
+                                CornerRadius::ZERO,
                                 Stroke::new(2.0, self.palette.accent),
                                 egui::StrokeKind::Inside,
                             );
@@ -1371,6 +1279,9 @@ impl DirectorySizeApp {
                             }
                             ui.allocate_rect(full, Sense::hover());
                         } else {
+                            if self.size_tree_active() && !self.basket_open {
+                                self.show_tree_inspector(ui);
+                            }
                             self.show_details_table(ui);
                         }
                     }
@@ -1426,71 +1337,76 @@ impl DirectorySizeApp {
 
         let mut nav_target: Option<NodeId> = None;
 
-        // Zeile 1: Navigation (← ↑) + Breadcrumbs + kompakte Ordner-Fakten
-        ui.horizontal_wrapped(|ui| {
-            let can_back = self.history.can_back();
-            let can_fwd = self.history.can_forward();
-            let can_up = nav_dir != NodeId::ROOT;
-            if icon_only_button(
-                ui,
-                Icon::ArrowLeft,
-                pal.text_primary,
-                pal,
-                can_back,
-                tr.nav_back_tip,
-            )
-            .clicked()
-            {
-                self.history_step(false);
-            }
-            if icon_only_button(
-                ui,
-                Icon::ArrowRight,
-                pal.text_primary,
-                pal,
-                can_fwd,
-                tr.nav_fwd_tip,
-            )
-            .clicked()
-            {
-                self.history_step(true);
-            }
-            if icon_only_button(
-                ui,
-                Icon::ArrowUp,
-                pal.text_primary,
-                pal,
-                can_up,
-                tr.nav_up_tip,
-            )
-            .clicked()
-            {
-                self.navigate_up();
-            }
+        let tree = self.size_tree_active();
+        if tree {
+            self.show_tree_heading(ui);
+        } else {
+            // Zeile 1: Navigation (← ↑) + Breadcrumbs + kompakte Ordner-Fakten
+            ui.horizontal_wrapped(|ui| {
+                let can_back = self.history.can_back();
+                let can_fwd = self.history.can_forward();
+                let can_up = nav_dir != NodeId::ROOT;
+                if icon_only_button(
+                    ui,
+                    Icon::ArrowLeft,
+                    pal.text_primary,
+                    pal,
+                    can_back,
+                    tr.nav_back_tip,
+                )
+                .clicked()
+                {
+                    self.history_step(false);
+                }
+                if icon_only_button(
+                    ui,
+                    Icon::ArrowRight,
+                    pal.text_primary,
+                    pal,
+                    can_fwd,
+                    tr.nav_fwd_tip,
+                )
+                .clicked()
+                {
+                    self.history_step(true);
+                }
+                if icon_only_button(
+                    ui,
+                    Icon::ArrowUp,
+                    pal.text_primary,
+                    pal,
+                    can_up,
+                    tr.nav_up_tip,
+                )
+                .clicked()
+                {
+                    self.navigate_up();
+                }
+                ui.add_space(4.0);
+
+                for (idx, (id, name)) in breadcrumbs.iter().enumerate() {
+                    if idx > 0 {
+                        ui.label(RichText::new("/").color(pal.text_muted));
+                    }
+                    let is_last = idx + 1 == breadcrumbs.len();
+                    let txt = RichText::new(name).size(12.5).color(if is_last {
+                        pal.text_primary
+                    } else {
+                        pal.text_secondary
+                    });
+                    if ui.add(egui::Button::new(txt).frame(false)).clicked() {
+                        nav_target = Some(*id);
+                    }
+                }
+            });
+
+            ui.label(
+                RichText::new(nav_summary)
+                    .size(11.5)
+                    .color(pal.text_secondary),
+            );
             ui.add_space(4.0);
-
-            for (idx, (id, name)) in breadcrumbs.iter().enumerate() {
-                if idx > 0 {
-                    ui.label(RichText::new("/").color(pal.text_muted));
-                }
-                let is_last = idx + 1 == breadcrumbs.len();
-                let txt = RichText::new(name).size(12.5).color(if is_last {
-                    pal.text_primary
-                } else {
-                    pal.text_secondary
-                });
-                if ui.add(egui::Button::new(txt).frame(false)).clicked() {
-                    nav_target = Some(*id);
-                }
-            }
-        });
-
-        ui.label(
-            RichText::new(nav_summary)
-                .size(11.5)
-                .color(pal.text_secondary),
-        );
-        ui.add_space(4.0);
+        }
 
         // Zeile 2: Tabs + Kontext-Aktions-Icons + Filter
         // Aktions-Icons + Filter; bei schmalem Bereich in eigener Zeile unter den Tabs.
@@ -1515,6 +1431,9 @@ impl DirectorySizeApp {
 
                 ui.separator();
 
+                if tree {
+                    return;
+                }
                 if icon_only_button(ui, Icon::Copy, pal.text_primary, pal, true, tr.copy_tip)
                     .clicked()
                 {
@@ -1635,33 +1554,15 @@ impl DirectorySizeApp {
                     });
             } else {
                 for (view, label) in views {
+                    let label = if tree && view == MainView::Details {
+                        lang.text("Größenbaum", "Size tree")
+                    } else {
+                        label
+                    };
                     ui.selectable_value(&mut self.main_view, view, label);
                 }
             }
             ui.separator();
-            let basket_lbl = format!("{} ({})", tr.tab_basket, self.basket.len());
-            let basket_tip = if self.basket.is_empty() {
-                tr.basket_hint.to_string()
-            } else {
-                format!(
-                    "{} · {}",
-                    tr.basket_title,
-                    self.fmt_size(self.basket.total_bytes())
-                )
-            };
-            let basket_txt = if self.basket.is_empty() {
-                RichText::new(basket_lbl)
-            } else {
-                RichText::new(basket_lbl).color(pal.danger)
-            };
-            if ui
-                .selectable_label(self.basket_open, basket_txt)
-                .on_hover_text(basket_tip)
-                .clicked()
-            {
-                self.basket_open = !self.basket_open;
-            }
-
             if !narrow && self.main_view != MainView::Analysis {
                 header_actions(ui, self);
             }
@@ -1673,6 +1574,10 @@ impl DirectorySizeApp {
             ui.horizontal(|ui| header_actions(ui, self));
         }
 
+        if tree {
+            ui.separator();
+            return;
+        }
         // Zeile 3 (Adaptiv): Mehrfachauswahl-Badge (falls >1) + Zielverzeichnis-Leiste
         let mut target_settings_changed = false;
         let sel_summary: Option<(usize, u64)> = if self.multi_selected.len() > 1 {
@@ -1817,7 +1722,7 @@ impl DirectorySizeApp {
     /// Optionale Commander-Funktionsleiste (nur sichtbar bei Split oder aktivierten MC-Modulen).
     pub(super) fn show_mc_bar(&mut self, ui: &mut egui::Ui) {
         let mc = self.settings.mc_features;
-        if !self.dual_pane && !mc.any_enabled() {
+        if !self.dual_pane {
             return;
         }
         if self.vm.store().is_none()

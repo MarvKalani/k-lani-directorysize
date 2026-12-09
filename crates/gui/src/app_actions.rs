@@ -343,11 +343,7 @@ impl DirectorySizeApp {
             MainView::TopFiles => (self.top_sel, self.visible_top_files(), self.top_scroll),
             MainView::Details => (
                 self.vm.selected(),
-                self.vm
-                    .children_rows(self.nav_dir)
-                    .iter()
-                    .map(|r| r.id)
-                    .collect(),
+                self.details_rows().iter().map(|r| r.id).collect(),
                 self.details_scroll.0,
             ),
             _ => (None, Vec::new(), 0.0),
@@ -751,17 +747,12 @@ impl DirectorySizeApp {
                 tr.toast_entries
             )
         };
-        let preview_paths: Vec<String> = deduped
-            .iter()
-            .take(8)
-            .map(|&id| store.full_path(id).to_string_lossy().into_owned())
-            .collect();
+        let paths: Vec<PathBuf> = deduped.iter().map(|&id| store.full_path(id)).collect();
         let warnings = ui_cleanup::delete_warnings(store, &deduped, &self.settings);
         self.pending_perm_delete = Some(PendingPermanentDelete {
-            ids: deduped,
+            paths,
             right: false,
             headline,
-            preview_paths,
             total_size_label,
             warnings,
         });
@@ -806,17 +797,12 @@ impl DirectorySizeApp {
                 tr.toast_entries
             )
         };
-        let preview_paths: Vec<String> = deduped
-            .iter()
-            .take(8)
-            .map(|&id| store.full_path(id).to_string_lossy().into_owned())
-            .collect();
+        let paths: Vec<PathBuf> = deduped.iter().map(|&id| store.full_path(id)).collect();
         let warnings = ui_cleanup::delete_warnings(store, &deduped, &self.settings);
         self.pending_perm_delete = Some(PendingPermanentDelete {
-            ids: deduped,
+            paths,
             right: true,
             headline,
-            preview_paths,
             total_size_label,
             warnings,
         });
@@ -852,6 +838,9 @@ impl DirectorySizeApp {
         self.refresh_main_for_paths(&[src_dir]);
         self.mount_refresh.request();
         self.log_dirty = true;
+        if ok > 0 && last_err.is_none() {
+            self.deletion_celebration = Some((std::time::Instant::now(), ok));
+        }
         self.status_toast = Some(if ok > 0 {
             let mut msg = format!(
                 "{} ({ok}×): {} {}",
@@ -876,8 +865,32 @@ impl DirectorySizeApp {
         let Some(pending) = self.pending_perm_delete.take() else {
             return;
         };
+        let store = if pending.right {
+            self.secondary_pane.as_ref().and_then(|sp| sp.vm.store())
+        } else {
+            self.vm.store()
+        };
+        let Some(ids) = store.and_then(|s| {
+            pending
+                .paths
+                .iter()
+                .map(|p| s.find_node_by_path(p).filter(|id| *id != NodeId::ROOT))
+                .collect::<Option<Vec<_>>>()
+        }) else {
+            self.status_toast = Some((
+                self.settings
+                    .lang
+                    .text(
+                        "Auswahl hat sich geändert. Bitte erneut prüfen.",
+                        "Selection changed. Please review it again.",
+                    )
+                    .into(),
+                true,
+            ));
+            return;
+        };
         if pending.right {
-            self.confirm_permanent_delete_right(pending.ids);
+            self.confirm_permanent_delete_right(ids);
             return;
         }
         let started = std::time::Instant::now();
@@ -888,7 +901,7 @@ impl DirectorySizeApp {
         let mut total_tree = Duration::ZERO;
         let mut last_err = None;
 
-        for id in pending.ids {
+        for id in ids {
             match self.vm.dispatch(Command::DeleteNode {
                 id,
                 mode: DeleteMode::Permanent,
@@ -916,6 +929,9 @@ impl DirectorySizeApp {
         self.log_dirty = true;
         self.refresh_secondary_if_open();
 
+        if ok_count > 0 && last_err.is_none() {
+            self.deletion_celebration = Some((std::time::Instant::now(), ok_count));
+        }
         if ok_count > 0 {
             let freed = self.fmt_size(total_freed);
             let prefix = if ok_count > 1 {
@@ -1738,7 +1754,7 @@ impl DirectorySizeApp {
 
     /// Kehrt die Auswahl im aktuellen Ordner um (`*` im Midnight Commander).
     pub(super) fn invert_selection(&mut self) {
-        let rows = self.vm.children_rows(self.nav_dir);
+        let rows = self.details_rows();
         // Eine Einzel-Selektion ohne Mehrfachauswahl gilt nicht als "markiert"
         if self.multi_selected.len() == 1 && self.vm.selected().is_some() {
             let only = *self.multi_selected.iter().next().unwrap();

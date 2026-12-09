@@ -10,7 +10,7 @@ use std::path::PathBuf;
 /// Einheitensystem für die Größenanzeige.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum SizeUnitStyle {
-    /// 1024er-Basis als KB / MB / GB / TB (klassisch wie TreeSize / Windows)
+    /// 1024er-Basis als KB / MB / GB / TB (binäre Kurzform)
     BinaryShort,
     /// 1024er-Basis als KiB / MiB / GiB / TiB (IEC)
     BinaryIec,
@@ -101,10 +101,11 @@ impl LaunchMode {
     }
 }
 
-/// Konfigurierbare Heatmap-Farbpalette (Standard: Gelb → Grün).
+/// Konfigurierbare Heatmap-Farbpalette.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum HeatmapPreset {
-    /// Standard: Warmes Gelb (groß) → Ruhiges Grün (klein)
+    Accent,
+    /// Warmes Gelb (groß) → Ruhiges Grün (klein)
     YellowGreen,
     /// Modern kühl: Cyan (groß) → Slate-Blau (klein)
     CyanBlue,
@@ -119,6 +120,7 @@ pub enum HeatmapPreset {
 impl HeatmapPreset {
     fn as_str(self) -> &'static str {
         match self {
+            Self::Accent => "accent",
             Self::YellowGreen => "yellow_green",
             Self::CyanBlue => "cyan_blue",
             Self::VioletIndigo => "violet_indigo",
@@ -129,6 +131,7 @@ impl HeatmapPreset {
 
     fn parse(s: &str) -> Option<Self> {
         match s {
+            "accent" => Some(Self::Accent),
             "yellow_green" => Some(Self::YellowGreen),
             "cyan_blue" => Some(Self::CyanBlue),
             "violet_indigo" => Some(Self::VioletIndigo),
@@ -154,6 +157,7 @@ pub struct AppSettings {
     pub threads: usize, // 0 = Auto
     pub one_file_system: bool,
     pub skip_pseudo_fs: bool,
+    pub size_tree: bool,
     pub show_col_logical: bool,
     pub show_col_allocated: bool,
     pub show_col_files: bool,
@@ -174,6 +178,7 @@ pub struct AppSettings {
     pub start_split: bool,
     pub start_view: StartView,
     /// Abgeschaltete eingebaute Aufräum-Regeln (Kennungen).
+    pub hide_managed_cleanup: bool,
     pub cleanup_disabled: Vec<String>,
     /// Eigene Aufräum-Regeln.
     pub cleanup_rules: Vec<CustomRule>,
@@ -218,19 +223,20 @@ impl Default for AppSettings {
             dark_mode: true,
             size_unit_style: SizeUnitStyle::BinaryShort,
             percent_mode: SizeMode::Allocated,
-            heatmap_preset: HeatmapPreset::YellowGreen,
+            heatmap_preset: HeatmapPreset::Accent,
             heatmap_high: [250, 204, 21], // #FACC15 warmes Gelb
             heatmap_low: [34, 197, 94],   // #22C55E ruhiges Grün
             backend: BackendKind::Auto,
             threads: 0,
             one_file_system: true,
             skip_pseudo_fs: true,
-            show_col_logical: true,
+            size_tree: true,
+            show_col_logical: false,
             show_col_allocated: true,
             show_col_files: true,
-            show_col_dirs: true,
+            show_col_dirs: false,
             show_col_percent: true,
-            show_col_mtime: true,
+            show_col_mtime: false,
             show_name_inline_bar: false,
             ctrl_c_copy: true,
             editor_line_numbers: true,
@@ -241,6 +247,7 @@ impl Default for AppSettings {
             default_sort: DefaultSort::Size,
             start_split: false,
             start_view: StartView::Folders,
+            hide_managed_cleanup: true,
             cleanup_disabled: Vec::new(),
             cleanup_rules: Vec::new(),
             scan_excludes: Vec::new(),
@@ -269,6 +276,10 @@ impl AppSettings {
         let Ok(content) = fs::read_to_string(path) else {
             return s;
         };
+        // Previously saved GUI configurations already describe the classic layout.
+        s.size_tree = !content
+            .lines()
+            .any(|line| line.trim_start().starts_with("show_col_logical="));
         for line in content.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -332,6 +343,10 @@ impl AppSettings {
                 }
                 "one_file_system" => s.one_file_system = parse_bool(v, s.one_file_system),
                 "skip_pseudo_fs" => s.skip_pseudo_fs = parse_bool(v, s.skip_pseudo_fs),
+                "hide_managed_cleanup" => {
+                    s.hide_managed_cleanup = parse_bool(v, s.hide_managed_cleanup)
+                }
+                "result_layout" => s.size_tree = v == "tree",
                 "show_col_logical" => s.show_col_logical = parse_bool(v, s.show_col_logical),
                 "show_col_allocated" => s.show_col_allocated = parse_bool(v, s.show_col_allocated),
                 "show_col_files" => s.show_col_files = parse_bool(v, s.show_col_files),
@@ -529,7 +544,15 @@ impl AppSettings {
         body.push_str(&format!("live_refresh={}\n", self.live_refresh));
         body.push_str(&format!("update_check={}\n", self.update_check));
         body.push_str(&format!("update_last_check={}\n", self.update_last_check));
+        body.push_str(&format!(
+            "result_layout={}\n",
+            if self.size_tree { "tree" } else { "classic" }
+        ));
         body.push_str(&format!("start_view={}\n", self.start_view.as_str()));
+        body.push_str(&format!(
+            "hide_managed_cleanup={}\n",
+            self.hide_managed_cleanup
+        ));
         if !self.cleanup_disabled.is_empty() {
             body.push_str(&format!(
                 "cleanup_off={}\n",
@@ -581,12 +604,12 @@ fn parse_hex_rgb(s: &str) -> Option<[u8; 3]> {
 /// Lokalisierte Größenformatierung (z. B. DE: `23,3 GB`, `645 Bytes` | EN: `23.3 GB`, `645 Bytes`).
 pub fn format_size_locale(bytes: u64, style: SizeUnitStyle, lang: Lang) -> String {
     let (base, units): (f64, &[&str]) = match style {
-        SizeUnitStyle::BinaryShort => (1024.0, &["Bytes", "KB", "MB", "GB", "TB", "PB"]),
-        SizeUnitStyle::BinaryIec => (1024.0, &["Bytes", "KiB", "MiB", "GiB", "TiB", "PiB"]),
-        SizeUnitStyle::DecimalSi => (1000.0, &["Bytes", "kB", "MB", "GB", "TB", "PB"]),
+        SizeUnitStyle::BinaryShort => (1024.0, &["B", "KB", "MB", "GB", "TB", "PB"]),
+        SizeUnitStyle::BinaryIec => (1024.0, &["B", "KiB", "MiB", "GiB", "TiB", "PiB"]),
+        SizeUnitStyle::DecimalSi => (1000.0, &["B", "kB", "MB", "GB", "TB", "PB"]),
     };
     if (bytes as f64) < base {
-        return format!("{bytes} Bytes");
+        return format!("{bytes} B");
     }
     let mut val = bytes as f64;
     let mut idx = 0usize;

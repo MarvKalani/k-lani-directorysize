@@ -202,6 +202,7 @@ impl AsyncRefreshHandle {
 const CHILDREN_CACHE_SLOTS: usize = 4;
 
 struct ChildRowsCacheEntry {
+    tree: bool,
     dir: NodeId,
     epoch: u64,
     generation: u64,
@@ -1097,6 +1098,11 @@ impl ViewModel {
     /// Das Ergebnis wird gecacht und nur neu berechnet, wenn sich Baum, Sortierung, Filter
     /// oder UI-Zustand ändern. Vorher wurde pro Frame neu sortiert (≈14 ms bei 100k Einträgen).
     pub fn children_rows(&self, dir_id: NodeId) -> Arc<[VisibleRow]> {
+        self.result_rows(dir_id, false)
+    }
+
+    /// Cached directory listing, optionally including descendants of expanded rows.
+    pub fn result_rows(&self, dir_id: NodeId, tree: bool) -> Arc<[VisibleRow]> {
         let generation = self.store.as_ref().map(|s| s.generation()).unwrap_or(0);
         let mut cache = self
             .children_cache
@@ -1104,6 +1110,7 @@ impl ViewModel {
             .unwrap_or_else(|e| e.into_inner());
         if let Some(pos) = cache.iter().position(|e| {
             e.dir == dir_id
+                && e.tree == tree
                 && e.epoch == self.rows_epoch
                 && e.generation == generation
                 && e.filter == self.filter
@@ -1113,12 +1120,19 @@ impl ViewModel {
             cache.push(entry); // zuletzt benutzt ans Ende
             return rows;
         }
-        let rows: Arc<[VisibleRow]> = self.compute_children_rows(dir_id).into();
+        let rows: Arc<[VisibleRow]> = if tree {
+            let mut rows = Vec::new();
+            self.project_tree(dir_id, false, &mut rows);
+            rows.into()
+        } else {
+            self.compute_children_rows(dir_id).into()
+        };
         cache.retain(|e| e.epoch == self.rows_epoch && e.generation == generation);
         if cache.len() >= CHILDREN_CACHE_SLOTS {
             cache.remove(0);
         }
         cache.push(ChildRowsCacheEntry {
+            tree,
             dir: dir_id,
             epoch: self.rows_epoch,
             generation,
@@ -1218,22 +1232,21 @@ impl ViewModel {
 
     fn rebuild_projection(&mut self) {
         let start = Instant::now();
-        self.visible_rows.clear();
-        let Some(store) = &self.store else {
-            self.last_projection_elapsed = start.elapsed();
-            return;
-        };
+        let mut rows = std::mem::take(&mut self.visible_rows);
+        rows.clear();
+        self.project_tree(NodeId::ROOT, true, &mut rows);
+        self.visible_rows = rows;
+        self.last_projection_elapsed = start.elapsed();
+    }
 
+    fn project_tree(&self, base: NodeId, include_base: bool, rows: &mut Vec<VisibleRow>) {
+        let Some(store) = &self.store else { return };
         let root = store.root();
         let root_metric = match self.size_mode {
             SizeMode::Allocated => root.allocated_size,
             SizeMode::Logical => root.logical_size,
         };
-
-        // Iterativer DFS über ausschließlich aufgeklappte Ordner
-        let mut stack: Vec<(NodeId, u16, u64)> = Vec::with_capacity(128);
-        stack.push((NodeId::ROOT, 0, root_metric));
-
+        let mut stack = vec![(base, 0u16, root_metric)];
         let mut children_buf: Vec<NodeId> = Vec::with_capacity(64);
 
         while let Some((id, depth, parent_metric)) = stack.pop() {
@@ -1270,24 +1283,26 @@ impl ViewModel {
                 0.0
             };
 
-            self.visible_rows.push(VisibleRow {
-                id,
-                depth,
-                is_dir,
-                is_symlink: node.is_symlink(),
-                is_hardlink_deduped: node.is_hardlink_deduped(),
-                is_expanded,
-                has_children,
-                logical_size: node.logical_size,
-                allocated_size: node.allocated_size,
-                mtime_secs: node.mtime_secs,
-                file_count: node.file_count,
-                dir_count: node.dir_count,
-                percent_of_parent: pct_parent,
-                percent_of_root: pct_root,
-            });
+            if include_base || depth > 0 {
+                rows.push(VisibleRow {
+                    id,
+                    depth,
+                    is_dir,
+                    is_symlink: node.is_symlink(),
+                    is_hardlink_deduped: node.is_hardlink_deduped(),
+                    is_expanded,
+                    has_children,
+                    logical_size: node.logical_size,
+                    allocated_size: node.allocated_size,
+                    mtime_secs: node.mtime_secs,
+                    file_count: node.file_count,
+                    dir_count: node.dir_count,
+                    percent_of_parent: pct_parent,
+                    percent_of_root: pct_root,
+                });
+            }
 
-            if is_expanded && has_children {
+            if (is_expanded || (!include_base && depth == 0)) && has_children {
                 children_buf.clear();
                 children_buf.extend(store.children(id));
                 self.sort_children(store, &mut children_buf);
@@ -1301,16 +1316,28 @@ impl ViewModel {
         // Optionaler leichter Substring-Filter (0 Overhead wenn `self.filter` leer!)
         if !self.filter.is_empty() {
             let needle = self.filter.as_str();
-            self.visible_rows.retain(|row| {
-                row.depth == 0
-                    || store
-                        .name_lossy(row.id)
-                        .to_ascii_lowercase()
-                        .contains(needle)
-            });
+            let matches = |row: &VisibleRow| {
+                store
+                    .name_lossy(row.id)
+                    .to_ascii_lowercase()
+                    .contains(needle)
+            };
+            if include_base {
+                rows.retain(|row| row.depth == 0 || matches(row));
+            } else {
+                // In the interactive tree, retain the ancestor chain of each visible match.
+                let mut ancestor_depth = 0;
+                rows.reverse();
+                rows.retain(|row| {
+                    let keep = row.depth == ancestor_depth || matches(row);
+                    if keep {
+                        ancestor_depth = row.depth.saturating_sub(1);
+                    }
+                    keep
+                });
+                rows.reverse();
+            }
         }
-
-        self.last_projection_elapsed = start.elapsed();
     }
 
     fn sort_children(&self, store: &TreeStore, list: &mut [NodeId]) {
@@ -1570,6 +1597,26 @@ mod tests {
             .unwrap()
             .is_expanded;
         assert_ne!(before, after);
+        let inner = vm
+            .store()
+            .unwrap()
+            .find_node_by_path(&base.join("zdir/inner.bin"))
+            .unwrap();
+        let tree = vm.result_rows(NodeId::ROOT, true);
+        let nested = tree.iter().find(|r| r.id == inner).unwrap();
+        assert_eq!(nested.depth, 2);
+        assert!(nested.percent_of_parent > 0.0 && nested.percent_of_parent <= 1.0);
+        assert!(Arc::ptr_eq(&tree, &vm.result_rows(NodeId::ROOT, true)));
+        assert!(!vm.children_rows(NodeId::ROOT).iter().any(|r| r.id == inner));
+        vm.dispatch(Command::SetFilter("inner".into())).unwrap();
+        let filtered = vm.result_rows(NodeId::ROOT, true);
+        assert_eq!(
+            filtered.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![zdir, inner]
+        );
+        vm.dispatch(Command::ToggleExpand(zdir)).unwrap();
+        assert!(vm.result_rows(NodeId::ROOT, true).is_empty());
+        assert_eq!(vm.result_rows(zdir, true)[0].id, inner);
 
         // Filter wirkt sofort
         vm.dispatch(Command::SetFilter("big".into())).unwrap();

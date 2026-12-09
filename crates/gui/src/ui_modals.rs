@@ -8,8 +8,8 @@ impl DirectorySizeApp {
         let pal = self.palette;
         let tr = self.settings.lang.strings();
         let headline = pending.headline.clone();
-        let total_count = pending.ids.len();
-        let preview_paths = pending.preview_paths.clone();
+        let total_count = pending.paths.len();
+        let preview_paths = &pending.paths[..total_count.min(8)];
         let warnings = pending.warnings.clone();
         let _total_size = &pending.total_size_label;
 
@@ -27,9 +27,9 @@ impl DirectorySizeApp {
                         .strong(),
                 );
                 ui.add_space(6.0);
-                for p in &preview_paths {
+                for p in preview_paths {
                     ui.label(
-                        RichText::new(p)
+                        RichText::new(p.display().to_string())
                             .monospace()
                             .size(11.5)
                             .color(pal.text_secondary),
@@ -627,7 +627,7 @@ impl DirectorySizeApp {
                 ));
             }
             GuiPromptKind::PatternSelect(select_on, false) => {
-                let rows = self.vm.children_rows(self.nav_dir);
+                let rows = self.details_rows();
                 let mut cnt = 0usize;
                 if let Some(store) = self.vm.store() {
                     for r in rows.iter() {

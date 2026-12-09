@@ -6,6 +6,14 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ### Verbessert
 
+- Das Ringdiagramm beschriftet größere Segmente direkt. Farbfamilien verbinden Ordner mit ihren Unterordnern, die Außenskala zeigt den Anteil am geöffneten Ordner. Bei wenig Breite steht die Legende unter dem Ring.
+
+- In der Desktop-App lassen sich Baumzeilen, Ringsegmente und Einträge der Ringliste in die Löschkorbleiste ziehen. Beim Überfahren zeigt der Ring den Inhalt des Ordners. Gesammeltes wird grau dargestellt. Erst nach bestätigtem, erfolgreichem endgültigem Löschen erscheint ein kurzer Konfettieffekt. System- und Programmverzeichnisse erhalten Hinweise und sind standardmäßig von Aufräumvorschlägen und Löschkorb ausgenommen (Einstellungen → Aufräumen).
+
+- Der Startbildschirm zeigt die erkannten Laufwerke mit Belegung, verfügbarem Platz und einem Scan-Knopf je Laufwerk. Der persönliche Ordner ist separat erreichbar.
+
+- In der Desktop-App zeigt der neue Größenbaum Ordner und Dateien in einer aufklappbaren Tabelle. Eine Auswahl öffnet Details und Aktionen. Unter Einstellungen → Oberfläche lässt sich die klassische Ansicht mit getrenntem Ordnerbaum wählen. Gespeicherte klassische Konfigurationen bleiben erhalten.
+
 - Beim parallelen Ordnerscan holen Worker bis zu 16 Ordner pro Zugriff aus der gemeinsamen Warteschlange. Bei wenigen wartenden Ordnern bleiben Aufgaben für andere Worker verfügbar.
 
 ## [0.1.2612092] – Wo ist der Rest?, Was ist das?, ähnliche Fotos, Updates mit einem Klick

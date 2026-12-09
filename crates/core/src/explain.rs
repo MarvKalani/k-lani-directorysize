@@ -355,6 +355,115 @@ fn matches(at: At, path: &Path) -> bool {
     }
 }
 
+/// OS-managed directories, including their contents. Component boundaries matter:
+/// a project called "Windows" or "Program Files Backup" is an ordinary directory.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ManagedFolder {
+    System,
+    Programs,
+}
+
+impl ManagedFolder {
+    pub fn label(self, de: bool) -> &'static str {
+        match (self, de) {
+            (Self::Programs, true) => "Programme",
+            (Self::Programs, false) => "Programs",
+            (Self::System, true) => "System",
+            (Self::System, false) => "System",
+        }
+    }
+
+    pub fn warning(self, de: bool) -> &'static str {
+        match (self, de) {
+            (Self::System, true) => "Vom Betriebssystem verwaltet. Manuelles Löschen kann das System beschädigen.",
+            (Self::System, false) => "Managed by the operating system. Deleting these files manually can damage the system.",
+            (Self::Programs, true) => "Installierte Programme. Zum Entfernen die Deinstallation oder den Paketmanager verwenden.",
+            (Self::Programs, false) => "Installed software. Use the uninstaller or package manager to remove it.",
+        }
+    }
+}
+
+pub fn managed_folder(path: &Path) -> Option<ManagedFolder> {
+    // CLI launches can pass a relative scan root. Resolve that spelling for classification.
+    let absolute;
+    let path = if path.is_relative()
+        && !path
+            .as_os_str()
+            .as_encoded_bytes()
+            .get(1)
+            .is_some_and(|&b| b == b':')
+        && !path.to_string_lossy().starts_with(r"\\")
+    {
+        absolute = std::path::absolute(path).ok()?;
+        &absolute
+    } else {
+        path
+    };
+    use ManagedFolder::{Programs, System};
+    if path.starts_with("/Applications") {
+        return Some(Programs);
+    }
+    if ["/System", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc"]
+        .iter()
+        .any(|root| path.starts_with(root))
+    {
+        return Some(System);
+    }
+    let raw = path.to_str()?;
+    let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    let bytes = raw.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || !matches!(bytes[2], b'/' | b'\\')
+    {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        static ROOTS: std::sync::OnceLock<Vec<(String, ManagedFolder)>> =
+            std::sync::OnceLock::new();
+        let lower = raw.replace('\\', "/").to_ascii_lowercase();
+        for (root, kind) in ROOTS.get_or_init(|| {
+            [
+                ("SystemRoot", System),
+                ("ProgramFiles", Programs),
+                ("ProgramFiles(x86)", Programs),
+                ("ProgramW6432", Programs),
+            ]
+            .into_iter()
+            .filter_map(|(key, kind)| {
+                let root = std::env::var(key).ok()?.replace('\\', "/");
+                let root = root.trim_end_matches('/').to_ascii_lowercase();
+                (!root.is_empty()).then_some((root, kind))
+            })
+            .collect()
+        }) {
+            if lower
+                .strip_prefix(root)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+            {
+                return Some(*kind);
+            }
+        }
+    }
+    let first = raw[3..]
+        .split(['/', '\\'])
+        .find(|s| !s.is_empty() && *s != ".")?;
+    if first.eq_ignore_ascii_case("Windows") {
+        return Some(System);
+    }
+    [
+        "Program Files",
+        "Program Files (x86)",
+        "Programme",
+        "Programme (x86)",
+    ]
+    .iter()
+    .any(|name| first.eq_ignore_ascii_case(name))
+    .then_some(Programs)
+}
+
 /// Explanation for a path from the built-in table only (no scan tree needed).
 pub fn explain_path(path: &Path, de: bool) -> Option<Explanation> {
     KNOWN
@@ -364,6 +473,17 @@ pub fn explain_path(path: &Path, de: bool) -> Option<Explanation> {
             verdict: k.verdict,
             what: if de { k.what_de } else { k.what_en }.to_string(),
             how: if de { k.how_de } else { k.how_en }.to_string(),
+        })
+        .or_else(|| {
+            managed_folder(path).map(|kind| Explanation {
+                verdict: if kind == ManagedFolder::Programs {
+                    Verdict::UseTool
+                } else {
+                    Verdict::Keep
+                },
+                what: kind.label(de).to_owned(),
+                how: kind.warning(de).to_owned(),
+            })
         })
 }
 
@@ -415,6 +535,29 @@ mod tests {
                 .verdict,
             Verdict::UseTool
         );
+    }
+
+    #[test]
+    fn managed_roots_and_descendants_only() {
+        for p in [r"C:\Windows", "D:/WINDOWS/System32/foo.dll"] {
+            assert_eq!(managed_folder(Path::new(p)), Some(ManagedFolder::System));
+        }
+        for p in [
+            r"C:\Programme\App",
+            "C:/Program Files (x86)/App",
+            r"\\?\C:\PROGRAM FILES\App",
+        ] {
+            assert_eq!(managed_folder(Path::new(p)), Some(ManagedFolder::Programs));
+        }
+        for p in [
+            "/home/user/Windows",
+            "C:/WindowsBackup",
+            "C:/Users/me/Programme",
+            "C:Windows",
+            "/usr-copy",
+        ] {
+            assert_eq!(managed_folder(Path::new(p)), None);
+        }
     }
 
     #[test]

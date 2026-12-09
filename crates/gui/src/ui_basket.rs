@@ -2,7 +2,11 @@
 
 use super::*;
 use basket::{BasketEntry, ToggleOutcome};
+use dirsize_core::explain::managed_folder;
 use std::path::Path;
+
+/// Paths remain meaningful if a scan finishes between drag and drop.
+pub(super) struct CollectDrag(pub Vec<PathBuf>);
 
 impl DirectorySizeApp {
     /// Gleicht den Korb mit dem aktuellen Scan ab, sobald sich der Baum geändert hat:
@@ -48,20 +52,33 @@ impl DirectorySizeApp {
 
     /// Merkt die Knoten vor oder hebt die Vormerkung auf (alle schon vorgemerkt → entfernen).
     pub(super) fn toggle_basket_nodes(&mut self, ids: &[NodeId]) {
+        self.collect_nodes(ids, true);
+    }
+
+    fn collect_nodes(&mut self, ids: &[NodeId], toggle: bool) {
         let tr = self.settings.lang.strings();
         let Some(store) = self.vm.store() else {
             return;
         };
-        let items: Vec<BasketEntry> = store
+        let mut items: Vec<BasketEntry> = store
             .dedup_selection(ids)
             .into_iter()
             .filter_map(|id| {
                 let n = store.get(id)?;
-                let mut e = BasketEntry::new(store.full_path(id), n.allocated_size, n.is_dir());
+                let path = store.full_path(id);
+                let mut e = BasketEntry::new(path, n.allocated_size, n.is_dir());
                 e.node = Some(id);
                 Some(e)
             })
             .collect();
+        let before = items.len();
+        if self.settings.hide_managed_cleanup {
+            items.retain(|e| managed_folder(&e.path).is_none());
+        }
+        let skipped = before - items.len();
+        if skipped > 0 && items.is_empty() {
+            self.status_toast = Some((self.settings.lang.text("System- und Programmordner sind vom Löschkorb ausgenommen (Einstellungen → Aufräumen).", "System and application folders are excluded from the basket (Settings → Cleanup).").into(), true));
+        }
         if items.is_empty() {
             return;
         }
@@ -71,7 +88,18 @@ impl DirectorySizeApp {
         } else {
             format!("{} {}", selected, tr.toast_entries)
         };
-        let outcome = self.basket.toggle_all(items);
+        let outcome = if toggle {
+            self.basket.toggle_all(items)
+        } else {
+            let added = items
+                .into_iter()
+                .map(|e| usize::from(self.basket.add(e)))
+                .sum::<usize>();
+            ToggleOutcome::Added {
+                added,
+                covered: selected - added,
+            }
+        };
         self.basket.sort_by_size();
         self.basket_sync_key = None;
         let total = format!(
@@ -80,12 +108,14 @@ impl DirectorySizeApp {
             self.basket.len(),
             self.fmt_size(self.basket.total_bytes())
         );
-        let msg = match outcome {
+        let mut msg = match outcome {
             ToggleOutcome::Added { added, covered } if added == 0 && covered > 0 => {
                 format!("{what} {}", tr.toast_basket_covered)
             }
             ToggleOutcome::Added { added, .. } => {
-                self.basket_open = true;
+                if toggle {
+                    self.basket_open = true;
+                }
                 let what = if added == selected {
                     what
                 } else {
@@ -95,17 +125,27 @@ impl DirectorySizeApp {
             }
             ToggleOutcome::Removed(_) => format!("{what} {} ({total})", tr.toast_basket_removed),
         };
+        if skipped > 0 {
+            msg.push_str(&format!(
+                " · {skipped} {}",
+                self.settings.lang.text("ausgenommen", "excluded")
+            ));
+        }
         self.status_toast = Some((msg, false));
     }
 
     /// Löscht alle vorgemerkten Einträge, die im aktuellen Scan liegen.
     /// Endgültig geht über die bestehende Rückfrage, der Papierkorb direkt.
     fn delete_basket(&mut self, permanent: bool) {
+        if self.vm.is_busy() {
+            return;
+        }
+        let Some(store) = self.vm.store() else { return };
         let ids: Vec<NodeId> = self
             .basket
             .entries()
             .iter()
-            .filter_map(|e| e.node)
+            .filter_map(|e| store.find_node_by_path(&e.path))
             .collect();
         if ids.is_empty() {
             let tr = self.settings.lang.strings();
@@ -135,6 +175,163 @@ impl DirectorySizeApp {
         self.select_single(id);
         self.kbd_scroll = true;
         self.main_view = MainView::Details;
+    }
+
+    pub(super) fn show_collector_strip(&mut self, ui: &mut egui::Ui) {
+        if self.vm.store().is_none() {
+            return;
+        }
+        let pal = self.palette;
+        let lang = self.settings.lang;
+        let tr = lang.strings();
+        let count = self.basket.len();
+        let eligible = self
+            .basket
+            .entries()
+            .iter()
+            .filter(|e| e.node.is_some())
+            .count();
+        let dragging = egui::DragAndDrop::has_payload_of_type::<CollectDrag>(ui.ctx());
+        let celebration = self
+            .deletion_celebration
+            .filter(|(t, _)| t.elapsed().as_secs_f32() < 1.65);
+        self.deletion_celebration = celebration;
+        egui::Panel::bottom("collector_strip")
+            .frame(egui::Frame::NONE.fill(pal.bg_panel))
+            .show(ui, |ui| {
+                let frame = egui::Frame::NONE
+                    .fill(pal.bg_panel)
+                    .stroke(Stroke::new(
+                        1.0,
+                        if dragging { pal.accent } else { pal.border },
+                    ))
+                    .inner_margin(egui::Margin::symmetric(14, 8));
+                if dragging {
+                    ui.visuals_mut().widgets.active.bg_fill = pal.bg_row_selected;
+                    ui.visuals_mut().widgets.active.bg_stroke = Stroke::new(2., pal.accent);
+                }
+                let (zone, dropped) = ui.dnd_drop_zone::<CollectDrag, _>(frame, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
+                        paint_icon(ui.painter(), r, Icon::Trash, pal.accent);
+                        if ui.button(lang.text("Löschkorb", "Delete basket")).clicked() {
+                            self.basket_open = !self.basket_open;
+                        }
+                        ui.label(format!(
+                            "{} · {count} {}",
+                            self.fmt_size(self.basket.total_bytes()),
+                            if count == 1 {
+                                tr.entry_one
+                            } else {
+                                tr.toast_entries
+                            }
+                        ));
+                        if let Some((_, n)) = celebration {
+                            ui.label(
+                                RichText::new(format!(
+                                    "✓ {n} {}",
+                                    lang.text("gelöscht", "deleted")
+                                ))
+                                .color(pal.success),
+                            );
+                        } else if dragging || count == 0 {
+                            ui.label(
+                                RichText::new(
+                                    lang.text("Zum Sammeln hier ablegen", "Drop here to collect"),
+                                )
+                                .color(if dragging {
+                                    pal.accent
+                                } else {
+                                    pal.text_secondary
+                                }),
+                            );
+                        }
+                        if count > 0 {
+                            let label = if eligible == count {
+                                tr.basket_delete_perm.to_owned()
+                            } else {
+                                format!("{} ({eligible}/{count})", tr.basket_delete_perm)
+                            };
+                            if ui
+                                .add_enabled(
+                                    eligible > 0
+                                        && !self.vm.is_busy()
+                                        && self.pending_perm_delete.is_none(),
+                                    egui::Button::new(RichText::new(label).color(Color32::WHITE))
+                                        .fill(pal.danger),
+                                )
+                                .clicked()
+                            {
+                                self.delete_basket(true);
+                            }
+                        }
+                    });
+                });
+                if let Some(payload) = egui::DragAndDrop::payload::<CollectDrag>(ui.ctx()) {
+                    if let (Some(first), Some(mouse)) =
+                        (payload.0.first(), ui.input(|i| i.pointer.hover_pos()))
+                    {
+                        let label = if payload.0.len() > 1 {
+                            format!("+ {} {}", payload.0.len(), tr.toast_entries)
+                        } else {
+                            format!("+ {}", display_name(first))
+                        };
+                        let paint = ui.ctx().layer_painter(egui::LayerId::new(
+                            egui::Order::Tooltip,
+                            egui::Id::unique("collect_drag_label"),
+                        ));
+                        let galley = paint.layout_no_wrap(
+                            label,
+                            FontId::proportional(14.),
+                            pal.text_primary,
+                        );
+                        let pos = mouse + Vec2::new(14., -27.);
+                        let bounds = Rect::from_min_size(pos, galley.size()).expand(5.);
+                        paint.rect_filled(bounds, 0, pal.bg_elevated);
+                        paint.rect_stroke(
+                            bounds,
+                            0,
+                            Stroke::new(1., pal.accent),
+                            egui::StrokeKind::Inside,
+                        );
+                        paint.galley(pos, galley, pal.text_primary);
+                    }
+                }
+                if let Some(payload) = dropped {
+                    if !self.vm.is_busy() {
+                        let store = self.vm.store().unwrap();
+                        let ids: Vec<_> = payload
+                            .0
+                            .iter()
+                            .filter_map(|p| store.find_node_by_path(p))
+                            .collect();
+                        self.collect_nodes(&ids, false);
+                    }
+                }
+                if let Some((start, _)) = celebration {
+                    let t = start.elapsed().as_secs_f32() / 1.65;
+                    let origin = zone.response.rect.left_center() + Vec2::new(115., 0.);
+                    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        egui::Id::unique("deletion_confetti"),
+                    ));
+                    for i in 0..32 {
+                        let u = (i as f32 * 0.618034).fract();
+                        let pos = origin
+                            + Vec2::new(
+                                (u - 0.5) * 260. * t,
+                                -t * (180. + (i % 7) as f32 * 28.) + 310. * t * t,
+                            );
+                        let col = [pal.accent, pal.success, pal.folder_tint, pal.text_primary]
+                            [i % 4]
+                            .gamma_multiply((1. - t).sqrt());
+                        let tail = Vec2::angled(u * std::f32::consts::TAU + t * 9.) * 5.;
+                        painter.line_segment([pos - tail, pos + tail], Stroke::new(2.5, col));
+                    }
+                    ui.ctx().request_repaint_after(Duration::from_millis(16));
+                }
+            });
     }
 
     /// Korb-Leiste rechts (nur wenn geöffnet).
@@ -287,6 +484,12 @@ impl DirectorySizeApp {
                                     );
                                 });
                             });
+                            if let Some(kind) = managed_folder(path) {
+                                ui.colored_label(
+                                    pal.accent,
+                                    kind.warning(self.settings.lang == Lang::De),
+                                );
+                            }
                             let sub = match (node, path.parent()) {
                                 (None, _) => tr.basket_outside.to_string(),
                                 (Some(_), Some(parent)) => parent.to_string_lossy().into_owned(),

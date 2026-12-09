@@ -16,6 +16,7 @@ pub struct Palette {
     pub text_secondary: Color32,
     pub text_muted: Color32,
     pub accent: Color32,
+    pub on_accent: Color32,
     pub danger: Color32,
     pub success: Color32,
     pub bar_track: Color32,
@@ -24,21 +25,22 @@ pub struct Palette {
 
 impl Palette {
     pub const DARK: Self = Self {
-        bg_base: Color32::from_rgb(15, 17, 23),
-        bg_panel: Color32::from_rgb(20, 24, 33),
-        bg_elevated: Color32::from_rgb(28, 33, 46),
-        bg_row_alt: Color32::from_rgb(18, 21, 29),
-        bg_row_hover: Color32::from_rgb(33, 40, 56),
-        bg_row_selected: Color32::from_rgb(34, 58, 92),
-        border: Color32::from_rgb(42, 49, 66),
-        text_primary: Color32::from_rgb(235, 240, 248),
-        text_secondary: Color32::from_rgb(164, 176, 198),
-        text_muted: Color32::from_rgb(112, 124, 148),
-        accent: Color32::from_rgb(56, 189, 248),
+        bg_base: Color32::from_rgb(22, 24, 23),
+        bg_panel: Color32::from_rgb(29, 32, 30),
+        bg_elevated: Color32::from_rgb(39, 43, 40),
+        bg_row_alt: Color32::from_rgb(26, 29, 27),
+        bg_row_hover: Color32::from_rgb(46, 51, 45),
+        bg_row_selected: Color32::from_rgb(61, 58, 44),
+        border: Color32::from_rgb(66, 70, 63),
+        text_primary: Color32::from_rgb(240, 238, 228),
+        text_secondary: Color32::from_rgb(190, 195, 183),
+        text_muted: Color32::from_rgb(158, 163, 153),
+        on_accent: Color32::from_rgb(29, 27, 21),
+        accent: Color32::from_rgb(237, 191, 116),
         danger: Color32::from_rgb(239, 83, 80),
         success: Color32::from_rgb(52, 211, 153),
-        bar_track: Color32::from_rgb(30, 36, 50),
-        folder_tint: Color32::from_rgb(125, 196, 248),
+        bar_track: Color32::from_rgb(60, 65, 58),
+        folder_tint: Color32::from_rgb(198, 190, 164),
     };
 
     pub const LIGHT: Self = Self {
@@ -52,11 +54,12 @@ impl Palette {
         text_primary: Color32::from_rgb(18, 24, 38),
         text_secondary: Color32::from_rgb(76, 88, 110),
         text_muted: Color32::from_rgb(126, 138, 160),
-        accent: Color32::from_rgb(14, 116, 214),
+        on_accent: Color32::WHITE,
+        accent: Color32::from_rgb(135, 80, 19),
         danger: Color32::from_rgb(220, 38, 38),
         success: Color32::from_rgb(16, 155, 108),
         bar_track: Color32::from_rgb(228, 234, 244),
-        folder_tint: Color32::from_rgb(30, 114, 206),
+        folder_tint: Color32::from_rgb(107, 86, 56),
     };
 }
 
@@ -73,6 +76,13 @@ fn lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> Color32 {
 pub fn heatmap_color(ratio: f32, settings: &AppSettings) -> Color32 {
     let t = ratio.clamp(0.0, 1.0);
     match settings.heatmap_preset {
+        HeatmapPreset::Accent => {
+            if settings.dark_mode {
+                Palette::DARK.accent
+            } else {
+                Palette::LIGHT.accent
+            }
+        }
         HeatmapPreset::YellowGreen => {
             // Smaragdgrün (#22C55E) -> Limette (#84CC16) -> Warmes Goldgelb (#FACC15)
             let low = [34, 197, 94];
@@ -130,7 +140,7 @@ pub fn paint_percent_bar(
     pal: Palette,
 ) {
     let bar_ratio = bar_ratio.clamp(0.0, 1.0);
-    painter.rect_filled(rect, CornerRadius::same(3), pal.bar_track);
+    painter.rect_filled(rect, CornerRadius::ZERO, pal.bar_track);
     if bar_ratio > 0.001 {
         let fill_w = (rect.width() * bar_ratio).max(2.0);
         let base = heatmap_color(heat_ratio, settings);
@@ -142,13 +152,13 @@ pub fn paint_percent_bar(
         );
         painter.rect_filled(
             Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height())),
-            CornerRadius::same(3),
+            CornerRadius::ZERO,
             fill,
         );
     }
     painter.rect_stroke(
         rect,
-        CornerRadius::same(3),
+        CornerRadius::ZERO,
         Stroke::new(1.0, pal.border),
         egui::StrokeKind::Inside,
     );
@@ -156,9 +166,29 @@ pub fn paint_percent_bar(
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        FontId::monospace(11.5),
+        FontId::proportional(11.5),
         pal.text_primary,
     );
+}
+
+pub fn install_fonts(ctx: &egui::Context) {
+    use egui::{FontData, FontDefinitions, FontFamily};
+    let mut fonts = FontDefinitions::default();
+    let name = "IBM Plex Sans";
+    fonts.font_data.insert(
+        name.into(),
+        FontData::from_static(include_bytes!("../../../assets/fonts/IBMPlexSans-Text.ttf")).into(),
+    );
+    fonts
+        .families
+        .get_mut(&FontFamily::Proportional)
+        .unwrap()
+        .insert(0, name.into());
+    ctx.set_fonts(fonts);
+}
+
+pub fn title_font(size: f32) -> FontId {
+    FontId::proportional(size)
 }
 
 pub fn apply_theme(ctx: &egui::Context, dark: bool) -> Palette {
@@ -187,23 +217,30 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) -> Palette {
 
     visuals.widgets.noninteractive.bg_fill = pal.bg_panel;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.border);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::ZERO;
 
     visuals.widgets.inactive.bg_fill = pal.bg_elevated;
     visuals.widgets.inactive.weak_bg_fill = pal.bg_elevated;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.border);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.inactive.corner_radius = CornerRadius::ZERO;
 
     visuals.widgets.hovered.bg_fill = pal.bg_row_hover;
     visuals.widgets.hovered.weak_bg_fill = pal.bg_row_hover;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.accent);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+    visuals.widgets.hovered.corner_radius = CornerRadius::ZERO;
 
     visuals.widgets.active.bg_fill = pal.bg_row_selected;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, pal.accent);
-    visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    visuals.widgets.active.corner_radius = CornerRadius::ZERO;
 
+    visuals.widgets.open.corner_radius = CornerRadius::ZERO;
+    visuals.window_corner_radius = CornerRadius::ZERO;
+    visuals.menu_corner_radius = CornerRadius::ZERO;
     ctx.set_visuals(visuals);
+    ctx.global_style_mut(|style| {
+        style.spacing.item_spacing = Vec2::new(8.0, 4.0);
+        style.spacing.button_padding = Vec2::new(8.0, 4.0);
+    });
     pal
 }
 

@@ -383,7 +383,11 @@ impl DirectorySizeApp {
             .photos
             .iter()
             .enumerate()
-            .filter(|(i, _)| !sim.keep.contains(i))
+            .filter(|(i, h)| {
+                !sim.keep.contains(i)
+                    && (!self.settings.hide_managed_cleanup
+                        || dirsize_core::explain::managed_folder(&h.photo.path).is_none())
+            })
             .map(|(_, h)| (h.photo.path.clone(), h.photo.id, h.photo.bytes))
             .collect();
         let all_dropped = sim.keep.is_empty();

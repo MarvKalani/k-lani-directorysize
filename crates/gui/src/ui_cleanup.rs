@@ -4,6 +4,7 @@
 use super::*;
 use basket::BasketMark;
 use dirsize_core::cleanup::{self, Category, CustomRule, Finding, Rule};
+use dirsize_core::explain::managed_folder;
 use dirsize_core::TreeStore;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -44,7 +45,11 @@ pub(super) fn rules_from(settings: &AppSettings) -> Vec<Rule> {
 }
 
 fn rules_key(settings: &AppSettings) -> String {
-    let mut k = settings.cleanup_disabled.join(",");
+    let mut k = format!(
+        "{}:{}",
+        settings.hide_managed_cleanup,
+        settings.cleanup_disabled.join(",")
+    );
     for r in &settings.cleanup_rules {
         k.push(';');
         k.push_str(&r.to_config_value());
@@ -74,7 +79,8 @@ pub(super) fn delete_warnings(
             }
         }
     }
-    seen.iter()
+    let mut warnings: Vec<String> = seen
+        .iter()
         .zip(counts)
         .map(|(&ri, n)| {
             let rule = &rules[ri];
@@ -84,7 +90,16 @@ pub(super) fn delete_warnings(
                 rule.warning(de).to_string()
             }
         })
-        .collect()
+        .collect();
+    for &id in ids {
+        if let Some(kind) = managed_folder(&store.full_path(id)) {
+            let warning = kind.warning(de).to_string();
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+    }
+    warnings
 }
 
 fn days_label(days: i64, de: bool) -> String {
@@ -115,7 +130,10 @@ impl DirectorySizeApp {
         let started = std::time::Instant::now();
         let rules = rules_from(&self.settings);
         let home = cleanup::user_home();
-        let findings = cleanup::find(store, &rules, home.as_deref(), now_secs());
+        let mut findings = cleanup::find(store, &rules, home.as_deref(), now_secs());
+        if self.settings.hide_managed_cleanup {
+            findings.retain(|f| managed_folder(&store.full_path(f.node)).is_none());
+        }
         self.cleanup_cache = Some(CleanupCache {
             key,
             rules,
@@ -225,8 +243,8 @@ impl DirectorySizeApp {
         ui.label(
             RichText::new(t(
                 de,
-                "Vorschläge, kein automatisches Löschen: vormerken, prüfen, dann in der Leiste rechts löschen. Gefunden wird nur, was im aktuellen Scan liegt; für Caches den Benutzerordner scannen.",
-                "Suggestions only, nothing is deleted automatically: mark, review, then delete from the panel on the right. Only items inside the current scan are found; scan your home folder for caches.",
+                "Vorschläge, kein automatisches Löschen: vormerken, prüfen, dann im Löschkorb löschen. Gefunden wird nur, was im aktuellen Scan liegt; für Caches den Benutzerordner scannen.",
+                "Suggestions only, nothing is deleted automatically: mark, review, then delete from the basket. Only items inside the current scan are found; scan your home folder for caches.",
             ))
             .size(11.5)
             .color(pal.text_muted),
@@ -341,6 +359,9 @@ impl DirectorySizeApp {
                                         .size(11.5)
                                         .color(pal.text_muted),
                                     );
+                                    if let Some(kind) = managed_folder(&path) {
+                                        ui.colored_label(pal.accent, kind.label(de)).on_hover_text(kind.warning(de));
+                                    }
                                     if ui
                                         .add(
                                             egui::Label::new(
@@ -408,6 +429,11 @@ impl DirectorySizeApp {
                 .color(pal.text_muted),
             );
             ui.add_space(4.0);
+            if ui.checkbox(&mut self.settings.hide_managed_cleanup, t(de, "System- und Programmordner aus Vorschlägen und Löschkorb ausnehmen", "Exclude system and application folders from suggestions and the basket"))
+                .on_hover_text(t(de, "Gilt auch für Inhalte. Bereits gesammelte betroffene Einträge werden aus dem Korb genommen.", "Includes their contents. Enabling this removes matching items from the basket.")).changed() {
+                changed = true;
+                if self.settings.hide_managed_cleanup { self.basket.retain(|e| managed_folder(&e.path).is_none()); }
+            }
             for (id, label) in cleanup::builtin_rule_ids(de) {
                 let mut on = !self.settings.cleanup_disabled.contains(&id);
                 if ui.checkbox(&mut on, label).changed() {

@@ -26,8 +26,10 @@ mod ui_rings;
 mod ui_secondary;
 mod ui_settings;
 mod ui_similar;
+mod ui_size_tree;
 mod ui_space;
 mod ui_update;
+mod ui_welcome;
 mod updater;
 #[cfg(windows)]
 mod windows_admin;
@@ -97,11 +99,10 @@ struct ListsCache {
 }
 
 struct PendingPermanentDelete {
-    ids: Vec<NodeId>,
+    paths: Vec<PathBuf>,
     /// true = Knoten gehören zum rechten Panel (Split-Ansicht).
     right: bool,
     headline: String,
-    preview_paths: Vec<String>,
     total_size_label: String,
     /// Hinweise zu erkannten Ordnern (z. B. Rust-Build-Ordner), vor dem Bestätigen angezeigt.
     warnings: Vec<String>,
@@ -317,6 +318,7 @@ struct DirectorySizeApp {
     basket: basket::Basket,
     /// Korb-Leiste rechts eingeblendet.
     basket_open: bool,
+    deletion_celebration: Option<(std::time::Instant, usize)>,
     /// (Scan-Wurzel, Baum-Generation), mit der der Korb zuletzt abgeglichen wurde.
     basket_sync_key: Option<(PathBuf, u64)>,
     /// Aufräum-Funde des aktuellen Scans (neu berechnet, wenn sich Baum oder Regeln ändern).
@@ -338,6 +340,7 @@ struct DirectorySizeApp {
 
 impl DirectorySizeApp {
     fn new(initial_path: Option<PathBuf>, ctx: egui::Context) -> Self {
+        theme::install_fonts(&ctx);
         let settings = AppSettings::load();
         // Eigene Zoom-Tasten (zoom.rs): stufenweise und gespeichert statt egui-Standard.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -432,6 +435,7 @@ impl DirectorySizeApp {
             qa_drag: None,
             basket: basket::Basket::default(),
             basket_open: false,
+            deletion_celebration: None,
             basket_sync_key: None,
             cleanup_cache: None,
             cleanup_min_age: 0,
@@ -545,16 +549,14 @@ impl DirectorySizeApp {
                     });
                     self.status_toast = Some((
                         format!(
-                            "{}: {} {} in {:.1} ms ({:.2}M/s)",
+                            "{} · {} {}",
                             if self.vm.last_scan_stopped() {
                                 tr.toast_scan_stopped
                             } else {
                                 tr.toast_scan_done
                             },
                             format_int_locale(nodes as u64, self.settings.lang),
-                            tr.toast_entries,
-                            elapsed.as_secs_f64() * 1000.0,
-                            (nodes as f64 / elapsed.as_secs_f64().max(1e-9)) / 1_000_000.0
+                            tr.toast_entries
                         ),
                         false,
                     ));
@@ -1051,15 +1053,30 @@ impl DirectorySizeApp {
 
         let insert_key = ctx.input(|i| i.key_pressed(Key::Insert));
         // Volle Explorer-Tastaturnavigation & Mehrfachauswahl (Shift+Pfeile, Ctrl+A, Einfg) in Details
-        if self.main_view == MainView::Details && self.vm.store().is_some() {
-            let rows = self.vm.children_rows(self.nav_dir);
+        if self.main_view == MainView::Details
+            && self.vm.store().is_some()
+            && (ctrl_a
+                || insert_key
+                || up
+                || down
+                || pgup
+                || pgdn
+                || home
+                || end
+                || right
+                || enter
+                || space
+                || left)
+        {
+            let tree = self.size_tree_active();
+            let rows = self.details_rows();
             if !rows.is_empty() {
                 let ordered: Vec<NodeId> = rows.iter().map(|r| r.id).collect();
-                let cur_idx = self
+                let cursor = self
                     .vm
                     .selected()
-                    .and_then(|sel| ordered.iter().position(|&id| id == sel))
-                    .unwrap_or(0);
+                    .and_then(|sel| ordered.iter().position(|&id| id == sel));
+                let cur_idx = cursor.unwrap_or(0);
 
                 if ctrl_a {
                     self.multi_selected.clear();
@@ -1084,7 +1101,7 @@ impl DirectorySizeApp {
                     let next_idx = if up {
                         cur_idx.saturating_sub(1)
                     } else if down {
-                        (cur_idx + 1).min(ordered.len() - 1)
+                        cursor.map_or(0, |i| (i + 1).min(ordered.len() - 1))
                     } else if pgup {
                         cur_idx.saturating_sub(15)
                     } else if pgdn {
@@ -1103,7 +1120,16 @@ impl DirectorySizeApp {
                     }
                 } else if right || enter {
                     let row = rows[cur_idx];
-                    if row.is_dir {
+                    if tree && row.is_dir {
+                        if !row.is_expanded || enter {
+                            self.toggle_tree_folder(row.id);
+                        } else if let Some(child) =
+                            rows.get(cur_idx + 1).filter(|r| r.depth > row.depth)
+                        {
+                            self.select_single(child.id);
+                            self.kbd_scroll = true;
+                        }
+                    } else if row.is_dir {
                         self.navigate_to_dir(row.id, true);
                     } else if enter {
                         self.open_preview(row.id);
@@ -1112,6 +1138,23 @@ impl DirectorySizeApp {
                     let row = rows[cur_idx];
                     if !row.is_dir {
                         self.open_preview(row.id);
+                    }
+                } else if tree && left {
+                    let row = rows[cur_idx];
+                    if row.is_expanded {
+                        self.toggle_tree_folder(row.id);
+                    } else if row.depth > 1 {
+                        if let Some(parent) = self
+                            .vm
+                            .store()
+                            .and_then(|s| s.get(row.id))
+                            .map(|n| n.parent)
+                        {
+                            self.select_single(parent);
+                            self.kbd_scroll = true;
+                        }
+                    } else {
+                        self.navigate_up();
                     }
                 } else if left {
                     self.navigate_up();
@@ -1337,8 +1380,18 @@ impl eframe::App for DirectorySizeApp {
 
         self.show_top_bar(ui);
         self.show_status_bar(ui);
-        self.show_mc_bar(ui);
-        self.show_left_navbar(ui);
+        self.show_collector_strip(ui);
+        if !self.size_tree_active() {
+            self.show_mc_bar(ui);
+            if self.vm.store().is_some()
+                || matches!(
+                    self.main_view,
+                    MainView::Settings | MainView::Excludes | MainView::Log
+                )
+            {
+                self.show_left_navbar(ui);
+            }
+        }
         self.show_basket_panel(ui);
         self.show_right_main_panel(ui);
         self.show_permanent_delete_modal(&ctx);

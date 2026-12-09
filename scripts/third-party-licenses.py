@@ -165,6 +165,8 @@ def main():
             w(match[match.index(sig):])  # without the copyright line of the crate it came from
 
     w("")
+    w(read(os.path.join(os.path.dirname(__file__), "../assets/fonts/OFL.txt")))
+    w("")
     w(read(os.path.join(os.path.dirname(__file__), "../assets/third-party-upstream-notices.txt")))
     sys.stdout.write("\n".join(out) + "\n")
 

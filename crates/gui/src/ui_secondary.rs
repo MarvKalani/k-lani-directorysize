@@ -576,7 +576,7 @@ impl DirectorySizeApp {
                             Pos2::new(rect.right() - 6.0, rect.center().y),
                             Align2::RIGHT_CENTER,
                             format_size_locale(row.allocated_size, unit_style, lang),
-                            FontId::monospace(11.5),
+                            FontId::proportional(11.5),
                             pal.text_secondary,
                         );
 

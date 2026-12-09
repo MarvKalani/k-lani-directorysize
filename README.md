@@ -42,19 +42,19 @@ Windows is not code-signed yet: on first start click *More info → Run anyway*.
 
 </details>
 
-![k-dirsize: where the rest of the drive went, ring chart, similar photos, what a folder is](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-analysis.gif)
+![Ring chart of /usr showing folder sizes and disk usage percentages. The pointer opens lib and returns to /usr.](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-ring-en.gif)
+
+In this scan, `/usr/lib` accounts for 19.4 GB of the 32.5 GB used by `/usr`. Hover over a segment to inspect it, click a folder to explore its contents, or click the center to go back.
 
 ## What it does
 
-**Find what takes the space.** A fast scan of a folder or a whole drive shows the folder tree with sizes and share bars, the 100 biggest files and the space per file type. The ring chart shows six levels at once; hover a piece to see its branch, click to go in. On Windows, scanning a whole NTFS drive as administrator reads its file table directly.
+**Find what takes the space.** A fast scan of a folder or a whole drive shows the folder tree with sizes and share bars, the 100 biggest files and the space per file type. The ring chart shows up to six folder levels. Each branch keeps its color as you follow it outward. On Windows, scanning a whole NTFS drive as administrator reads its file table directly.
 
 **Where is the rest?** After scanning a whole drive, k-dirsize compares the space the drive reports as used with what it found in folders and explains the gap: folders without access, snapshots, System Restore, file system overhead, deleted files still held open.
 
 **What is this, can it go?** Well-known big folders and files such as `WinSxS`, `hiberfil.sys`, Docker data, iPhone backups or downloaded AI models get a colored mark: green can go, amber only with the right tool (the command is shown), blue keep.
 
 **Free space safely.** Cleanup finds build output, dependencies like `node_modules`, caches, old installers and the trash, with size and age. Duplicate files are found by content; a copy can be replaced by a hard link. **Similar photos** finds series shots and near-identical pictures by an image fingerprint, without an AI model and without uploading anything. Collect items from any view in the delete basket, check the total, then move them to the trash; `Ctrl+Z` brings them back.
-
-![Cleanup finds and the delete basket](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-gui-cleanup.gif)
 
 **Work with files.** Two panes (`F9`) to compare, copy and move, rename, select by pattern, pack and unpack archives, preview pictures and text, edit in the built-in editor, open a terminal in the folder. Back and forward return to the same view, item and scroll position.
 
@@ -80,11 +80,8 @@ Windows is not code-signed yet: on first start click *More info → Run anyway*.
 | Sync folders | | | `sync` |
 
 <details>
-<summary><b>More demos</b>: Back to the same spot, two panes, editor, terminal UI, speed vs. <code>du</code></summary>
+<summary><b>More demos</b>: Terminal UI, Commander mode and scan speed</summary>
 
-![Top files: filter, jump to a file, back to the same spot](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-topfiles.gif)
-![Two panes: compare, copy, move](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-gui.gif)
-![Preview, editor, themes, settings](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-gui-tools.gif)
 ![Terminal UI](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-tui.gif)
 ![Commander mode in the terminal](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-commander.gif)
 ![About 7× faster than du](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-speed.gif)

@@ -550,10 +550,10 @@ pub fn icon_only_button(
     };
 
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(6), bg);
+    painter.rect_filled(rect, CornerRadius::ZERO, bg);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(6),
+        CornerRadius::ZERO,
         Stroke::new(1.0, border),
         egui::StrokeKind::Inside,
     );
@@ -586,10 +586,10 @@ pub fn icon_toggle_button(
         pal.border
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(6), bg);
+    painter.rect_filled(rect, CornerRadius::ZERO, bg);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(6),
+        CornerRadius::ZERO,
         Stroke::new(1.0, border),
         egui::StrokeKind::Inside,
     );
@@ -632,10 +632,10 @@ pub fn icon_text_button(
         fill
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(6), draw_fill);
+    painter.rect_filled(rect, CornerRadius::ZERO, draw_fill);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(6),
+        CornerRadius::ZERO,
         Stroke::new(1.0, if resp.hovered() { icon_tint } else { border }),
         egui::StrokeKind::Inside,
     );

@@ -212,6 +212,7 @@ impl DirectorySizeApp {
         let mut changed = false;
         let mut open_excludes = false;
         let mut sort_changed = false;
+        let was_tree = self.settings.size_tree;
 
         ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -252,7 +253,26 @@ impl DirectorySizeApp {
                 });
                 ui.add_space(10.0);
 
+                ui.collapsing(self.settings.lang.text("Diagnose", "Diagnostics"), |ui| {
+                    if let Some(mem) = self.vm.memory_stats() {
+                        ui.label(format!("{} {} · {:.1} B/Node · {}", format_int_locale(mem.live_nodes as u64, self.settings.lang), self.settings.lang.text("Einträge", "entries"), mem.bytes_per_node, self.fmt_size(mem.total_bytes as u64)));
+                        ui.label(format!("{} {:.0} µs", self.settings.lang.text("Projektion", "Projection"), self.vm.last_projection_elapsed().as_secs_f64()*1_000_000.0));
+                    }
+                    if let Some(scan) = &self.last_scan {
+                        let seconds = scan.elapsed.as_secs_f64();
+                        ui.label(format!("{} · {} Threads · {:.1} ms · {:.2} M/s", scan.backend, scan.threads, seconds * 1000.0, scan.nodes as f64 / seconds.max(1e-9) / 1e6));
+                    }
+                });
                 settings_card(ui, pal, tr.set_sec_ui, |ui| {
+                    let lang = self.settings.lang;
+                    ui.label(RichText::new(lang.text("Ergebnisansicht", "Results layout")).strong());
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= ui.radio_value(&mut self.settings.size_tree, true,
+                            lang.text("Größenbaum", "Size tree")).changed();
+                        changed |= ui.radio_value(&mut self.settings.size_tree, false,
+                            lang.text("Klassisch · Ordnerbaum und Liste", "Classic · folders and list")).changed();
+                    });
+                    ui.separator();
                     ui.label(RichText::new(format!("{}:", tr.set_launch_mode)).strong());
                     ui.horizontal_wrapped(|ui| {
                         if ui
@@ -440,6 +460,8 @@ impl DirectorySizeApp {
                     ui.add_space(8.0);
                     ui.label(RichText::new(format!("{}:", tr.set_heatmap_title)).strong());
                     ui.horizontal_wrapped(|ui| {
+                        changed |= ui.radio_value(&mut self.settings.heatmap_preset, HeatmapPreset::Accent,
+                            self.settings.lang.text("Akzentfarbe", "Accent color")).changed();
                         if ui
                             .radio_value(
                                 &mut self.settings.heatmap_preset,
@@ -1153,6 +1175,25 @@ impl DirectorySizeApp {
                 });
             });
 
+        if was_tree != self.settings.size_tree {
+            if let Some(id) = self.vm.selected() {
+                if !self.settings.size_tree && id != self.nav_dir {
+                    if let Some(parent) = self
+                        .vm
+                        .store()
+                        .and_then(|s| s.get(id))
+                        .map(|n| n.parent)
+                        .filter(|p| p.is_some())
+                    {
+                        self.nav_dir = parent;
+                        self.nav_dir_path = self.vm.store().map(|s| s.full_path(parent));
+                    }
+                }
+                let _ = self.vm.dispatch(Command::RevealNode(id));
+                self.select_single(id);
+                self.center_selected = true;
+            }
+        }
         if sort_changed {
             self.apply_default_sort();
         }
@@ -1178,7 +1219,7 @@ pub(super) fn settings_card(
     egui::Frame::NONE
         .fill(pal.bg_panel)
         .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::ZERO)
         .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

@@ -4,6 +4,8 @@ use basket::BasketMark;
 impl DirectorySizeApp {
     /// Rechte 7-Spalten-Detailansicht für alle direkten Einträge des links gewählten Ordners `nav_dir`.
     pub(super) fn show_details_table(&mut self, ui: &mut egui::Ui) {
+        let tree = self.size_tree_active();
+        let row_height = if tree { 30.0 } else { ROW_HEIGHT };
         let pal = self.palette;
         let lang = self.settings.lang;
         let tr = lang.strings();
@@ -34,7 +36,11 @@ impl DirectorySizeApp {
             0.0
         };
         let w_pct = if self.settings.show_col_percent {
-            126.0
+            if tree {
+                (ui.available_width() * 0.26).clamp(180.0, 340.0)
+            } else {
+                126.0
+            }
         } else {
             0.0
         };
@@ -99,7 +105,11 @@ impl DirectorySizeApp {
                 let galley = p.layout_no_wrap(label.to_string(), FontId::proportional(11.8), col);
                 let arrow_gap = if active { 11.0 } else { 0.0 };
                 let total_w = galley.size().x + arrow_gap;
-                let start_x = (rect.center().x - total_w * 0.5).max(rect.left() + 4.0);
+                let start_x = if tree && label == tr.col_name {
+                    rect.left() + 10.0
+                } else {
+                    (rect.center().x - total_w * 0.5).max(rect.left() + 4.0)
+                };
                 let text_pos = Pos2::new(start_x, rect.center().y - galley.size().y * 0.5);
                 let text_right = start_x + galley.size().x;
                 p.galley(text_pos, galley, col);
@@ -158,7 +168,12 @@ impl DirectorySizeApp {
                 } else {
                     dir_for(key)
                 };
-                let resp = header_btn(ui, width, col.title(tr, percent_mode), arrow);
+                let label = if tree && col == HdrCol::Percent {
+                    lang.text("Anteil am Elternordner", "Share of parent")
+                } else {
+                    col.title(tr, percent_mode)
+                };
+                let resp = header_btn(ui, width, label, arrow);
                 if resp.clicked() {
                     // Name startet A–Z, Zahlen/Datum starten mit dem größten/neuesten Wert.
                     let first_desc = col != HdrCol::Name;
@@ -236,7 +251,7 @@ impl DirectorySizeApp {
             self.apply_header_action(&ctx, a);
         }
 
-        let rows = self.vm.children_rows(self.nav_dir);
+        let rows = self.details_rows();
         let mut restore_offset = None;
         if let Some(r) = self.view_restore.take_if(|r| r.view == MainView::Details) {
             let ids: Vec<NodeId> = rows.iter().map(|r| r.id).collect();
@@ -260,6 +275,7 @@ impl DirectorySizeApp {
             Select(NodeId),
             ToggleMultiSelect(NodeId),
             SelectRange { target: NodeId, keep_existing: bool },
+            ToggleFolder(NodeId),
             EnterDir(NodeId),
             Preview(NodeId),
             Edit(NodeId),
@@ -288,7 +304,6 @@ impl DirectorySizeApp {
             .iter()
             .map(|b| b.path.clone())
             .collect();
-        let ordered_ids: Vec<NodeId> = rows.iter().map(|r| r.id).collect();
         let multi_snap = self.multi_selected.clone();
         // "What is this, can it go?" for well-known folders and cleanup finds.
         let explain_rules = super::ui_cleanup::rules_from(&self.settings);
@@ -309,18 +324,19 @@ impl DirectorySizeApp {
         let mut table_scroll = ScrollArea::both()
             .id_salt("details_table_scroll")
             .auto_shrink([false, false]);
-        let pitch = ROW_HEIGHT + ui.spacing().item_spacing.y;
-        let sel_row = selected.and_then(|s| ordered_ids.iter().position(|&id| id == s));
+        let pitch = row_height + ui.spacing().item_spacing.y;
+        let sel_row = || selected.and_then(|s| rows.iter().position(|r| r.id == s));
         if std::mem::take(&mut self.kbd_scroll) {
             let (cur, view_h) = self.details_scroll;
-            if let Some(off) = sel_row.and_then(|i| scroll_offset_for_row(i, pitch, cur, view_h)) {
+            if let Some(off) = sel_row().and_then(|i| scroll_offset_for_row(i, pitch, cur, view_h))
+            {
                 table_scroll = table_scroll.vertical_scroll_offset(off);
             }
         }
         if std::mem::take(&mut self.center_selected) {
             // Sprung aus einer anderen Ansicht: Zeile mittig zeigen (auch wenn die Liste
             // noch nie gezeichnet wurde und ihre Höhe unbekannt ist).
-            if let Some(i) = sel_row {
+            if let Some(i) = sel_row() {
                 let view_h = match self.details_scroll.1 {
                     h if h > 0.0 => h,
                     _ => ui.available_height(),
@@ -332,7 +348,7 @@ impl DirectorySizeApp {
         if let Some(off) = restore_offset {
             table_scroll = table_scroll.vertical_scroll_offset(off);
         }
-        let table_out = table_scroll.show_rows(ui, ROW_HEIGHT, rows.len(), |ui, row_range| {
+        let table_out = table_scroll.show_rows(ui, row_height, rows.len(), |ui, row_range| {
             let store = self.vm.store().unwrap();
             let row_w = total_w.max(ui.available_width());
 
@@ -341,7 +357,15 @@ impl DirectorySizeApp {
                 let is_selected = multi_snap.contains(&row.id) || selected == Some(row.id);
 
                 let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(row_w, ROW_HEIGHT), Sense::click());
+                    ui.allocate_exact_size(Vec2::new(row_w, row_height), Sense::click_and_drag());
+                if resp.drag_started_by(egui::PointerButton::Primary) && row.id != NodeId::ROOT {
+                    let paths = if multi_snap.len() > 1 && multi_snap.contains(&row.id) {
+                        multi_snap.iter().map(|&id| store.full_path(id)).collect()
+                    } else {
+                        vec![store.full_path(row.id)]
+                    };
+                    resp.dnd_set_drag_payload(ui_basket::CollectDrag(paths));
+                }
 
                 let hovered = resp.hovered();
                 let bg = if is_selected {
@@ -356,33 +380,16 @@ impl DirectorySizeApp {
 
                 let painter = ui.painter_at(rect);
                 if bg != Color32::TRANSPARENT {
-                    painter.rect_filled(rect, CornerRadius::same(3), bg);
+                    painter.rect_filled(rect, CornerRadius::ZERO, bg);
                 }
                 let basket_mark = if self.basket.is_empty() {
                     BasketMark::None
                 } else {
                     self.basket.mark(&store.full_path(row.id))
                 };
-                match basket_mark {
-                    BasketMark::Exact => {
-                        painter.rect_filled(
-                            rect,
-                            CornerRadius::same(3),
-                            pal.danger.gamma_multiply(0.16),
-                        );
-                    }
-                    BasketMark::Covered => {
-                        painter.rect_filled(
-                            rect,
-                            CornerRadius::same(3),
-                            pal.danger.gamma_multiply(0.07),
-                        );
-                    }
-                    BasketMark::None => {}
-                }
                 if multi_snap.len() > 1 && multi_snap.contains(&row.id) {
                     painter.rect_filled(
-                        Rect::from_min_size(rect.min, Vec2::new(3.0, ROW_HEIGHT)),
+                        Rect::from_min_size(rect.min, Vec2::new(3.0, row_height)),
                         CornerRadius::same(1),
                         Color32::from_rgb(250, 204, 21),
                     );
@@ -425,6 +432,33 @@ impl DirectorySizeApp {
                 let ratio = row.percent_of_parent.clamp(0.0, 1.0);
                 let is_major = ratio >= 0.40;
 
+                let indent = if tree {
+                    (16.0 * f32::from(row.depth.saturating_sub(1))).min((w_name - 100.0).max(0.0))
+                } else {
+                    0.0
+                };
+                let branch_x = x_name + indent + 10.0;
+                let branch_hit = tree
+                    && row.has_children
+                    && resp
+                        .hover_pos()
+                        .is_some_and(|p| (p.x - branch_x).abs() <= 10.0);
+                if tree && row.has_children {
+                    paint_icon(
+                        &painter,
+                        Rect::from_center_size(
+                            Pos2::new(branch_x, rect.center().y),
+                            Vec2::splat(13.0),
+                        ),
+                        if row.is_expanded {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        },
+                        pal.text_secondary,
+                    );
+                }
+                let x_name = x_name + indent + if tree { 20.0 } else { 0.0 };
                 // 1. Name + Icon
                 let type_icon_rect = Rect::from_center_size(
                     Pos2::new(x_name + 12.0, rect.center().y),
@@ -461,7 +495,7 @@ impl DirectorySizeApp {
                             Pos2::new(name_x - 2.0, rect.top() + 2.0),
                             Pos2::new((name_x - 2.0 + bar_w).min(name_max_x), rect.bottom() - 2.0),
                         ),
-                        CornerRadius::same(3),
+                        CornerRadius::ZERO,
                         fill_col,
                     );
                     painter.rect_filled(
@@ -487,7 +521,7 @@ impl DirectorySizeApp {
                 } else {
                     name_str.into_owned()
                 };
-                let text_col = if excluded {
+                let text_col = if excluded || basket_mark != BasketMark::None {
                     pal.text_muted
                 } else if is_major {
                     pal.accent
@@ -496,7 +530,7 @@ impl DirectorySizeApp {
                 } else {
                     pal.text_secondary
                 };
-                let name_font = FontId::proportional(13.0);
+                let name_font = FontId::proportional(if tree { 15.0 } else { 13.0 });
                 let (shown_name, truncated) =
                     elide_middle_keep_ext(&painter, &display_name, &name_font, name_max_x - name_x);
                 let name_rect = painter.with_clip_rect(name_clip).text(
@@ -524,23 +558,34 @@ impl DirectorySizeApp {
                         .clone()
                 };
                 if let Some(e) = &explanation {
-                    // Small "i" badge after the name, colored by the verdict.
-                    let c = Pos2::new(name_rect.right() + 10.0, rect.center().y);
-                    if c.x + 6.0 < name_max_x {
-                        let col = verdict_color(e.verdict);
-                        painter.circle_stroke(c, 6.0, egui::Stroke::new(1.2, col));
-                        painter.text(
-                            c,
-                            Align2::CENTER_CENTER,
-                            "i",
-                            FontId::proportional(10.0),
-                            col,
+                    let category = dirsize_core::explain::managed_folder(&store.full_path(row.id));
+                    if let Some(kind) = category {
+                        painter.with_clip_rect(name_clip).text(
+                            Pos2::new(name_rect.right() + 8.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            kind.label(explain_de),
+                            FontId::proportional(11.),
+                            pal.text_secondary,
                         );
+                    } else {
+                        // Small "i" badge after the name, colored by the verdict.
+                        let c = Pos2::new(name_rect.right() + 10.0, rect.center().y);
+                        if c.x + 6.0 < name_max_x {
+                            let col = verdict_color(e.verdict);
+                            painter.circle_stroke(c, 6.0, egui::Stroke::new(1.2, col));
+                            painter.text(
+                                c,
+                                Align2::CENTER_CENTER,
+                                "i",
+                                FontId::proportional(10.0),
+                                col,
+                            );
+                        }
                     }
                 }
                 let mark_col = match basket_mark {
-                    BasketMark::Exact => Some(pal.danger),
-                    BasketMark::Covered => Some(pal.danger.gamma_multiply(0.45)),
+                    BasketMark::Exact => Some(pal.text_muted),
+                    BasketMark::Covered => Some(pal.text_muted),
                     BasketMark::None if over_mark => Some(pal.text_primary),
                     BasketMark::None if hovered => Some(pal.text_muted.gamma_multiply(0.7)),
                     BasketMark::None => None,
@@ -567,7 +612,7 @@ impl DirectorySizeApp {
                         Pos2::new(x_logical + w_logical - 8.0, rect.center().y),
                         Align2::RIGHT_CENTER,
                         format_size_locale(row.logical_size, unit_style, lang),
-                        FontId::monospace(12.0),
+                        FontId::proportional(12.0),
                         text_col,
                     );
                 }
@@ -577,7 +622,7 @@ impl DirectorySizeApp {
                         Pos2::new(x_alloc + w_alloc - 8.0, rect.center().y),
                         Align2::RIGHT_CENTER,
                         format_size_locale(row.allocated_size, unit_style, lang),
-                        FontId::monospace(12.0),
+                        FontId::proportional(12.0),
                         text_col,
                     );
                 }
@@ -588,7 +633,7 @@ impl DirectorySizeApp {
                         Pos2::new(x_files + w_files - 8.0, rect.center().y),
                         Align2::RIGHT_CENTER,
                         format_int_locale(f_count, lang),
-                        FontId::monospace(12.0),
+                        FontId::proportional(12.0),
                         pal.text_secondary,
                     );
                 }
@@ -599,12 +644,39 @@ impl DirectorySizeApp {
                         Pos2::new(x_dirs + w_dirs - 8.0, rect.center().y),
                         Align2::RIGHT_CENTER,
                         format_int_locale(d_count, lang),
-                        FontId::monospace(12.0),
+                        FontId::proportional(12.0),
                         pal.text_secondary,
                     );
                 }
 
-                if w_pct > 0.0 {
+                if w_pct > 0.0 && tree {
+                    let y = rect.center().y;
+                    let track = Rect::from_min_max(
+                        Pos2::new(x_pct + 12.0, y - 2.0),
+                        Pos2::new(x_pct + w_pct - 66.0, y + 2.0),
+                    );
+                    painter.rect_filled(track, 0, pal.bar_track);
+                    let fill = Rect::from_min_size(
+                        track.min,
+                        Vec2::new(track.width() * ratio, track.height()),
+                    );
+                    painter.rect_filled(
+                        fill,
+                        0,
+                        if basket_mark != BasketMark::None {
+                            pal.text_muted
+                        } else {
+                            heatmap_color(ratio, &settings_snap)
+                        },
+                    );
+                    painter.text(
+                        Pos2::new(x_pct + w_pct - 8.0, y),
+                        Align2::RIGHT_CENTER,
+                        format_percent_locale(ratio, lang),
+                        FontId::proportional(12.0),
+                        pal.text_secondary,
+                    );
+                } else if w_pct > 0.0 {
                     let bar_rect = Rect::from_min_size(
                         Pos2::new(x_pct + 6.0, rect.center().y - 8.0),
                         Vec2::new(w_pct - 12.0, 16.0),
@@ -626,12 +698,16 @@ impl DirectorySizeApp {
                         Pos2::new(x_mtime + w_mtime - 6.0, rect.center().y),
                         Align2::RIGHT_CENTER,
                         format_date_locale(row.mtime_secs, lang),
-                        FontId::monospace(11.5),
+                        FontId::proportional(11.5),
                         pal.text_secondary,
                     );
                 }
 
-                if resp.clicked() && over_mark {
+                if tree && resp.double_clicked() && row.is_dir {
+                    // The first click already selected and toggled this folder.
+                } else if resp.clicked() && branch_hit {
+                    action = Some(RowAction::ToggleFolder(row.id));
+                } else if resp.clicked() && over_mark {
                     action = Some(RowAction::ToggleBasket(vec![row.id]));
                 } else if resp.middle_clicked() && row.is_dir {
                     action = Some(RowAction::NewTab(store.full_path(row.id)));
@@ -651,6 +727,8 @@ impl DirectorySizeApp {
                         });
                     } else if ctrl {
                         action = Some(RowAction::ToggleMultiSelect(row.id));
+                    } else if tree && row.has_children {
+                        action = Some(RowAction::ToggleFolder(row.id));
                     } else {
                         action = Some(RowAction::Select(row.id));
                     }
@@ -930,12 +1008,16 @@ impl DirectorySizeApp {
 
         if let Some(act) = action {
             match act {
+                RowAction::ToggleFolder(id) => self.toggle_tree_folder(id),
                 RowAction::Select(id) => self.select_single(id),
                 RowAction::ToggleMultiSelect(id) => self.toggle_multi_select(id),
                 RowAction::SelectRange {
                     target,
                     keep_existing,
-                } => self.select_range_in_list(&ordered_ids, target, keep_existing),
+                } => {
+                    let ids: Vec<_> = rows.iter().map(|r| r.id).collect();
+                    self.select_range_in_list(&ids, target, keep_existing);
+                }
                 RowAction::EnterDir(id) => {
                     self.multi_selected.clear();
                     self.navigate_to_dir(id, true);
@@ -1424,53 +1506,6 @@ impl DirectorySizeApp {
                 }
             });
     }
-
-    pub(super) fn show_welcome(&mut self, ui: &mut egui::Ui) {
-        let pal = self.palette;
-        let tr = self.settings.lang.strings();
-        ui.vertical_centered(|ui| {
-            ui.add_space(64.0);
-            ui.label(
-                RichText::new("K-LANI DirectorySize (k-dirsize)")
-                    .size(26.0)
-                    .strong()
-                    .color(pal.text_primary),
-            );
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(tr.welcome_sub)
-                    .size(14.0)
-                    .color(pal.text_secondary),
-            );
-            ui.add_space(24.0);
-
-            let mounts = self.mounts.clone();
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(16.0);
-                for m in mounts {
-                    let label = format!("{} {}", m.label, tr.scan_drive_suffix);
-                    if icon_text_button(
-                        ui,
-                        if m.label == "Home" {
-                            Icon::Folder
-                        } else {
-                            Icon::Drive
-                        },
-                        &label,
-                        pal.accent,
-                        pal.text_primary,
-                        pal.bg_elevated,
-                        pal.border,
-                        Some(m.path.to_string_lossy().as_ref()),
-                    )
-                    .clicked()
-                    {
-                        self.start_scan(m.path);
-                    }
-                }
-            });
-        });
-    }
 }
 
 /// Spalten der Detailtabelle in Anzeigereihenfolge (für das Kopfzeilen-Kontextmenü).
@@ -1787,7 +1822,7 @@ impl DirectorySizeApp {
             HdrAction::CopyList => {
                 let text = match self.vm.store() {
                     Some(store) => {
-                        let rows = self.vm.children_rows(self.nav_dir);
+                        let rows = self.details_rows();
                         details_list_tsv(store, &rows, &self.settings)
                     }
                     None => return,
@@ -1833,7 +1868,7 @@ pub(super) fn explanation_ui(
 fn code_label(ui: &mut egui::Ui, text: &str) {
     let style = ui.style();
     let body = egui::TextStyle::Body.resolve(style);
-    let mono = FontId::monospace(body.size - 0.5);
+    let mono = FontId::proportional(body.size - 0.5);
     let color = ui.visuals().text_color();
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = ui.available_width();
@@ -1931,6 +1966,8 @@ mod header_menu_tests {
         let rows = vm.children_rows(NodeId::ROOT);
 
         let s = AppSettings {
+            show_col_logical: true,
+            show_col_mtime: true,
             show_col_dirs: false,
             show_col_percent: false,
             ..Default::default()
