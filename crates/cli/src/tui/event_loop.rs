@@ -1683,6 +1683,26 @@ pub fn run_tui(
             None
         };
 
+        // A message about the previous item is stale once the cursor or the view moves;
+        // the drive hint (if any) comes back as the default.
+        if matches!(
+            ev,
+            InputEvent::Up
+                | InputEvent::Down
+                | InputEvent::Left
+                | InputEvent::Right
+                | InputEvent::PageUp
+                | InputEvent::PageDown
+                | InputEvent::Home
+                | InputEvent::End
+                | InputEvent::Char('t')
+        ) {
+            status_msg = panes[active_pane]
+                .as_ref()
+                .and_then(|p| p.space_hint(lang))
+                .unwrap_or_default();
+        }
+
         match ev {
             InputEvent::CtrlQ | InputEvent::F10 | InputEvent::Char('q') | InputEvent::Char('Q') => {
                 break

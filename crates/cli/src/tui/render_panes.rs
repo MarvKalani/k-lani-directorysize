@@ -516,8 +516,9 @@ pub(super) fn draw_full_width_pane(
             );
         }
         Tab::Cleanup => {
+            let find_w = pane.cleanup_find_width(cols, lang);
             let header_line = format!(
-                "  {:>10}  {:>9}  {:<24} {}",
+                "  {:>10}  {:>9}  {:<find_w$} {}",
                 if lang == Lang::De { "Belegt" } else { "Alloc" },
                 if lang == Lang::De {
                     "Geändert"
@@ -663,12 +664,13 @@ pub(super) fn draw_full_width_pane(
                         (d, false) => format!("{d} d ago"),
                     };
                     let rule = &pane.cleanup_rules[f.rule];
-                    let what = truncate_chars(rule.label(de), 24);
-                    let path_w = cols.saturating_sub(52).max(20);
+                    let find_w = pane.cleanup_find_width(cols, lang);
+                    let what = truncate_chars(rule.label(de), find_w);
+                    let path_w = cols.saturating_sub(28 + find_w).max(20);
                     let full = store.full_path(f.node).to_string_lossy().into_owned();
                     let _ = write!(
                         buf,
-                        "{marker}{sel_start}{:>10}  {:>9}  {:<24} {}",
+                        "{marker}{sel_start}{:>10}  {:>9}  {:<find_w$} {}",
                         fmt_size(f.bytes, lang),
                         age,
                         what,
@@ -1029,11 +1031,13 @@ pub(super) fn draw_bottom_chrome(
                 .unwrap_or_default();
             let prefix = format!(" ▶ {name_disp}");
             let prefix_len = prefix.chars().count();
-            let explanation = if status_msg.is_empty() {
-                pane.explain_node(nid, lang)
-            } else {
-                None
-            };
+            // The drive hint is only a default: an explanation of the item under the cursor wins.
+            let explanation =
+                if status_msg.is_empty() || pane.space_hint(lang).as_deref() == Some(status_msg) {
+                    pane.explain_node(nid, lang)
+                } else {
+                    None
+                };
             let suffix_color = match explanation.as_ref().map(|e| e.verdict) {
                 Some(dirsize_core::explain::Verdict::CanGo) => "\x1b[38;2;34;197;94m",
                 Some(dirsize_core::explain::Verdict::UseTool) => "\x1b[38;2;245;158;11m",

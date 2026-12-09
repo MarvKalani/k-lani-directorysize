@@ -437,6 +437,18 @@ impl PaneState {
     }
 
     /// Status line hint after a scan when the drive uses clearly more than the scan found.
+    /// Width of the "Find" column in the Cleanup tab: the longest label, at most a third of the screen.
+    fn cleanup_find_width(&self, cols: usize, lang: Lang) -> usize {
+        let de = lang == Lang::De;
+        let longest = self
+            .cleanup_cache
+            .iter()
+            .map(|f| self.cleanup_rules[f.rule].label(de).chars().count())
+            .max()
+            .unwrap_or(0);
+        longest.clamp(12, (cols / 3).max(12))
+    }
+
     fn space_hint(&self, lang: Lang) -> Option<String> {
         let check = self.space.as_ref()?;
         matches!(
