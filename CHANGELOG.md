@@ -4,6 +4,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+## [0.1.2612091] – Windows-Scan mit 8 Threads, Kopfleiste, Versionsanzeige
+
 ### Verbessert
 - **Windows-Scan auf kleinen Rechnern viel schneller:** „Automatisch“ nutzt unter Windows jetzt immer 8 Threads. Vorher blieb ein CPU-Kern frei, auf Rechnern mit 2 Kernen lief der Scan dadurch mit einem einzigen Thread (Laufwerk C: mit 877 000 Einträgen: 33,6 s). Ein Laufwerks-Scan wartet meist auf die SSD; die Scan-Threads laufen mit niedriger Priorität, der Desktop bleibt flüssig
 - **Kopfleiste (GUI):** Einstellungen, Protokoll und Ko-fi bleiben bei schmalem Fenster sichtbar; stattdessen wird das Pfadfeld schmaler
