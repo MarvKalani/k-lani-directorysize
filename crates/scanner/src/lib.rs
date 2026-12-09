@@ -750,34 +750,56 @@ pub fn scan_path_with_progress(
                 lower_thread_priority();
                 let mut worker = backend_ref.new_worker();
                 let mut batch = DirBatch::with_capacity(256);
-                let mut child_dirs: Vec<(u32, PathBuf)> = Vec::with_capacity(64);
+                // Read folders wait here and go into the tree together, one lock per
+                // `FLUSH_DIRS` folders instead of one per folder.
+                let mut local: Vec<(u32, PathBuf, DirBatch)> = Vec::with_capacity(FLUSH_DIRS);
+                let mut local_entries = 0usize;
+                let mut spare: Vec<DirBatch> = Vec::new();
+                let mut new_dirs: Vec<(u32, PathBuf)> = Vec::with_capacity(64);
+                let mut next_task: Option<(u32, PathBuf)> = None;
+                let flush = |local: &mut Vec<(u32, PathBuf, DirBatch)>,
+                             spare: &mut Vec<DirBatch>| {
+                    flush_local(&store_ref, local, spare, &progress_ref, &next_slot_ref);
+                };
 
                 loop {
                     if !progress_ref.wait_while_paused() {
+                        flush(&mut local, &mut spare);
                         let (lock, cvar) = &*work_ref;
                         lock.lock().unwrap().done = true;
                         cvar.notify_all();
                         return;
                     }
-                    let (slot, dir_path) = {
-                        let (lock, cvar) = &*work_ref;
-                        let mut wq = lock.lock().unwrap();
-                        loop {
-                            if progress_ref.cancelled.load(Ordering::Relaxed) {
-                                wq.done = true;
-                                cvar.notify_all();
-                                return;
+                    let (slot, dir_path) = match next_task.take() {
+                        Some(task) => task,
+                        None => {
+                            let (lock, cvar) = &*work_ref;
+                            let mut wq = lock.lock().unwrap();
+                            loop {
+                                if progress_ref.cancelled.load(Ordering::Relaxed)
+                                    || (wq.queue.is_empty() && (wq.done || wq.in_flight == 0))
+                                {
+                                    wq.done = true;
+                                    cvar.notify_all();
+                                    drop(wq);
+                                    flush(&mut local, &mut spare);
+                                    return;
+                                }
+                                if let Some(task) = wq.queue.pop_front() {
+                                    wq.in_flight += 1;
+                                    break task;
+                                }
+                                if !local.is_empty() {
+                                    // Nothing to read right now: put the waiting folders into
+                                    // the tree first, so the live view does not lag behind.
+                                    drop(wq);
+                                    flush(&mut local, &mut spare);
+                                    local_entries = 0;
+                                    wq = lock.lock().unwrap();
+                                    continue;
+                                }
+                                wq = cvar.wait(wq).unwrap();
                             }
-                            if let Some(task) = wq.queue.pop_front() {
-                                wq.in_flight += 1;
-                                break task;
-                            }
-                            if wq.done || wq.in_flight == 0 {
-                                wq.done = true;
-                                cvar.notify_all();
-                                return;
-                            }
-                            wq = cvar.wait(wq).unwrap();
                         }
                     };
 
@@ -820,49 +842,56 @@ pub fn scan_path_with_progress(
                         }
                     }
 
-                    // Ein einzelner ultrakurzer Lock-Commit pro ganzem Verzeichnis
-                    child_dirs.clear();
-                    {
-                        let (st, tbl) = &mut *store_ref.lock().unwrap();
-                        commit_slot(
-                            st,
-                            tbl,
-                            slot,
-                            dir_path,
-                            &mut batch,
-                            &progress_ref,
-                            &next_slot_ref,
-                            &mut child_dirs,
-                        );
-                        progress_ref.maybe_snapshot(st);
+                    // Every subfolder gets its slot now, without the tree lock, and is queued
+                    // at once: other workers can read it before this folder is in the tree.
+                    new_dirs.clear();
+                    for i in 0..batch.entries.len() {
+                        if batch.entries[i].is_dir && batch.dir_slots[i] == NO_SLOT {
+                            let s = next_slot_ref.fetch_add(1, Ordering::Relaxed);
+                            batch.dir_slots[i] = s;
+                            let name = batch.entry_name(&batch.entries[i]);
+                            new_dirs.push((s, dir_path.join(bytes_to_os_str(name))));
+                        }
                     }
-
-                    // Entdeckte Unterverzeichnisse einreihen & Worker-Status aktualisieren
                     {
                         let (lock, cvar) = &*work_ref;
                         let mut wq = lock.lock().unwrap();
-                        let pushed = child_dirs.len();
+                        let pushed = new_dirs.len();
                         if pushed > 0 {
                             progress_ref
                                 .dirs_discovered
                                 .fetch_add(pushed as u64, Ordering::Relaxed);
                         }
                         progress_ref.dirs_completed.fetch_add(1, Ordering::Relaxed);
-                        for item in child_dirs.drain(..) {
-                            wq.queue.push_back(item);
-                        }
+                        wq.queue.extend(new_dirs.drain(..));
                         wq.in_flight -= 1;
-                        if pushed > 0 {
-                            // Nur so viele Worker wecken, wie neue Arbeit da ist – `notify_all`
-                            // weckte bei 48 Threads für jeden Ordner alle, die dann um die
-                            // Warteschlange stritten.
-                            for _ in 0..pushed.min(threads) {
-                                cvar.notify_one();
-                            }
-                        } else if wq.queue.is_empty() && wq.in_flight == 0 {
+                        // Take the next folder in the same lock.
+                        if let Some(task) = wq.queue.pop_front() {
+                            wq.in_flight += 1;
+                            next_task = Some(task);
+                        }
+                        let others = wq.queue.len().min(pushed);
+                        // Nur so viele Worker wecken, wie neue Arbeit da ist – `notify_all`
+                        // weckte bei 48 Threads für jeden Ordner alle, die dann um die
+                        // Warteschlange stritten.
+                        for _ in 0..others.min(threads) {
+                            cvar.notify_one();
+                        }
+                        if next_task.is_none() && wq.queue.is_empty() && wq.in_flight == 0 {
                             wq.done = true;
                             cvar.notify_all();
                         }
+                    }
+
+                    local_entries += batch.entries.len();
+                    let fresh = spare.pop().unwrap_or_else(|| DirBatch::with_capacity(256));
+                    local.push((slot, dir_path, std::mem::replace(&mut batch, fresh)));
+                    if local.len() >= FLUSH_DIRS
+                        || local_entries >= FLUSH_ENTRIES
+                        || progress_ref.snapshot_wanted.load(Ordering::Relaxed)
+                    {
+                        flush(&mut local, &mut spare);
+                        local_entries = 0;
                     }
                 }
             }));
@@ -873,11 +902,17 @@ pub fn scan_path_with_progress(
         }
     }
 
-    progress.finished.store(true, Ordering::Release);
-    let (final_store, _) = Arc::try_unwrap(store)
+    let (mut final_store, tbl) = Arc::try_unwrap(store)
         .unwrap_or_else(|_| panic!("alle Scanner-Worker müssen beendet sein"))
         .into_inner()
         .unwrap();
+    debug_assert!(
+        tbl.pending.is_empty() || progress.cancelled.load(Ordering::Relaxed),
+        "every parked folder found its parent"
+    );
+    // Same hardlink owner whatever order the threads read the folders in.
+    final_store.settle_hardlinks();
+    progress.finished.store(true, Ordering::Release);
 
     let final_errors = Arc::try_unwrap(error_samples)
         .expect("alle Scanner-Worker beendet")
@@ -900,6 +935,50 @@ pub fn scan_path_with_progress(
             d
         },
     })
+}
+
+/// Folders a worker commits to the tree in one lock (multi-thread scan).
+const FLUSH_DIRS: usize = 64;
+/// ... or fewer, once their entries add up to this many.
+const FLUSH_ENTRIES: usize = 16_384;
+
+/// Puts a worker's waiting folders into the tree under one lock. Every subfolder already has
+/// its slot, so a folder read before its parent is parked by `commit_slot` until the parent is in.
+fn flush_local(
+    store: &Mutex<(TreeStore, SlotTable)>,
+    local: &mut Vec<(u32, PathBuf, DirBatch)>,
+    spare: &mut Vec<DirBatch>,
+    progress: &ScanProgress,
+    next_slot: &AtomicU32,
+) {
+    if local.is_empty() {
+        return;
+    }
+    let mut late = Vec::new();
+    {
+        let (st, tbl) = &mut *store.lock().unwrap();
+        for (slot, path, batch) in local.iter_mut() {
+            commit_slot(
+                st,
+                tbl,
+                *slot,
+                std::mem::take(path),
+                batch,
+                progress,
+                next_slot,
+                &mut late,
+            );
+        }
+        progress.maybe_snapshot(st);
+    }
+    debug_assert!(
+        late.is_empty(),
+        "every subfolder got its slot before the commit"
+    );
+    for (_, _, mut batch) in local.drain(..) {
+        batch.clear();
+        spare.push(batch);
+    }
 }
 
 /// Trägt die Einträge eines gelesenen Ordners unter `dir_id` ein, mit einem einzigen

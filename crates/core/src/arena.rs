@@ -1273,6 +1273,84 @@ impl TreeStore {
         n.next_sibling = NodeId::NONE;
     }
 
+    /// Gives the size of every hardlinked file to the link with the smallest path.
+    ///
+    /// The first link a scan finds carries the size, the others count 0. With several scan
+    /// threads "first" depends on timing, so the same tree could show a file's size in another
+    /// folder from one scan to the next. Called once after a scan, this makes the result the
+    /// same every time. Totals do not change. Cost: only groups with more than one link found.
+    pub fn settle_hardlinks(&mut self) {
+        let mut moves: Vec<(NodeId, NodeId, u64, u64)> = Vec::new();
+        for group in self.hardlinks.groups.values() {
+            if group.links.len() < 2 {
+                continue;
+            }
+            let mut best = group.primary;
+            for &cand in &group.links {
+                if cand != best && self.cmp_paths(cand, best) == std::cmp::Ordering::Less {
+                    best = cand;
+                }
+            }
+            if best != group.primary {
+                moves.push((
+                    group.primary,
+                    best,
+                    group.logical_size,
+                    group.allocated_size,
+                ));
+            }
+        }
+        for (old, new, logical, allocated) in moves {
+            let key = self.hardlinks.node_to_key[&old];
+            if let Some(group) = self.hardlinks.groups.get_mut(&key) {
+                group.primary = new;
+            }
+            let (old_parent, old_ext) = {
+                let n = &mut self.nodes[old.index()];
+                n.clear_flag(flags::HARDLINK_PRIMARY);
+                n.set_flag(flags::HARDLINK_DEDUPED);
+                n.logical_size = 0;
+                n.allocated_size = 0;
+                (n.parent, n.ext_id)
+            };
+            self.propagate_delta(old_parent, -(logical as i64), -(allocated as i64), 0, 0);
+            let (new_parent, new_ext) = {
+                let n = &mut self.nodes[new.index()];
+                n.clear_flag(flags::HARDLINK_DEDUPED);
+                n.set_flag(flags::HARDLINK_PRIMARY);
+                n.logical_size = logical;
+                n.allocated_size = allocated;
+                (n.parent, n.ext_id)
+            };
+            self.propagate_delta(new_parent, logical as i64, allocated as i64, 0, 0);
+            if old_ext != new_ext {
+                self.extensions.remove_file(old_ext, logical, allocated);
+                self.extensions.add_file(new_ext, logical, allocated);
+            }
+        }
+    }
+
+    /// Compares the full paths of two nodes component by component, without building them.
+    fn cmp_paths(&self, a: NodeId, b: NodeId) -> std::cmp::Ordering {
+        let chain = |mut id: NodeId| {
+            let mut v = Vec::with_capacity(16);
+            while id.is_some() && id != NodeId::ROOT {
+                v.push(id);
+                id = self.nodes[id.index()].parent;
+            }
+            v.reverse();
+            v
+        };
+        let (ca, cb) = (chain(a), chain(b));
+        for (x, y) in ca.iter().zip(cb.iter()) {
+            let o = self.name_bytes(*x).cmp(self.name_bytes(*y));
+            if o != std::cmp::Ordering::Equal {
+                return o;
+            }
+        }
+        ca.len().cmp(&cb.len())
+    }
+
     /// Bereinigt eine gelöschte Hardlink-Referenz. Falls sie Primärträger war und noch
     /// ein lebender Link existiert, überträgt sie die Größe sauber auf den verbleibenden Link.
     fn release_hardlink_on_delete(&mut self, del_id: NodeId, del_node: Node) -> Option<(u64, u64)> {
@@ -1472,6 +1550,55 @@ fn bytes_to_os_str(bytes: &[u8]) -> &OsStr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settle_hardlinks_gives_size_to_smallest_path() {
+        let mut store = TreeStore::new(PathBuf::from("/r"), 0, 0);
+        let spec = |name: &'static [u8], is_dir: bool| EntrySpec {
+            name,
+            is_dir,
+            is_symlink: false,
+            has_error: false,
+            logical_size: if is_dir { 0 } else { 5000 },
+            allocated_size: if is_dir { 0 } else { 8192 },
+            mtime_secs: 0,
+            dev: 1,
+            ino: if is_dir { 0 } else { 77 },
+            nlink: if is_dir { 1 } else { 2 },
+        };
+        let add = |store: &mut TreeStore, parent: NodeId, name, is_dir| {
+            let e = store.add_entry_unpropagated(parent, spec(name, is_dir));
+            store.propagate_delta(
+                parent,
+                e.counted_logical as i64,
+                e.counted_allocated as i64,
+                e.counted_files as i64,
+                e.counted_dirs as i64,
+            );
+            e.id
+        };
+        // "z" is read first and carries the size; "a" sorts first.
+        let z = add(&mut store, NodeId::ROOT, b"z", true);
+        let a = add(&mut store, NodeId::ROOT, b"a", true);
+        let fz = add(&mut store, z, b"photo.jpg", false);
+        let fa = add(&mut store, a, b"photo.jpg", false);
+        assert_eq!(store.get(z).unwrap().allocated_size, 8192);
+        assert_eq!(store.get(a).unwrap().allocated_size, 0);
+
+        store.settle_hardlinks();
+        assert_eq!(store.get(a).unwrap().allocated_size, 8192);
+        assert_eq!(store.get(a).unwrap().logical_size, 5000);
+        assert_eq!(store.get(z).unwrap().allocated_size, 0);
+        assert!(store.get(fa).unwrap().is_hardlink_primary());
+        assert!(store.get(fz).unwrap().is_hardlink_deduped());
+        assert_eq!(store.root().allocated_size, 8192);
+        assert_eq!(store.root().file_count, 2);
+
+        // Again: nothing moves.
+        store.settle_hardlinks();
+        assert_eq!(store.get(a).unwrap().allocated_size, 8192);
+        assert_eq!(store.root().allocated_size, 8192);
+    }
 
     #[test]
     fn arena_delete_and_hardlink_transfer() {
