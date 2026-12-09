@@ -136,7 +136,7 @@ pub fn run_tui(
             drop(out);
 
             let Some(ev) = read_event() else {
-                continue;
+                return Ok(());
             };
 
             if ed.confirm_quit {
@@ -438,7 +438,7 @@ pub fn run_tui(
                 drop(out);
 
                 let Some(ev) = read_event() else {
-                    continue;
+                    return Ok(());
                 };
                 let mut changed = false;
                 match ev {
@@ -610,7 +610,7 @@ pub fn run_tui(
             drop(out);
 
             let Some(ev) = read_event() else {
-                continue;
+                return Ok(());
             };
             match ev {
                 InputEvent::Esc | InputEvent::Char('q') => {
@@ -665,7 +665,7 @@ pub fn run_tui(
                 drop(out);
 
                 let Some(ev) = read_event() else {
-                    continue;
+                    return Ok(());
                 };
                 match ev {
                     InputEvent::Esc | InputEvent::Char('q') | InputEvent::CtrlBackslash => {
@@ -753,12 +753,13 @@ pub fn run_tui(
             let _ = out.write_all(frame.as_bytes());
             let _ = out.flush();
             drop(out);
-            if let Some(ev) = read_event() {
-                if ev == InputEvent::CtrlC && !ctrl_c_copy {
-                    break;
-                }
-                show_help = false;
+            let Some(ev) = read_event() else {
+                return Ok(());
+            };
+            if ev == InputEvent::CtrlC && !ctrl_c_copy {
+                break;
             }
+            show_help = false;
             continue;
         }
 
@@ -770,7 +771,7 @@ pub fn run_tui(
             drop(out);
 
             let Some(ev) = read_event() else {
-                continue;
+                return Ok(());
             };
             let max_lines = preview_total_lines(&ov.preview);
             let view_h = rows.saturating_sub(4).max(3);
@@ -912,7 +913,7 @@ pub fn run_tui(
         drop(out);
 
         let Some(ev) = read_event() else {
-            continue;
+            return Ok(());
         };
 
         // Direkt-Eingabe für Zielverzeichnis (`z`), Neuer Ordner (`F7` Mkdir) oder Verzeichniswechsel (`p`)

@@ -4,6 +4,10 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+### Behoben
+
+- Beim Schließen des Terminals beendet sich die TUI auch ohne Hangup-Signal. Zuvor konnte sie im Hintergrund einen CPU-Kern auslasten.
+
 ### Verbessert
 
 - Das Ringdiagramm beschriftet größere Segmente direkt. Farbfamilien verbinden Ordner mit ihren Unterordnern, die Außenskala zeigt den Anteil am geöffneten Ordner. Bei wenig Breite steht die Legende unter dem Ring.

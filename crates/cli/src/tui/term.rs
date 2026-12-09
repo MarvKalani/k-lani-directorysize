@@ -186,21 +186,18 @@ fn poll_stdin(timeout_ms: i32) -> bool {
 }
 
 #[cfg(unix)]
-fn read_bracketed_paste() -> String {
+fn read_bracketed_paste() -> Option<String> {
     let mut bytes = Vec::with_capacity(256);
     let end_marker = b"\x1b[201~";
     while bytes.len() < 1024 * 1024 {
-        let Some(b) = read_raw_byte() else {
-            break;
-        };
-        bytes.push(b);
+        bytes.push(read_raw_byte()?);
         if bytes.ends_with(end_marker) {
             let new_len = bytes.len() - end_marker.len();
             bytes.truncate(new_len);
             break;
         }
     }
-    String::from_utf8_lossy(&bytes).into_owned()
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 // =========================================================================
@@ -702,7 +699,18 @@ fn parse_escape_seq(seq: &[u8]) -> Option<InputEvent> {
 
 #[cfg(unix)]
 pub(super) fn read_event() -> Option<InputEvent> {
-    let b = read_raw_byte()?;
+    // Unknown keys and mouse releases are ignored. Only a closed or failed
+    // input stream ends the event loop.
+    while let Some(b) = read_raw_byte() {
+        if let Some(event) = decode_input(b) {
+            return Some(event);
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn decode_input(b: u8) -> Option<InputEvent> {
     match b {
         1 => Some(InputEvent::CtrlA),
         3 => Some(InputEvent::CtrlC),
@@ -729,9 +737,7 @@ pub(super) fn read_event() -> Option<InputEvent> {
                 if len > 0 && !poll_stdin(15) {
                     break;
                 }
-                let Some(ch) = read_raw_byte() else {
-                    break;
-                };
+                let ch = read_raw_byte()?;
                 seq[len] = ch;
                 len += 1;
                 if len == 2 && seq[0] == b'O' {
@@ -745,7 +751,7 @@ pub(super) fn read_event() -> Option<InputEvent> {
                 }
             }
             if &seq[..len] == b"[200~" {
-                return Some(InputEvent::Paste(read_bracketed_paste()));
+                return read_bracketed_paste().map(InputEvent::Paste);
             }
             parse_escape_seq(&seq[..len])
         }

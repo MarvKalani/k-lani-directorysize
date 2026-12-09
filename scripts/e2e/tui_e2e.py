@@ -6,6 +6,7 @@ folder compare, pattern select, symlink, bookmarks, feature toggles, action log)
 import os, re, shutil, stat, subprocess, sys, tarfile, time, io
 import tempfile
 import pexpect
+from pexpect.fdpexpect import fdspawn
 
 # Usage: python3 scripts/e2e/tui_e2e.py [path/to/k-dirsize]   (needs: pip install pexpect)
 # Runs in a throw-away sandbox (own HOME, XDG dirs, trash) – never touches your real files.
@@ -132,8 +133,28 @@ def tail(t, n=400):
     return t.text()[-n:].replace("\n", " ")
 
 
+def check_terminal_close(path):
+    master, slave = os.openpty()
+    with fdspawn(master, timeout=5) as terminal, os.fdopen(slave, "rb", buffering=0) as tty:
+        # No controlling TTY: closing the master must work even without SIGHUP.
+        with subprocess.Popen([BIN, "-t", path], stdin=tty, stdout=tty, stderr=tty,
+                              env=env(), start_new_session=True) as child:
+            try:
+                terminal.expect_exact(b"photos")
+                terminal.send(b"\x1b[<0;2;2m?")  # An ignored mouse release, then open Help.
+                terminal.expect_exact(b"k-dirsize Help")
+                terminal.close()
+                check("closing the terminal exits the TUI", child.wait(timeout=2) == 0)
+            except subprocess.TimeoutExpired:
+                check("closing the terminal exits the TUI", False, "still running after 2 s")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+
 def main():
     L, R = setup()
+    check_terminal_close(L)
 
     # ---------- single pane basics ----------
     t = Tui(L)
