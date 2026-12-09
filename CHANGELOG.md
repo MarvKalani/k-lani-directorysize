@@ -4,6 +4,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+## [0.1.2612093] – Größenbaum, Ringdiagramm und TUI-Terminalende
+
 ### Behoben
 
 - Beim Schließen des Terminals beendet sich die TUI auch ohne Hangup-Signal. Zuvor konnte sie im Hintergrund einen CPU-Kern auslasten.

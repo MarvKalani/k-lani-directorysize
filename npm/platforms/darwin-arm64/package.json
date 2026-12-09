@@ -1,6 +1,6 @@
 {
   "name": "@k-lani/k-dirsize-darwin-arm64",
-  "version": "0.1.2612092",
+  "version": "0.1.2612093",
   "description": "macOS Apple Silicon (arm64) native binaries (CLI/TUI + GUI) for @k-lani/k-dirsize",
   "license": "MIT OR Apache-2.0",
   "author": "Marvin Kalani (K-LANI, https://k-lani.com)",
