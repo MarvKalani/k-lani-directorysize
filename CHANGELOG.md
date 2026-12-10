@@ -4,6 +4,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+## [0.1.2612101] – Fotovergleich, Aufräumvorschläge und Löschfortschritt
+
 - Beim Löschen in der Desktop-App zeigt ein Dialog den aktuellen Pfad und zählt abgeschlossene Einträge. Endgültiges Löschen lässt sich auch innerhalb eines Ordners pausieren, fortsetzen und stoppen. Teilweise gelöschte Ordner werden neu eingelesen. Papierkorb- und Duplikataktionen verwenden denselben Dialog.
 
 - Der Fotovergleich öffnet als Ansicht im Hauptfenster mit App-Symbol. Bei 100 % müssen Dateien einschließlich Metadaten bytegleich sein. Für die optionale Motivsuche zeigt jede Vorschau die Übereinstimmung zum Referenzfoto und den Herkunftsordner. Die Gruppenliste erlaubt den direkten Sprung per Nummer. Für bytegleiche Kopien zeigt die Ordnerliste das Löschpotenzial inklusive Unterordnern. Vor dem Verschieben in den Papierkorb oder dem Ersetzen durch Hardlinks zeigt eine Vorschau die verbleibenden Originale, alle betroffenen Pfade und den geschätzten Platzgewinn nach Leeren des Papierkorbs.
