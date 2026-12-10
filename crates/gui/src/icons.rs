@@ -34,6 +34,8 @@ pub enum Icon {
     ArrowLeft,
     ArrowRight,
     ArrowUp,
+    Swap,
+    Enter,
     History,
     Save,
     Undo,
@@ -385,6 +387,26 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.line_segment([pt(5.0, 12.0), pt(18.5, 12.0)], stroke);
             painter.add(Shape::line(
                 vec![pt(13.0, 6.5), pt(18.5, 12.0), pt(13.0, 17.5)],
+                stroke,
+            ));
+        }
+        Icon::Swap => {
+            painter.add(Shape::line(
+                vec![pt(3., 8.), pt(20., 8.), pt(16., 4.)],
+                stroke,
+            ));
+            painter.add(Shape::line(
+                vec![pt(21., 16.), pt(4., 16.), pt(8., 20.)],
+                stroke,
+            ));
+        }
+        Icon::Enter => {
+            painter.add(Shape::line(
+                vec![pt(20., 5.), pt(20., 14.), pt(4., 14.)],
+                stroke,
+            ));
+            painter.add(Shape::line(
+                vec![pt(9., 9.), pt(4., 14.), pt(9., 19.)],
                 stroke,
             ));
         }

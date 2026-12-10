@@ -3,7 +3,7 @@ use super::*;
 pub(super) struct SecondaryPane {
     pub(super) vm: ViewModel,
     pub(super) root_path: PathBuf,
-    pub(super) path_input: String,
+    pub(super) filter_input: String,
     pub(super) nav_dir: NodeId,
     pub(super) selected: Option<NodeId>,
     /// Mehrfachauswahl im Ziel-Panel (Strg/Cmd+Klick) für Kopieren/Verschieben/Papierkorb nach links.
@@ -94,7 +94,7 @@ impl SecondaryPane {
         })?;
         Ok(Self {
             vm,
-            path_input: path.to_string_lossy().into_owned(),
+            filter_input: String::new(),
             root_path: path,
             nav_dir: NodeId::ROOT,
             selected: None,
@@ -117,9 +117,9 @@ impl SecondaryPane {
         let _ = vm.dispatch(setup.sort.command(setup.size_mode));
         let root_path = store.root_path().to_path_buf();
         vm.load_store(store);
-        let mut sp = Self {
+        Self {
             vm,
-            path_input: String::new(),
+            filter_input: String::new(),
             root_path,
             nav_dir: dir,
             selected: None,
@@ -128,9 +128,7 @@ impl SecondaryPane {
             scroll_y: 0.0,
             view_h: 0.0,
             history: NavHistory::default(),
-        };
-        sp.path_input = sp.current_dir_path().to_string_lossy().into_owned();
-        sp
+        }
     }
 
     pub(super) fn location(&self) -> NavPoint {
@@ -156,7 +154,6 @@ impl SecondaryPane {
         };
         self.marked.clear();
         self.scroll_to_sel = select_first;
-        self.path_input = self.current_dir_path().to_string_lossy().into_owned();
     }
 
     /// Ersetzt das Panel durch einen neuen Scan, ohne den Verlauf zu verlieren.
@@ -165,6 +162,10 @@ impl SecondaryPane {
             let to = new_sp.location();
             self.record_visit(to);
         }
+        let _ = new_sp.vm.dispatch(Command::SetSort {
+            key: self.vm.sort_key(),
+            descending: self.vm.sort_desc(),
+        });
         new_sp.history = std::mem::take(&mut self.history);
         *self = new_sp;
     }
@@ -210,7 +211,6 @@ impl SecondaryPane {
             self.selected = came_from.or_else(|| self.vm.children_rows(id).first().map(|r| r.id));
             self.marked.clear();
             self.scroll_to_sel = true;
-            self.path_input = self.current_dir_path().to_string_lossy().into_owned();
         }
         Ok(())
     }
@@ -235,7 +235,6 @@ impl SecondaryPane {
                 self.marked.clear();
                 self.selected = Some(child);
                 self.scroll_to_sel = true;
-                self.path_input = self.current_dir_path().to_string_lossy().into_owned();
             }
             return Ok(());
         }
@@ -351,15 +350,149 @@ impl SecondaryPane {
     }
 }
 
+pub(super) fn pane_frame(pal: theme::Palette) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(pal.bg_panel)
+        .stroke(Stroke::new(1.0, pal.border))
+        .inner_margin(egui::Margin::same(8))
+}
+
+impl DirectorySizeApp {
+    pub(super) fn show_commander_toolbar(&mut self, ui: &mut egui::Ui, right: bool) {
+        self.show_folder_navigation(ui, right, false);
+        let pal = self.palette;
+        let lang = self.settings.lang;
+        let cwd = if right {
+            self.secondary_pane.as_ref().unwrap().current_dir_path()
+        } else {
+            self.current_nav_dir_path()
+        };
+        let mut open = None;
+        ui.horizontal(|ui| {
+            let up = icon_only_button(
+                ui,
+                Icon::ArrowUp,
+                pal.text_primary,
+                pal,
+                cwd.parent().is_some(),
+                lang.text("Übergeordneten Ordner öffnen", "Open parent folder"),
+            )
+            .clicked();
+            let (location, text) = &mut self.commander_paths[usize::from(right)];
+            if location != &cwd {
+                *text = cwd.to_string_lossy().into_owned();
+                location.clone_from(&cwd);
+            }
+            let buttons = if right { 4.0 } else { 3.0 };
+            let width =
+                (ui.available_width() - buttons * (28. + ui.spacing().item_spacing.x)).max(32.);
+            let field = ui.add_sized([width, 24.], TextEdit::singleline(text));
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if icon_only_button(
+                ui,
+                Icon::Enter,
+                pal.text_primary,
+                pal,
+                true,
+                lang.text("Eingegebenen Ordner öffnen", "Open entered folder"),
+            )
+            .clicked()
+                || enter
+            {
+                open = Some(cwd.join(path_complete::expand_home(text.trim())));
+            }
+            if icon_only_button(
+                ui,
+                Icon::FolderOpen,
+                pal.text_primary,
+                pal,
+                true,
+                lang.text("Ordner auswählen", "Choose folder"),
+            )
+            .clicked()
+            {
+                open = pick_folder_dialog(Some(&cwd));
+            }
+            if icon_only_button(
+                ui,
+                Icon::Refresh,
+                pal.accent,
+                pal,
+                true,
+                lang.text("Diesen Ordner aktualisieren", "Refresh this folder"),
+            )
+            .clicked()
+            {
+                if right {
+                    let opts = self.scan_options();
+                    self.secondary_pane.as_mut().unwrap().refresh_current(&opts);
+                } else {
+                    self.trigger_subtree_refresh(self.nav_dir);
+                }
+            }
+            if right
+                && icon_only_button(
+                    ui,
+                    Icon::Swap,
+                    pal.text_primary,
+                    pal,
+                    true,
+                    lang.text("Panels tauschen (Strg+U)", "Swap panes (Ctrl+U)"),
+                )
+                .clicked()
+            {
+                self.swap_panes();
+            }
+            if up {
+                if right {
+                    let opts = self.scan_options();
+                    let setup = self.pane_setup();
+                    if let Err(e) = self.secondary_pane.as_mut().unwrap().go_up(&opts, setup) {
+                        self.status_toast = Some((e, true));
+                    }
+                } else {
+                    self.navigate_up();
+                }
+            }
+        });
+        if let Some(path) = open {
+            if !path.is_dir() {
+                self.status_toast = Some((
+                    format!(
+                        "{}: {}",
+                        lang.text("Kein Ordner", "Not a folder"),
+                        path.display()
+                    ),
+                    true,
+                ));
+            } else if path != cwd {
+                if right {
+                    let opts = self.scan_options();
+                    let setup = self.pane_setup();
+                    let sp = self.secondary_pane.as_mut().unwrap();
+                    if let Some(id) = sp.vm.store().and_then(|s| s.find_node_by_path(&path)) {
+                        sp.enter_dir(id, false);
+                    } else {
+                        match SecondaryPane::open(path, &opts, setup) {
+                            Ok(next) => sp.replace_with(next, true),
+                            Err(e) => self.status_toast = Some((e, true)),
+                        }
+                    }
+                } else {
+                    self.open_path(path);
+                }
+            }
+        }
+        ui.separator();
+    }
+}
+
 impl DirectorySizeApp {
     /// Rechtes / unteres Commander-Split-Panel (`F9`), synchron nutzbar als direktes F5/F6-Ziel!
     pub(super) fn show_secondary_pane(&mut self, ui: &mut egui::Ui) {
         let pal = self.palette;
         let lang = self.settings.lang;
         let is_de = lang == Lang::De;
-        let unit_style = self.settings.size_unit_style;
-        let opts = self.scan_options();
-        let audit_on = self.pane_setup();
 
         let mut open_preview_path: Option<PathBuf> = None;
         let mut pin_toggle_path: Option<PathBuf> = None;
@@ -371,374 +504,271 @@ impl DirectorySizeApp {
             .collect();
         let tr_pin = self.settings.lang.strings();
         let mut open_edit_path: Option<PathBuf> = None;
-        let mut toast: Option<(String, bool)> = None;
         let mut open_ext_path: Option<PathBuf> = None;
         let mut reveal_path: Option<PathBuf> = None;
         let mut sec_op: Option<SecondaryOp> = None;
-        let mut swap_panes = false;
         self.sec_pane_rect = Some(ui.available_rect_before_wrap());
 
-        egui::Frame::NONE
-            .fill(pal.bg_panel)
-            .stroke(Stroke::new(1.0, pal.border))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(egui::Margin::same(8))
-            .show(ui, |ui| {
-                let Some(sp) = self.secondary_pane.as_mut() else {
-                    return;
-                };
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(if is_de { "Rechtes Panel" } else { "Right pane" })
-                            .strong()
-                            .size(12.0)
-                            .color(pal.accent),
-                    )
-                    .on_hover_text(if is_de {
-                        "Tab: Fokus wechseln, F5/F6: nach links kopieren/verschieben"
-                    } else {
-                        "Tab: switch focus, F5/F6: copy/move to the left"
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .small_button("<->")
-                            .on_hover_text(if is_de {
-                                "Panels tauschen (Strg+U)"
-                            } else {
-                                "Swap panes (Ctrl+U)"
-                            })
-                            .clicked()
-                        {
-                            swap_panes = true;
-                        }
-                        if ui
-                            .small_button(if is_de { "Aktual." } else { "Refresh" })
-                            .clicked()
-                        {
-                            sp.refresh_current(&opts);
-                        }
-                        if ui
-                            .small_button(if is_de { "Ordner..." } else { "Browse..." })
-                            .clicked()
-                        {
-                            if let Some(p) = pick_folder_dialog(Some(&sp.current_dir_path())) {
-                                match SecondaryPane::open(p, &opts, audit_on) {
-                                    Ok(new_sp) => sp.replace_with(new_sp, true),
-                                    Err(e) => toast = Some((e, true)),
-                                }
-                            }
-                        }
-                        // Rechts-nach-links-Layout: zuerst eingefügt = ganz rechts → sichtbar "< > Hoch".
-                        if ui.small_button(if is_de { "Hoch" } else { "Up" }).clicked() {
-                            if let Err(e) = sp.go_up(&opts, audit_on) {
-                                toast = Some((e, true));
-                            }
-                        }
-                        let tr_nav = lang.strings();
-                        for (fwd, label, tip, enabled) in [
-                            (true, ">", tr_nav.nav_fwd_tip, sp.history.can_forward()),
-                            (false, "<", tr_nav.nav_back_tip, sp.history.can_back()),
-                        ] {
-                            if ui
-                                .add_enabled(enabled, egui::Button::new(label).small())
-                                .on_hover_text(tip)
-                                .clicked()
-                            {
-                                if let Err(e) = sp.history_step(fwd, &opts, audit_on) {
-                                    toast = Some((e, true));
-                                }
-                            }
-                        }
-                    });
-                });
+        pane_frame(pal).show(ui, |ui| {
+            self.show_commander_toolbar(ui, true);
+            let columns = self.show_file_header(ui, true);
+            let sp = self.secondary_pane.as_mut().unwrap();
+            let rows = sp.vm.children_rows(sp.nav_dir);
+            let mut enter_dir: Option<NodeId> = None;
+            let mut select_id: Option<NodeId> = None;
 
-                ui.horizontal(|ui| {
-                    let resp = ui.add(
-                        TextEdit::singleline(&mut sp.path_input)
-                            .desired_width((ui.available_width() - 56.0).max(120.0)),
-                    );
-                    if (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-                        || ui.small_button("Go").clicked()
-                    {
-                        let p = PathBuf::from(sp.path_input.trim());
-                        if p.is_dir() {
-                            match SecondaryPane::open(p, &opts, audit_on) {
-                                Ok(new_sp) => sp.replace_with(new_sp, true),
-                                Err(e) => toast = Some((e, true)),
-                            }
-                        } else {
-                            toast = Some((
-                                if is_de {
-                                    format!("Kein Ordner: {}", p.display())
-                                } else {
-                                    format!("Not a folder: {}", p.display())
-                                },
-                                true,
-                            ));
-                        }
-                    }
-                });
-                ui.separator();
-
-                let rows = sp.vm.children_rows(sp.nav_dir);
-                let mut enter_dir: Option<NodeId> = None;
-                let mut select_id: Option<NodeId> = None;
-
-                let mut sec_scroll = ScrollArea::vertical()
-                    .id_salt("secondary_pane_scroll")
-                    .auto_shrink([false, false]);
-                if std::mem::take(&mut sp.scroll_to_sel) {
-                    let pitch = ROW_HEIGHT + ui.spacing().item_spacing.y;
-                    if let Some(off) = sp
-                        .selected
-                        .and_then(|s| rows.iter().position(|r| r.id == s))
-                        .and_then(|i| scroll_offset_for_row(i, pitch, sp.scroll_y, sp.view_h))
-                    {
-                        sec_scroll = sec_scroll.vertical_scroll_offset(off);
-                    }
+            let mut sec_scroll = ScrollArea::both()
+                .id_salt("secondary_pane_scroll")
+                .auto_shrink([false, false]);
+            if std::mem::take(&mut sp.scroll_to_sel) {
+                let pitch = ROW_HEIGHT + ui.spacing().item_spacing.y;
+                if let Some(off) = sp
+                    .selected
+                    .and_then(|s| rows.iter().position(|r| r.id == s))
+                    .and_then(|i| scroll_offset_for_row(i, pitch, sp.scroll_y, sp.view_h))
+                {
+                    sec_scroll = sec_scroll.vertical_scroll_offset(off);
                 }
-                let sec_out = sec_scroll.show_rows(ui, ROW_HEIGHT, rows.len(), |ui, range| {
-                    let Some(store) = sp.vm.store() else { return };
-                    for (off, row) in rows[range.clone()].iter().enumerate() {
-                        let idx = range.start + off;
-                        let is_marked = sp.marked.contains(&row.id);
-                        let is_sel = sp.selected == Some(row.id) || is_marked;
-                        let (rect, resp) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), ROW_HEIGHT),
-                            Sense::click(),
+            }
+            let sec_out = sec_scroll.show_rows(ui, ROW_HEIGHT, rows.len(), |ui, range| {
+                let Some(store) = sp.vm.store() else { return };
+                for (off, row) in rows[range.clone()].iter().enumerate() {
+                    let idx = range.start + off;
+                    let is_marked = sp.marked.contains(&row.id);
+                    let is_sel = sp.selected == Some(row.id) || is_marked;
+                    let (rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(columns.width().max(ui.available_width()), ROW_HEIGHT),
+                        Sense::click(),
+                    );
+                    let painter = ui.painter_at(rect);
+                    let bg = if is_sel {
+                        pal.bg_row_selected
+                    } else if resp.hovered() {
+                        pal.bg_row_hover
+                    } else if idx % 2 == 1 {
+                        pal.bg_row_alt
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    if bg != Color32::TRANSPARENT {
+                        painter.rect_filled(rect, CornerRadius::same(3), bg);
+                    }
+                    if is_marked {
+                        painter.rect_filled(
+                            Rect::from_min_size(rect.min, Vec2::new(3.0, ROW_HEIGHT)),
+                            CornerRadius::same(1),
+                            Color32::from_rgb(250, 204, 21),
                         );
-                        let painter = ui.painter_at(rect);
-                        let bg = if is_sel {
-                            pal.bg_row_selected
-                        } else if resp.hovered() {
-                            pal.bg_row_hover
-                        } else if idx % 2 == 1 {
-                            pal.bg_row_alt
+                    }
+
+                    let ic_rect = Rect::from_center_size(
+                        Pos2::new(rect.left() + 10.0, rect.center().y),
+                        Vec2::splat(13.0),
+                    );
+                    let (ic, ic_col) = if row.is_dir {
+                        (Icon::Folder, pal.folder_tint)
+                    } else if row.is_symlink {
+                        (Icon::Symlink, pal.accent)
+                    } else {
+                        (Icon::File, pal.text_muted)
+                    };
+                    paint_icon(&painter, ic_rect, ic, ic_col);
+
+                    let name_x = rect.left() + 22.;
+                    let name_max = rect.left() + columns.0[0] - 6.;
+                    let clip = Rect::from_min_max(
+                        Pos2::new(name_x, rect.top()),
+                        Pos2::new(name_max, rect.bottom()),
+                    );
+                    let nm = store.name_lossy(row.id);
+                    let nm_font = FontId::proportional(12.5);
+                    let (shown_nm, nm_truncated) =
+                        elide_middle_keep_ext(&painter, nm.as_ref(), &nm_font, name_max - name_x);
+                    let resp = if nm_truncated {
+                        resp.on_hover_text(nm.as_ref())
+                    } else {
+                        resp
+                    };
+                    painter.with_clip_rect(clip).text(
+                        Pos2::new(name_x, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        shown_nm,
+                        nm_font,
+                        if row.is_dir {
+                            pal.text_primary
                         } else {
-                            Color32::TRANSPARENT
-                        };
-                        if bg != Color32::TRANSPARENT {
-                            painter.rect_filled(rect, CornerRadius::same(3), bg);
+                            pal.text_secondary
+                        },
+                    );
+                    columns.paint_values(
+                        &painter,
+                        rect,
+                        row,
+                        &self.settings,
+                        pal,
+                        pal.text_secondary,
+                        None,
+                    );
+
+                    if resp.double_clicked() {
+                        if row.is_dir {
+                            enter_dir = Some(row.id);
+                        } else {
+                            open_preview_path = Some(store.full_path(row.id));
                         }
-                        if is_marked {
-                            painter.rect_filled(
-                                Rect::from_min_size(rect.min, Vec2::new(3.0, ROW_HEIGHT)),
-                                CornerRadius::same(1),
-                                Color32::from_rgb(250, 204, 21),
-                            );
+                    } else if resp.clicked() {
+                        let multi = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                        if multi {
+                            if !sp.marked.remove(&row.id) {
+                                sp.marked.insert(row.id);
+                            }
+                        } else {
+                            sp.marked.clear();
                         }
+                        select_id = Some(row.id);
+                    }
 
-                        let ic_rect = Rect::from_center_size(
-                            Pos2::new(rect.left() + 10.0, rect.center().y),
-                            Vec2::splat(13.0),
-                        );
-                        let (ic, ic_col) = if row.is_dir {
-                            (Icon::Folder, pal.folder_tint)
-                        } else if row.is_symlink {
-                            (Icon::Symlink, pal.accent)
+                    let act_ids = sp.action_ids(row.id);
+                    let n_act = act_ids.len();
+                    resp.context_menu(|ui| {
+                        let cnt_pfx = if n_act > 1 {
+                            format!("{n_act}× ")
                         } else {
-                            (Icon::File, pal.text_muted)
+                            String::new()
                         };
-                        paint_icon(&painter, ic_rect, ic, ic_col);
-
-                        let sz_w = 82.0;
-                        let name_x = rect.left() + 22.0;
-                        let name_max = (rect.right() - sz_w - 6.0).max(name_x + 40.0);
-                        let clip = Rect::from_min_max(
-                            Pos2::new(name_x, rect.top()),
-                            Pos2::new(name_max, rect.bottom()),
-                        );
-                        let nm = store.name_lossy(row.id);
-                        let nm_font = FontId::proportional(12.5);
-                        let (shown_nm, nm_truncated) = elide_middle_keep_ext(
-                            &painter,
-                            nm.as_ref(),
-                            &nm_font,
-                            name_max - name_x,
-                        );
-                        let resp = if nm_truncated {
-                            resp.on_hover_text(nm.as_ref())
-                        } else {
-                            resp
-                        };
-                        painter.with_clip_rect(clip).text(
-                            Pos2::new(name_x, rect.center().y),
-                            Align2::LEFT_CENTER,
-                            shown_nm,
-                            nm_font,
-                            if row.is_dir {
-                                pal.text_primary
-                            } else {
-                                pal.text_secondary
-                            },
-                        );
-                        painter.text(
-                            Pos2::new(rect.right() - 6.0, rect.center().y),
-                            Align2::RIGHT_CENTER,
-                            format_size_locale(row.allocated_size, unit_style, lang),
-                            FontId::proportional(11.5),
-                            pal.text_secondary,
-                        );
-
-                        if resp.double_clicked() {
-                            if row.is_dir {
-                                enter_dir = Some(row.id);
-                            } else {
+                        if ui
+                            .button(
+                                RichText::new(format!(
+                                    "{cnt_pfx}{}",
+                                    if is_de {
+                                        "<- Nach links kopieren"
+                                    } else {
+                                        "<- Copy to left pane"
+                                    }
+                                ))
+                                .color(pal.accent),
+                            )
+                            .clicked()
+                        {
+                            sec_op = Some(SecondaryOp::CopyToLeft(act_ids.clone()));
+                            ui.close();
+                        }
+                        if ui
+                            .button(
+                                RichText::new(format!(
+                                    "{cnt_pfx}{}",
+                                    if is_de {
+                                        "<- Nach links verschieben"
+                                    } else {
+                                        "<- Move to left pane"
+                                    }
+                                ))
+                                .color(pal.success),
+                            )
+                            .clicked()
+                        {
+                            sec_op = Some(SecondaryOp::MoveToLeft(act_ids.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if !row.is_dir {
+                            if ui
+                                .button(if is_de { "Vorschau" } else { "Preview" })
+                                .clicked()
+                            {
                                 open_preview_path = Some(store.full_path(row.id));
-                            }
-                        } else if resp.clicked() {
-                            let multi = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
-                            if multi {
-                                if !sp.marked.remove(&row.id) {
-                                    sp.marked.insert(row.id);
-                                }
-                            } else {
-                                sp.marked.clear();
-                            }
-                            select_id = Some(row.id);
-                        }
-
-                        let act_ids = sp.action_ids(row.id);
-                        let n_act = act_ids.len();
-                        resp.context_menu(|ui| {
-                            let cnt_pfx = if n_act > 1 {
-                                format!("{n_act}× ")
-                            } else {
-                                String::new()
-                            };
-                            if ui
-                                .button(
-                                    RichText::new(format!(
-                                        "{cnt_pfx}{}",
-                                        if is_de {
-                                            "<- Nach links kopieren"
-                                        } else {
-                                            "<- Copy to left pane"
-                                        }
-                                    ))
-                                    .color(pal.accent),
-                                )
-                                .clicked()
-                            {
-                                sec_op = Some(SecondaryOp::CopyToLeft(act_ids.clone()));
                                 ui.close();
-                            }
-                            if ui
-                                .button(
-                                    RichText::new(format!(
-                                        "{cnt_pfx}{}",
-                                        if is_de {
-                                            "<- Nach links verschieben"
-                                        } else {
-                                            "<- Move to left pane"
-                                        }
-                                    ))
-                                    .color(pal.success),
-                                )
-                                .clicked()
-                            {
-                                sec_op = Some(SecondaryOp::MoveToLeft(act_ids.clone()));
-                                ui.close();
-                            }
-                            ui.separator();
-                            if !row.is_dir {
-                                if ui
-                                    .button(if is_de { "Vorschau" } else { "Preview" })
-                                    .clicked()
-                                {
-                                    open_preview_path = Some(store.full_path(row.id));
-                                    ui.close();
-                                }
-                                if ui
-                                    .button(if is_de {
-                                        "Bearbeiten im Notepad"
-                                    } else {
-                                        "Edit in Notepad"
-                                    })
-                                    .clicked()
-                                {
-                                    open_edit_path = Some(store.full_path(row.id));
-                                    ui.close();
-                                }
-                                if ui
-                                    .button(if is_de {
-                                        "Mit Standardprogramm öffnen"
-                                    } else {
-                                        "Open with default app"
-                                    })
-                                    .clicked()
-                                {
-                                    open_ext_path = Some(store.full_path(row.id));
-                                    ui.close();
-                                }
                             }
                             if ui
                                 .button(if is_de {
-                                    "Im Dateimanager zeigen"
+                                    "Bearbeiten im Notepad"
                                 } else {
-                                    "Show in file manager"
+                                    "Edit in Notepad"
                                 })
                                 .clicked()
                             {
-                                reveal_path = Some(store.full_path(row.id));
+                                open_edit_path = Some(store.full_path(row.id));
                                 ui.close();
                             }
-                            if row.is_dir && n_act == 1 {
-                                let fp = store.full_path(row.id);
-                                let lbl = if pinned_right.contains(&fp) {
-                                    tr_pin.ctx_unpin
-                                } else {
-                                    tr_pin.ctx_pin
-                                };
-                                if ui.button(lbl).clicked() {
-                                    pin_toggle_path = Some(fp);
-                                    ui.close();
-                                }
-                            }
-                            if n_act == 1
-                                && row.id != NodeId::ROOT
-                                && ui
-                                    .button(if is_de { "Umbenennen" } else { "Rename" })
-                                    .clicked()
-                            {
-                                sec_op = Some(SecondaryOp::Rename(row.id));
-                                ui.close();
-                            }
-                            ui.separator();
                             if ui
-                                .button(
-                                    RichText::new(format!(
-                                        "{cnt_pfx}{}",
-                                        if is_de {
-                                            "In den Papierkorb"
-                                        } else {
-                                            "Move to trash"
-                                        }
-                                    ))
-                                    .color(pal.danger),
-                                )
+                                .button(if is_de {
+                                    "Mit Standardprogramm öffnen"
+                                } else {
+                                    "Open with default app"
+                                })
                                 .clicked()
                             {
-                                sec_op = Some(SecondaryOp::Trash(act_ids.clone()));
+                                open_ext_path = Some(store.full_path(row.id));
                                 ui.close();
                             }
-                        });
-                    }
-                });
-
-                sp.scroll_y = sec_out.state.clamped_offset().y;
-                sp.view_h = sec_out.inner_rect.height();
-                if let Some(id) = select_id {
-                    sp.selected = Some(id);
-                }
-                if let Some(dir_id) = enter_dir {
-                    sp.enter_dir(dir_id, false);
+                        }
+                        if ui
+                            .button(if is_de {
+                                "Im Dateimanager zeigen"
+                            } else {
+                                "Show in file manager"
+                            })
+                            .clicked()
+                        {
+                            reveal_path = Some(store.full_path(row.id));
+                            ui.close();
+                        }
+                        if row.is_dir && n_act == 1 {
+                            let fp = store.full_path(row.id);
+                            let lbl = if pinned_right.contains(&fp) {
+                                tr_pin.ctx_unpin
+                            } else {
+                                tr_pin.ctx_pin
+                            };
+                            if ui.button(lbl).clicked() {
+                                pin_toggle_path = Some(fp);
+                                ui.close();
+                            }
+                        }
+                        if n_act == 1
+                            && row.id != NodeId::ROOT
+                            && ui
+                                .button(if is_de { "Umbenennen" } else { "Rename" })
+                                .clicked()
+                        {
+                            sec_op = Some(SecondaryOp::Rename(row.id));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui
+                            .button(
+                                RichText::new(format!(
+                                    "{cnt_pfx}{}",
+                                    if is_de {
+                                        "In den Papierkorb"
+                                    } else {
+                                        "Move to trash"
+                                    }
+                                ))
+                                .color(pal.danger),
+                            )
+                            .clicked()
+                        {
+                            sec_op = Some(SecondaryOp::Trash(act_ids.clone()));
+                            ui.close();
+                        }
+                    });
                 }
             });
 
-        if let Some(t) = toast {
-            self.status_toast = Some(t);
-        }
+            let offset = sec_out.state.clamped_offset();
+            let id = ui.make_persistent_id("details_table_hoff");
+            ui.ctx().data_mut(|d| d.insert_temp(id, offset.x));
+            sp.scroll_y = offset.y;
+            sp.view_h = sec_out.inner_rect.height();
+            if let Some(id) = select_id {
+                sp.selected = Some(id);
+            }
+            if let Some(dir_id) = enter_dir {
+                sp.enter_dir(dir_id, false);
+            }
+        });
+
         if let Some(p) = pin_toggle_path {
             self.toggle_pin(p);
         }
@@ -764,8 +794,71 @@ impl DirectorySizeApp {
         if let Some(op) = sec_op {
             self.run_secondary_op(op);
         }
-        if swap_panes {
-            self.swap_panes();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn right_sort_reverses_without_losing_marks_and_survives_navigation() {
+        let tmp = dirsize_core::temp_dir::TempDir::new().unwrap();
+        for (name, data) in [("alpha", "aaa"), ("bravo", "bb"), ("charlie", "c")] {
+            std::fs::write(tmp.path().join(name), data).unwrap();
         }
+        let opts = ScanOptions::default();
+        let setup = PaneSetup {
+            sort: DefaultSort::Size,
+            size_mode: SizeMode::Allocated,
+        };
+        let open = || SecondaryPane::open(tmp.path().into(), &opts, setup).unwrap();
+        let mut pane = open();
+        let names = |p: &SecondaryPane| {
+            p.vm.children_rows(p.nav_dir)
+                .iter()
+                .map(|r| p.vm.store().unwrap().name_lossy(r.id).into_owned())
+                .collect::<Vec<_>>()
+        };
+        let marked = pane
+            .vm
+            .store()
+            .unwrap()
+            .find_node_by_path(&tmp.path().join("bravo"))
+            .unwrap();
+        pane.selected = Some(marked);
+        pane.marked.insert(marked);
+        pane.vm
+            .dispatch(Command::SetSort {
+                key: SortKey::Name,
+                descending: false,
+            })
+            .unwrap();
+        assert_eq!(names(&pane), ["alpha", "bravo", "charlie"]);
+        pane.vm
+            .dispatch(Command::SetSort {
+                key: SortKey::Name,
+                descending: true,
+            })
+            .unwrap();
+        assert_eq!(names(&pane), ["charlie", "bravo", "alpha"]);
+        assert_eq!(pane.selected, Some(marked));
+        assert!(pane.marked.contains(&marked));
+        pane.replace_with(open(), true);
+        assert_eq!(names(&pane), ["charlie", "bravo", "alpha"]);
+        pane.vm
+            .dispatch(Command::SetSort {
+                key: SortKey::Logical,
+                descending: true,
+            })
+            .unwrap();
+        assert_eq!(names(&pane), ["alpha", "bravo", "charlie"]);
+        pane.vm
+            .dispatch(Command::SetSort {
+                key: SortKey::Logical,
+                descending: false,
+            })
+            .unwrap();
+        assert_eq!(names(&pane), ["charlie", "bravo", "alpha"]);
     }
 }

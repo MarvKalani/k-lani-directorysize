@@ -2,18 +2,20 @@ use super::*;
 use basket::BasketMark;
 
 impl DirectorySizeApp {
-    /// Rechte 7-Spalten-Detailansicht für alle direkten Einträge des links gewählten Ordners `nav_dir`.
-    pub(super) fn show_details_table(&mut self, ui: &mut egui::Ui) {
-        let tree = self.size_tree_active();
-        let row_height = if tree { 30.0 } else { ROW_HEIGHT };
+    pub(super) fn show_file_header(&mut self, ui: &mut egui::Ui, right: bool) -> FileColumns {
+        let tree = !right && self.size_tree_active();
         let pal = self.palette;
         let lang = self.settings.lang;
         let tr = lang.strings();
         let unit_style = self.settings.size_unit_style;
-        let cur_sort = self.vm.sort_key();
-        let cur_desc = self.vm.sort_desc();
+        let vm = if right {
+            &self.secondary_pane.as_ref().unwrap().vm
+        } else {
+            &self.vm
+        };
+        let cur_sort = vm.sort_key();
+        let cur_desc = vm.sort_desc();
         let percent_mode = self.settings.percent_mode;
-        let mut new_sort: Option<(SortKey, bool)> = None;
 
         let w_logical = if self.settings.show_col_logical {
             92.0
@@ -80,8 +82,8 @@ impl DirectorySizeApp {
             cur_desc,
             unit_style,
             percent_mode,
-            filter_active: !self.filter_input.is_empty(),
-            search_ok: self.settings.mc_features.search_filter && self.vm.store().is_some(),
+            filter_active: !vm.filter().is_empty(),
+            search_ok: self.settings.mc_features.search_filter && vm.store().is_some(),
             name_w_custom: self.settings.name_col_width.is_some(),
             visible: HdrCol::ALL.map(|c| col_visible(&self.settings, c)),
         };
@@ -177,7 +179,7 @@ impl DirectorySizeApp {
                 if resp.clicked() {
                     // Name startet A–Z, Zahlen/Datum starten mit dem größten/neuesten Wert.
                     let first_desc = col != HdrCol::Name;
-                    new_sort = Some((
+                    hdr_action = Some(HdrAction::Sort(
                         key,
                         if cur_sort == key {
                             !cur_desc
@@ -236,21 +238,35 @@ impl DirectorySizeApp {
                 if resp.drag_stopped() {
                     self.save_settings();
                 }
+                resp.context_menu(|ui| {
+                    if let Some(a) = header_menu(ui, HdrCol::Name, SortKey::Name, &menu_ctx) {
+                        hdr_action = Some(a);
+                    }
+                });
             }
         }
         ui.separator();
 
-        if let Some((key, desc)) = new_sort {
-            let _ = self.vm.dispatch(Command::SetSort {
-                key,
-                descending: desc,
-            });
-        }
         if let Some(a) = hdr_action {
             let ctx = ui.ctx().clone();
-            self.apply_header_action(&ctx, a);
+            self.apply_header_action(&ctx, a, right);
         }
 
+        FileColumns([w_name, w_logical, w_alloc, w_files, w_dirs, w_pct, w_mtime])
+    }
+
+    pub(super) fn show_details_table(&mut self, ui: &mut egui::Ui) {
+        let tree = self.size_tree_active();
+        let row_height = if tree { 30.0 } else { ROW_HEIGHT };
+        let pal = self.palette;
+        let lang = self.settings.lang;
+        let tr = lang.strings();
+        let columns = self.show_file_header(ui, false);
+        let FileColumns([w_name, w_logical, w_alloc, w_files, w_dirs, w_pct, w_mtime]) = columns;
+        let total_w = columns.width();
+        let cur_sort = self.vm.sort_key();
+        let h_off_id = ui.make_persistent_id("details_table_hoff");
+        let h_off: f32 = ui.ctx().data(|d| d.get_temp(h_off_id)).unwrap_or_default();
         let rows = self.details_rows();
         let mut restore_offset = None;
         if let Some(r) = self.view_restore.take_if(|r| r.view == MainView::Details) {
@@ -607,101 +623,14 @@ impl DirectorySizeApp {
                     resp
                 };
 
-                if w_logical > 0.0 {
-                    painter.text(
-                        Pos2::new(x_logical + w_logical - 8.0, rect.center().y),
-                        Align2::RIGHT_CENTER,
-                        format_size_locale(row.logical_size, unit_style, lang),
-                        FontId::proportional(12.0),
-                        text_col,
-                    );
-                }
-
-                if w_alloc > 0.0 {
-                    painter.text(
-                        Pos2::new(x_alloc + w_alloc - 8.0, rect.center().y),
-                        Align2::RIGHT_CENTER,
-                        format_size_locale(row.allocated_size, unit_style, lang),
-                        FontId::proportional(12.0),
-                        text_col,
-                    );
-                }
-
-                if w_files > 0.0 {
-                    let f_count = if row.is_dir { row.file_count as u64 } else { 1 };
-                    painter.text(
-                        Pos2::new(x_files + w_files - 8.0, rect.center().y),
-                        Align2::RIGHT_CENTER,
-                        format_int_locale(f_count, lang),
-                        FontId::proportional(12.0),
-                        pal.text_secondary,
-                    );
-                }
-
-                if w_dirs > 0.0 {
-                    let d_count = if row.is_dir { row.dir_count as u64 } else { 0 };
-                    painter.text(
-                        Pos2::new(x_dirs + w_dirs - 8.0, rect.center().y),
-                        Align2::RIGHT_CENTER,
-                        format_int_locale(d_count, lang),
-                        FontId::proportional(12.0),
-                        pal.text_secondary,
-                    );
-                }
-
-                if w_pct > 0.0 && tree {
-                    let y = rect.center().y;
-                    let track = Rect::from_min_max(
-                        Pos2::new(x_pct + 12.0, y - 2.0),
-                        Pos2::new(x_pct + w_pct - 66.0, y + 2.0),
-                    );
-                    painter.rect_filled(track, 0, pal.bar_track);
-                    let fill = Rect::from_min_size(
-                        track.min,
-                        Vec2::new(track.width() * ratio, track.height()),
-                    );
-                    painter.rect_filled(
-                        fill,
-                        0,
-                        if basket_mark != BasketMark::None {
-                            pal.text_muted
-                        } else {
-                            heatmap_color(ratio, &settings_snap)
-                        },
-                    );
-                    painter.text(
-                        Pos2::new(x_pct + w_pct - 8.0, y),
-                        Align2::RIGHT_CENTER,
-                        format_percent_locale(ratio, lang),
-                        FontId::proportional(12.0),
-                        pal.text_secondary,
-                    );
-                } else if w_pct > 0.0 {
-                    let bar_rect = Rect::from_min_size(
-                        Pos2::new(x_pct + 6.0, rect.center().y - 8.0),
-                        Vec2::new(w_pct - 12.0, 16.0),
-                    );
-                    let pct_lbl = format_percent_locale(ratio, lang);
-                    paint_percent_bar(
-                        &painter,
-                        bar_rect,
-                        ratio,
-                        ratio,
-                        &pct_lbl,
-                        &settings_snap,
-                        pal,
-                    );
-                }
-
-                if w_mtime > 0.0 {
-                    painter.text(
-                        Pos2::new(x_mtime + w_mtime - 6.0, rect.center().y),
-                        Align2::RIGHT_CENTER,
-                        format_date_locale(row.mtime_secs, lang),
-                        FontId::proportional(11.5),
-                        pal.text_secondary,
-                    );
-                }
+                let tree_bar = tree.then(|| {
+                    if basket_mark != BasketMark::None {
+                        pal.text_muted
+                    } else {
+                        heatmap_color(ratio, &settings_snap)
+                    }
+                });
+                columns.paint_values(&painter, rect, row, &settings_snap, pal, text_col, tree_bar);
 
                 if tree && resp.double_clicked() && row.is_dir {
                     // The first click already selected and toggled this folder.
@@ -1508,6 +1437,114 @@ impl DirectorySizeApp {
     }
 }
 
+#[derive(Copy, Clone)]
+pub(super) struct FileColumns(pub [f32; 7]);
+
+impl FileColumns {
+    pub fn width(&self) -> f32 {
+        self.0.iter().sum()
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_values(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        row: &dirsize_viewmodel::VisibleRow,
+        settings: &AppSettings,
+        pal: theme::Palette,
+        text_col: Color32,
+        tree_bar: Option<Color32>,
+    ) {
+        let [w_name, w_logical, w_alloc, w_files, w_dirs, w_pct, w_mtime] = self.0;
+        let x_logical = rect.left() + w_name;
+        let x_alloc = x_logical + w_logical;
+        let x_files = x_alloc + w_alloc;
+        let x_dirs = x_files + w_files;
+        let x_pct = x_dirs + w_dirs;
+        let x_mtime = x_pct + w_pct;
+        let lang = settings.lang;
+        let unit_style = settings.size_unit_style;
+        let ratio = row.percent_of_parent.clamp(0.0, 1.0);
+        if w_logical > 0.0 {
+            painter.text(
+                Pos2::new(x_logical + w_logical - 8.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                format_size_locale(row.logical_size, unit_style, lang),
+                FontId::proportional(12.0),
+                text_col,
+            );
+        }
+
+        if w_alloc > 0.0 {
+            painter.text(
+                Pos2::new(x_alloc + w_alloc - 8.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                format_size_locale(row.allocated_size, unit_style, lang),
+                FontId::proportional(12.0),
+                text_col,
+            );
+        }
+
+        if w_files > 0.0 {
+            let f_count = if row.is_dir { row.file_count as u64 } else { 1 };
+            painter.text(
+                Pos2::new(x_files + w_files - 8.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                format_int_locale(f_count, lang),
+                FontId::proportional(12.0),
+                pal.text_secondary,
+            );
+        }
+
+        if w_dirs > 0.0 {
+            let d_count = if row.is_dir { row.dir_count as u64 } else { 0 };
+            painter.text(
+                Pos2::new(x_dirs + w_dirs - 8.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                format_int_locale(d_count, lang),
+                FontId::proportional(12.0),
+                pal.text_secondary,
+            );
+        }
+
+        if let Some(color) = tree_bar.filter(|_| w_pct > 0.0) {
+            let y = rect.center().y;
+            let track = Rect::from_min_max(
+                Pos2::new(x_pct + 12.0, y - 2.0),
+                Pos2::new(x_pct + w_pct - 66.0, y + 2.0),
+            );
+            painter.rect_filled(track, 0, pal.bar_track);
+            let fill =
+                Rect::from_min_size(track.min, Vec2::new(track.width() * ratio, track.height()));
+            painter.rect_filled(fill, 0, color);
+            painter.text(
+                Pos2::new(x_pct + w_pct - 8.0, y),
+                Align2::RIGHT_CENTER,
+                format_percent_locale(ratio, lang),
+                FontId::proportional(12.0),
+                pal.text_secondary,
+            );
+        } else if w_pct > 0.0 {
+            let bar_rect = Rect::from_min_size(
+                Pos2::new(x_pct + 6.0, rect.center().y - 8.0),
+                Vec2::new(w_pct - 12.0, 16.0),
+            );
+            let pct_lbl = format_percent_locale(ratio, lang);
+            paint_percent_bar(painter, bar_rect, ratio, ratio, &pct_lbl, settings, pal);
+        }
+
+        if w_mtime > 0.0 {
+            painter.text(
+                Pos2::new(x_mtime + w_mtime - 6.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                format_date_locale(row.mtime_secs, lang),
+                FontId::proportional(11.5),
+                pal.text_secondary,
+            );
+        }
+    }
+}
+
 /// Spalten der Detailtabelle in Anzeigereihenfolge (für das Kopfzeilen-Kontextmenü).
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(super) enum HdrCol {
@@ -1763,17 +1800,25 @@ pub(super) fn details_list_tsv(
 }
 
 impl DirectorySizeApp {
-    pub(super) fn apply_header_action(&mut self, ctx: &egui::Context, a: HdrAction) {
+    fn apply_header_action(&mut self, ctx: &egui::Context, a: HdrAction, right: bool) {
+        let vm = if right {
+            &mut self.secondary_pane.as_mut().unwrap().vm
+        } else {
+            &mut self.vm
+        };
         match a {
             HdrAction::Sort(key, descending) => {
-                let _ = self.vm.dispatch(Command::SetSort { key, descending });
+                let _ = vm.dispatch(Command::SetSort { key, descending });
+                if let Some(sp) = self.secondary_pane.as_mut().filter(|_| right) {
+                    sp.scroll_to_sel = sp.selected.is_some();
+                }
             }
             HdrAction::DefaultSort => {
                 let cmd = self
                     .settings
                     .default_sort
                     .command(self.settings.percent_mode);
-                let _ = self.vm.dispatch(cmd);
+                let _ = vm.dispatch(cmd);
             }
             HdrAction::Hide(col) => {
                 if let Some(v) = col_visible_mut(&mut self.settings, col) {
@@ -1795,13 +1840,21 @@ impl DirectorySizeApp {
                 }
                 self.save_settings();
             }
-            HdrAction::FocusFilter => self.focus_filter = true,
+            HdrAction::FocusFilter => {
+                self.right_active = right;
+                self.focus_filter = true;
+            }
             HdrAction::ClearFilter => {
-                self.filter_input.clear();
-                let _ = self.vm.dispatch(Command::SetFilter(String::new()));
+                let _ = vm.dispatch(Command::SetFilter(String::new()));
+                if right {
+                    self.secondary_pane.as_mut().unwrap().filter_input.clear();
+                } else {
+                    self.filter_input.clear();
+                }
             }
             HdrAction::OpenSearch => {
                 self.search_modal = Some(GuiSearchModal {
+                    right,
                     query: String::new(),
                     results: Vec::new(),
                 });
@@ -1817,16 +1870,22 @@ impl DirectorySizeApp {
             HdrAction::PercentBasis(mode) => {
                 self.settings.percent_mode = mode;
                 let _ = self.vm.dispatch(Command::SetSizeMode(mode));
+                if let Some(sp) = &mut self.secondary_pane {
+                    let _ = sp.vm.dispatch(Command::SetSizeMode(mode));
+                }
                 self.save_settings();
             }
             HdrAction::CopyList => {
-                let text = match self.vm.store() {
-                    Some(store) => {
-                        let rows = self.details_rows();
-                        details_list_tsv(store, &rows, &self.settings)
-                    }
-                    None => return,
+                let (store, rows) = if right {
+                    let sp = self.secondary_pane.as_ref().unwrap();
+                    (sp.vm.store(), sp.vm.children_rows(sp.nav_dir))
+                } else {
+                    (self.vm.store(), self.details_rows())
                 };
+                let Some(store) = store else {
+                    return;
+                };
+                let text = details_list_tsv(store, &rows, &self.settings);
                 ctx.copy_text(text);
                 self.status_toast =
                     Some((self.settings.lang.strings().toast_list_copied.into(), false));

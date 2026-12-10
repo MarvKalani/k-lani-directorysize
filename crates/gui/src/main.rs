@@ -157,6 +157,25 @@ struct ViewRestore {
     scroll: f32,
 }
 
+fn history_tip(history: &NavHistory<NavPoint>, lang: Lang, forward: bool) -> String {
+    let tr = lang.strings();
+    let (hint, target) = if forward {
+        (tr.nav_fwd_tip, history.forward_target())
+    } else {
+        (tr.nav_back_tip, history.back_target())
+    };
+    let Some(target) = target else {
+        return hint.to_owned();
+    };
+    let view = match target.view {
+        MainView::TopFiles => "Top 100",
+        MainView::Analysis => lang.text("Analyse", "Analysis"),
+        MainView::Extensions => tr.tab_extensions,
+        _ => tr.tab_details,
+    };
+    format!("{hint}\n{view} · {}", target.dir.display())
+}
+
 impl NavPoint {
     fn at(root: &std::path::Path, dir: PathBuf) -> Self {
         Self {
@@ -225,6 +244,7 @@ struct GuiPromptModal {
 }
 
 struct GuiSearchModal {
+    right: bool,
     query: String,
     results: Vec<(NodeId, u64, PathBuf)>,
 }
@@ -278,6 +298,7 @@ struct DirectorySizeApp {
     editor_modal: Option<GuiEditorModal>,
     dual_pane: bool,
     secondary_pane: Option<SecondaryPane>,
+    commander_paths: [(PathBuf, String); 2],
     /// Split-Ansicht: rechtes Panel hat den Tastaturfokus (Tab wechselt).
     right_active: bool,
     /// Tab wurde vor egui abgefangen (raw_input_hook) und wechselt im nächsten Schritt das Panel.
@@ -412,6 +433,7 @@ impl DirectorySizeApp {
             editor_modal: None,
             dual_pane: false,
             secondary_pane: None,
+            commander_paths: Default::default(),
             right_active: false,
             pending_tab: false,
             pending_path_complete: false,
@@ -986,9 +1008,9 @@ impl DirectorySizeApp {
                 return;
             }
             if ctrl_f && self.settings.mc_features.search_filter {
-                // Suche läuft im linken Scan → Fokus geht nach links
-                self.right_active = false;
+                // Search the active Commander pane.
                 self.search_modal = Some(GuiSearchModal {
+                    right: self.right_active,
                     query: String::new(),
                     results: Vec::new(),
                 });
@@ -1230,6 +1252,7 @@ impl DirectorySizeApp {
         }
         if ctrl_f && self.settings.mc_features.search_filter && self.vm.store().is_some() {
             self.search_modal = Some(GuiSearchModal {
+                right: false,
                 query: String::new(),
                 results: Vec::new(),
             });

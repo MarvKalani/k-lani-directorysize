@@ -81,13 +81,16 @@ impl DirectorySizeApp {
                     } else {
                         "←"
                     })
-                    .on_hover_text(tr.nav_back_tip)
+                    .on_hover_text(history_tip(&self.history, lang, false))
                     .clicked()
             {
                 self.history_step(false);
             }
             if self.history.can_forward()
-                && ui.small_button("→").on_hover_text(tr.nav_fwd_tip).clicked()
+                && ui
+                    .small_button("→")
+                    .on_hover_text(history_tip(&self.history, lang, true))
+                    .clicked()
             {
                 self.history_step(true);
             }

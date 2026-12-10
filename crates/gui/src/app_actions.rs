@@ -473,6 +473,15 @@ impl DirectorySizeApp {
 
     pub(super) fn navigate_up(&mut self) {
         if self.nav_dir == NodeId::ROOT {
+            if self.dual_pane && !self.vm.is_busy() {
+                let current = self.current_nav_dir_path();
+                if let Some(parent) = current.parent() {
+                    let mut target = NavPoint::at(parent, parent.to_owned());
+                    target.selected = Some(current.clone());
+                    self.start_scan(parent.to_owned());
+                    self.pending_nav = Some(target);
+                }
+            }
             return;
         }
         if let Some(parent) = self
@@ -2074,11 +2083,11 @@ impl DirectorySizeApp {
         let left_nav = self.nav_dir;
 
         std::mem::swap(&mut self.vm, &mut sp.vm);
+        std::mem::swap(&mut self.filter_input, &mut sp.filter_input);
         let right_root = std::mem::replace(&mut sp.root_path, left_root.clone());
         let right_nav = std::mem::replace(&mut sp.nav_dir, left_nav);
         sp.selected = None;
         sp.marked.clear();
-        sp.path_input = sp.current_dir_path().to_string_lossy().into_owned();
 
         let _ = self
             .vm

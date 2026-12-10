@@ -1232,7 +1232,10 @@ impl DirectorySizeApp {
                                     .layout(Layout::top_down(Align::Min)),
                             );
                             left_ui.set_clip_rect(first.intersect(ui.clip_rect()));
-                            self.show_details_table(&mut left_ui);
+                            ui_secondary::pane_frame(self.palette).show(&mut left_ui, |ui| {
+                                self.show_commander_toolbar(ui, false);
+                                self.show_details_table(ui);
+                            });
 
                             let mut right_ui = ui.new_child(
                                 egui::UiBuilder::new()
@@ -1300,6 +1303,119 @@ impl DirectorySizeApp {
             });
     }
 
+    pub(super) fn show_folder_navigation(
+        &mut self,
+        ui: &mut egui::Ui,
+        right: bool,
+        include_up: bool,
+    ) {
+        let pal = self.palette;
+        let lang = self.settings.lang;
+        let tr = lang.strings();
+        let (vm, nav_dir, history) = if right {
+            let Some(sp) = self.secondary_pane.as_ref() else {
+                return;
+            };
+            (&sp.vm, sp.nav_dir, &sp.history)
+        } else {
+            (&self.vm, self.nav_dir, &self.history)
+        };
+        let Some(store) = vm.store() else {
+            return;
+        };
+        let breadcrumbs: Vec<(NodeId, String)> = store
+            .ancestors(nav_dir)
+            .into_iter()
+            .map(|id| (id, store.name_lossy(id).into_owned()))
+            .collect();
+        let (back_tip, forward_tip) = (
+            history_tip(history, lang, false),
+            history_tip(history, lang, true),
+        );
+        let (can_back, can_fwd, can_up) = (
+            history.can_back(),
+            history.can_forward(),
+            nav_dir != NodeId::ROOT,
+        );
+        let mut nav_target = None;
+        ui.horizontal(|ui| {
+            let back = if !right && self.returning_to_top_files() {
+                ui.add(egui::Button::new("← Top 100").min_size(Vec2::new(0., 24.)))
+                    .on_hover_text(back_tip.as_str())
+            } else {
+                icon_only_button(
+                    ui,
+                    Icon::ArrowLeft,
+                    pal.text_primary,
+                    pal,
+                    can_back,
+                    &back_tip,
+                )
+            };
+            if back.clicked() {
+                self.history_step_in(right, false);
+            }
+            if icon_only_button(
+                ui,
+                Icon::ArrowRight,
+                pal.text_primary,
+                pal,
+                can_fwd,
+                &forward_tip,
+            )
+            .clicked()
+            {
+                self.history_step_in(right, true);
+            }
+            if include_up
+                && icon_only_button(
+                    ui,
+                    Icon::ArrowUp,
+                    pal.text_primary,
+                    pal,
+                    can_up,
+                    tr.nav_up_tip,
+                )
+                .clicked()
+            {
+                self.navigate_up();
+            }
+            ui.add_space(4.0);
+
+            ScrollArea::horizontal()
+                .id_salt("breadcrumb-trail")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (idx, (id, name)) in breadcrumbs.iter().enumerate() {
+                            if idx > 0 {
+                                ui.label(RichText::new("/").color(pal.text_muted));
+                            }
+                            let is_last = idx + 1 == breadcrumbs.len();
+                            let txt = RichText::new(name).size(12.5).color(if is_last {
+                                pal.text_primary
+                            } else {
+                                pal.text_secondary
+                            });
+                            if ui.add(egui::Button::new(txt).frame(false)).clicked() {
+                                nav_target = Some(*id);
+                            }
+                        }
+                    })
+                });
+        });
+
+        if let Some(id) = nav_target {
+            if right {
+                if let Some(sp) = self.secondary_pane.as_mut() {
+                    sp.enter_dir(id, false);
+                }
+            } else {
+                self.navigate_to_dir(id, true);
+            }
+        }
+    }
+
     /// Kopfzeile des rechten Bereichs: Zurück/Hoch + Breadcrumbs + Ordner-Summary + Tabs + Aktionen.
     pub(super) fn show_right_header(&mut self, ui: &mut egui::Ui) {
         let pal = self.palette;
@@ -1309,13 +1425,8 @@ impl DirectorySizeApp {
         let nav_dir = self.nav_dir;
         let action_node = self.active_action_node();
 
-        let (breadcrumbs, nav_summary, action_path, can_delete, can_preview) = {
+        let (nav_summary, action_path, can_delete, can_preview) = {
             let store = self.vm.store().unwrap();
-            let chain: Vec<(NodeId, String)> = store
-                .ancestors(nav_dir)
-                .into_iter()
-                .map(|id| (id, store.name_lossy(id).into_owned()))
-                .collect();
             let n = store.get(nav_dir).unwrap();
             let summary = format!(
                 "{}: {}  •  {}: {}  •  {}: {}  •  {}: {}  •  {}: {}",
@@ -1332,77 +1443,19 @@ impl DirectorySizeApp {
             );
             let full = store.full_path(action_node);
             let is_file = store.get(action_node).map(|x| !x.is_dir()).unwrap_or(false);
-            (chain, summary, full, action_node != NodeId::ROOT, is_file)
+            (summary, full, action_node != NodeId::ROOT, is_file)
         };
-
-        let mut nav_target: Option<NodeId> = None;
 
         let tree = self.size_tree_active();
         if tree {
             self.show_tree_heading(ui);
         } else {
-            // Zeile 1: Navigation (← ↑) + Breadcrumbs + kompakte Ordner-Fakten
-            ui.horizontal_wrapped(|ui| {
-                let can_back = self.history.can_back();
-                let can_fwd = self.history.can_forward();
-                let can_up = nav_dir != NodeId::ROOT;
-                let back = if self.returning_to_top_files() {
-                    ui.small_button("← Top 100").on_hover_text(tr.nav_back_tip)
-                } else {
-                    icon_only_button(
-                        ui,
-                        Icon::ArrowLeft,
-                        pal.text_primary,
-                        pal,
-                        can_back,
-                        tr.nav_back_tip,
-                    )
-                };
-                if back.clicked() {
-                    self.history_step(false);
-                }
-                if icon_only_button(
-                    ui,
-                    Icon::ArrowRight,
-                    pal.text_primary,
-                    pal,
-                    can_fwd,
-                    tr.nav_fwd_tip,
-                )
-                .clicked()
-                {
-                    self.history_step(true);
-                }
-                if icon_only_button(
-                    ui,
-                    Icon::ArrowUp,
-                    pal.text_primary,
-                    pal,
-                    can_up,
-                    tr.nav_up_tip,
-                )
-                .clicked()
-                {
-                    self.navigate_up();
-                }
-                ui.add_space(4.0);
-
-                for (idx, (id, name)) in breadcrumbs.iter().enumerate() {
-                    if idx > 0 {
-                        ui.label(RichText::new("/").color(pal.text_muted));
-                    }
-                    let is_last = idx + 1 == breadcrumbs.len();
-                    let txt = RichText::new(name).size(12.5).color(if is_last {
-                        pal.text_primary
-                    } else {
-                        pal.text_secondary
-                    });
-                    if ui.add(egui::Button::new(txt).frame(false)).clicked() {
-                        nav_target = Some(*id);
-                    }
-                }
-            });
-
+            if !(self.dual_pane
+                && self.main_view == MainView::Details
+                && self.secondary_pane.is_some())
+            {
+                self.show_folder_navigation(ui, false, true);
+            }
             ui.label(
                 RichText::new(nav_summary)
                     .size(11.5)
@@ -1416,18 +1469,25 @@ impl DirectorySizeApp {
         let narrow = ui.available_width() < 900.0;
         let header_actions = |ui: &mut egui::Ui, this: &mut Self| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let right =
+                    this.dual_pane && this.right_active && this.main_view == MainView::Details;
+                let (vm, filter) = if let Some(sp) = this.secondary_pane.as_mut().filter(|_| right)
+                {
+                    (&mut sp.vm, &mut sp.filter_input)
+                } else {
+                    (&mut this.vm, &mut this.filter_input)
+                };
                 let filter_resp = ui.add(
-                    TextEdit::singleline(&mut this.filter_input)
-                        .desired_width(135.0)
+                    TextEdit::singleline(filter)
+                        .id_salt(("pane-filter", right))
+                        .desired_width(135.)
                         .hint_text(tr.filter_hint),
                 );
                 if std::mem::take(&mut this.focus_filter) {
                     filter_resp.request_focus();
                 }
                 if filter_resp.changed() {
-                    let _ = this
-                        .vm
-                        .dispatch(Command::SetFilter(this.filter_input.clone()));
+                    let _ = vm.dispatch(Command::SetFilter(filter.clone()));
                 }
                 let (fl_rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                 paint_icon(ui.painter(), fl_rect, Icon::Filter, pal.text_muted);
@@ -1716,10 +1776,6 @@ impl DirectorySizeApp {
             self.save_settings();
         }
         ui.separator();
-
-        if let Some(id) = nav_target {
-            self.navigate_to_dir(id, true);
-        }
     }
 
     /// Optionale Commander-Funktionsleiste (nur sichtbar bei Split oder aktivierten MC-Modulen).
@@ -1744,6 +1800,7 @@ impl DirectorySizeApp {
                     .stroke(Stroke::new(1.0, pal.border)),
             )
             .show(ui, |ui| {
+                ui.spacing_mut().interact_size.y = 26.0;
                 ui.horizontal_wrapped(|ui| {
                     let act = self.active_action_node();
                     let is_file = self
@@ -1774,7 +1831,7 @@ impl DirectorySizeApp {
                     if ui
                         .add_enabled(
                             is_file,
-                            egui::Button::new(if is_de { "F3 Ansicht" } else { "F3 View" }).small(),
+                            egui::Button::new(if is_de { "F3 Ansicht" } else { "F3 View" }),
                         )
                         .clicked()
                     {
@@ -1788,7 +1845,7 @@ impl DirectorySizeApp {
                         }
                     }
                     if ui
-                        .add_enabled(is_file, egui::Button::new("F4 Edit").small())
+                        .add_enabled(is_file, egui::Button::new("F4 Edit"))
                         .clicked()
                     {
                         if rk {
@@ -1810,8 +1867,7 @@ impl DirectorySizeApp {
                                 (true, false, false) => "F5 Copy ->",
                                 (false, _, true) => "Kopieren (C)",
                                 (false, _, false) => "Copy (C)",
-                            })
-                            .small(),
+                            }),
                         )
                         .clicked()
                     {
@@ -1834,8 +1890,7 @@ impl DirectorySizeApp {
                                 (true, false, false) => "F6 Move ->",
                                 (false, _, true) => "F6 Verschieben",
                                 (false, _, false) => "F6 Move",
-                            })
-                            .small(),
+                            }),
                         )
                         .clicked()
                     {
@@ -1849,10 +1904,7 @@ impl DirectorySizeApp {
                         }
                     }
                     if ui
-                        .button(
-                            RichText::new(if is_de { "F7 Neuer Ordner" } else { "F7 Mkdir" })
-                                .size(11.5),
-                        )
+                        .button(if is_de { "F7 Neuer Ordner" } else { "F7 Mkdir" })
                         .clicked()
                     {
                         if rk {
@@ -1869,10 +1921,8 @@ impl DirectorySizeApp {
                             has_targets,
                             egui::Button::new(
                                 RichText::new(if is_de { "F8 Papierkorb" } else { "F8 Trash" })
-                                    .size(11.5)
                                     .color(pal.danger),
-                            )
-                            .small(),
+                            ),
                         )
                         .clicked()
                     {
@@ -1892,8 +1942,7 @@ impl DirectorySizeApp {
                         if ui
                             .add_enabled(
                                 if rk { sec_has } else { act != NodeId::ROOT },
-                                egui::Button::new(if is_de { "Umbenennen" } else { "Rename" })
-                                    .small(),
+                                egui::Button::new(if is_de { "Umbenennen" } else { "Rename" }),
                             )
                             .clicked()
                         {
@@ -1907,7 +1956,7 @@ impl DirectorySizeApp {
                             }
                         }
                         if ui
-                            .small_button(if is_de { "Neue Datei" } else { "New File" })
+                            .button(if is_de { "Neue Datei" } else { "New File" })
                             .clicked()
                         {
                             if rk {
@@ -1922,7 +1971,7 @@ impl DirectorySizeApp {
                     }
                     if mc.search_filter {
                         if ui
-                            .small_button(if is_de {
+                            .button(if is_de {
                                 "Suche (Strg+F)"
                             } else {
                                 "Find (Ctrl+F)"
@@ -1930,13 +1979,14 @@ impl DirectorySizeApp {
                             .clicked()
                         {
                             self.search_modal = Some(GuiSearchModal {
+                                right: self.dual_pane && self.right_active,
                                 query: String::new(),
                                 results: Vec::new(),
                             });
                         }
                         let hid = self.vm.show_hidden();
                         if ui
-                            .selectable_label(hid, RichText::new(".dotfiles").size(11.5))
+                            .add(egui::Button::new(".dotfiles").selected(hid))
                             .clicked()
                         {
                             let next = !hid;
@@ -1948,7 +1998,7 @@ impl DirectorySizeApp {
                     }
                     if mc.batch_select {
                         if ui
-                            .small_button(if is_de { "Muster +" } else { "Pattern +" })
+                            .button(if is_de { "Muster +" } else { "Pattern +" })
                             .clicked()
                         {
                             self.prompt_modal = Some(GuiPromptModal {
@@ -1967,7 +2017,7 @@ impl DirectorySizeApp {
                             });
                         }
                         if ui
-                            .small_button(if is_de { "Muster -" } else { "Pattern -" })
+                            .button(if is_de { "Muster -" } else { "Pattern -" })
                             .clicked()
                         {
                             self.prompt_modal = Some(GuiPromptModal {
@@ -1986,7 +2036,7 @@ impl DirectorySizeApp {
                             });
                         }
                         if ui
-                            .small_button(if is_de { "Invertieren *" } else { "Invert *" })
+                            .button(if is_de { "Invertieren *" } else { "Invert *" })
                             .clicked()
                         {
                             if rk {
@@ -1997,7 +2047,7 @@ impl DirectorySizeApp {
                         }
                         if self.dual_pane
                             && ui
-                                .small_button(if is_de { "Vergleichen =" } else { "Compare =" })
+                                .button(if is_de { "Vergleichen =" } else { "Compare =" })
                                 .clicked()
                         {
                             self.compare_with_secondary_pane();
@@ -2006,7 +2056,7 @@ impl DirectorySizeApp {
                     if !platform::MAC_APP_STORE
                         && mc.shell_tools
                         && ui
-                            .small_button(if is_de {
+                            .button(if is_de {
                                 "Terminal hier"
                             } else {
                                 "Terminal here"
@@ -2021,7 +2071,7 @@ impl DirectorySizeApp {
                     }
                     if mc.pro_extras
                         && ui
-                            .small_button(if is_de { "Lesezeichen" } else { "Bookmarks" })
+                            .button(if is_de { "Lesezeichen" } else { "Bookmarks" })
                             .clicked()
                     {
                         self.show_bookmarks_modal = true;

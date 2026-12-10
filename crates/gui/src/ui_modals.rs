@@ -745,9 +745,12 @@ impl DirectorySizeApp {
                         resp.request_focus();
                     }
                     if resp.changed() {
-                        sm.results = self
-                            .vm
-                            .store()
+                        let store = if sm.right {
+                            self.secondary_pane.as_ref().and_then(|p| p.vm.store())
+                        } else {
+                            self.vm.store()
+                        };
+                        sm.results = store
                             .map(|store| {
                                 search_store(store, &sm.query, 250)
                                     .into_iter()
@@ -805,6 +808,18 @@ impl DirectorySizeApp {
         }
 
         if let Some(nid) = jump_to {
+            if self.search_modal.as_ref().is_some_and(|s| s.right) {
+                if let Some(sp) = self.secondary_pane.as_mut() {
+                    if let Some(node) = sp.vm.store().and_then(|s| s.get(nid)) {
+                        let dir = if node.is_dir() { nid } else { node.parent };
+                        sp.enter_dir(dir, false);
+                        sp.selected = Some(nid);
+                        sp.scroll_to_sel = true;
+                    }
+                }
+                self.search_modal = None;
+                return;
+            }
             if let Some(store) = self.vm.store() {
                 if let Some(n) = store.get(nid) {
                     let target_dir = if n.is_dir() { nid } else { n.parent };
