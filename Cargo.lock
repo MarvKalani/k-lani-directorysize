@@ -388,7 +388,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "dirsize-analysis"
-version = "0.1.2612102"
+version = "0.1.2612103"
 dependencies = [
  "dirsize-core",
  "dirsize-scanner",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "dirsize-cli"
-version = "0.1.2612102"
+version = "0.1.2612103"
 dependencies = [
  "dirsize-analysis",
  "dirsize-core",
@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "dirsize-core"
-version = "0.1.2612102"
+version = "0.1.2612103"
 dependencies = [
  "rustix 1.1.6",
  "zstd",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "dirsize-gui"
-version = "0.1.2612102"
+version = "0.1.2612103"
 dependencies = [
  "dirsize-analysis",
  "dirsize-core",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "dirsize-scanner"
-version = "0.1.2612102"
+version = "0.1.2612103"
 dependencies = [
  "dirsize-core",
  "libc",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "dirsize-viewmodel"
-version = "0.1.2612102"
+version = "0.1.2612103"
 dependencies = [
  "dirsize-core",
  "dirsize-scanner",
