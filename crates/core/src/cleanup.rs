@@ -8,7 +8,10 @@
 
 use crate::mc_tools::wildcard_match;
 use crate::{NodeId, TreeStore};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+mod installers;
+pub use installers::{DownloadCandidates, InstallerReason};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -61,16 +64,19 @@ pub enum Matcher {
         siblings: &'static [&'static str],
     },
     /// Ordner (beliebiger Name), in dem eine dieser Dateien liegt.
-    DirContaining { files: &'static [&'static str] },
+    DirContaining {
+        files: &'static [&'static str],
+    },
     /// Ordner mit gültiger `CACHEDIR.TAG` (Programme markieren so ihre Caches).
     CacheDirTag,
     /// Fester Ort relativ zum Benutzerordner; mit `each_child` zählt jeder Eintrag darin einzeln.
-    HomePath { rel: &'static str, each_child: bool },
-    /// Dateien mit diesen Endungen direkt in einem Ordner relativ zum Benutzerordner.
-    FilesInHomeDir {
+    HomePath {
         rel: &'static str,
-        exts: &'static [&'static str],
+        each_child: bool,
     },
+    SystemTrash,
+    /// Installationspakete mit nachprüfbarem Ersatz.
+    DownloadInstallers,
     /// Eigene Regel: Name passt auf das Muster (`*`, `?`), optional mit Datei daneben.
     Pattern {
         pattern: String,
@@ -365,7 +371,7 @@ pub fn builtin_rules() -> Vec<Rule> {
                 rel: "AppData/Local/Temp",
                 each_child: true,
             },
-            0,
+            1,
             "Programm-Caches",
             "App caches",
             "Temporäre Dateien: Programme legen sie neu an. Betroffene Programme vorher beenden.",
@@ -382,45 +388,20 @@ pub fn builtin_rules() -> Vec<Rule> {
             "The program marked this folder as a cache itself and creates it again when needed.",
         ),
         Rule::builtin(
-            "trash",
-            Leftovers,
-            HomePath {
-                rel: ".Trash",
-                each_child: false,
-            },
-            0,
-            "Papierkorb",
-            "Trash",
-            "Papierkorb: was darin liegt, ist danach endgültig weg.",
-            "Trash: whatever is in it is gone for good afterwards.",
-        ),
-        Rule::builtin(
-            "trash",
-            Leftovers,
-            HomePath {
-                rel: ".local/share/Trash",
-                each_child: false,
-            },
-            0,
-            "Papierkorb",
-            "Trash",
-            "Papierkorb: was darin liegt, ist danach endgültig weg.",
-            "Trash: whatever is in it is gone for good afterwards.",
+            "trash", Leftovers, SystemTrash, 0,
+            "Papierkorb", "Trash",
+            "Im Systempapierkorb prüfen oder wiederherstellen.",
+            "Review or restore items in the system trash.",
         ),
         Rule::builtin(
             "old-installers",
             Leftovers,
-            FilesInHomeDir {
-                rel: "Downloads",
-                exts: &[
-                    "dmg", "pkg", "iso", "exe", "msi", "msix", "appimage", "deb", "rpm",
-                ],
-            },
-            30,
-            "Alte Installer in Downloads",
-            "Old installers in Downloads",
-            "Installer werden nicht neu erzeugt: bei Bedarf erneut herunterladen.",
-            "Installers are not created again: download them again if needed.",
+            DownloadInstallers,
+            0,
+            "Installer mit Ersatz in Downloads",
+            "Installers with a replacement in Downloads",
+            "Zum Prüfen vormerken. Für eine spätere Offline-Installation kann das Paket weiterhin nützlich sein.",
+            "Review before removal. You may still need the package for an offline installation.",
         ),
         Rule::builtin(
             "app-logs",
@@ -508,6 +489,45 @@ pub fn is_safe_pattern(pattern: &str) -> bool {
     p.chars().any(|c| c != '*' && c != '?')
 }
 
+/// Default to explicit cache markers, trash and downloads with evidence of a replacement.
+pub fn disabled_rules_from_settings(content: &str) -> Vec<String> {
+    let optional = builtin_rule_ids(false)
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| !matches!(id.as_str(), "cachedir-tag" | "trash" | "old-installers"));
+    let mut disabled: Vec<String> = optional.collect();
+    for line in content.lines() {
+        let Some((key, value)) = line.trim().split_once('=') else {
+            continue;
+        };
+        let ids = value
+            .split(',')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        match key.trim() {
+            "cleanup_off" => disabled.extend(ids), // legacy list of explicit exclusions
+            "cleanup_disabled" => return ids.collect(), // complete selection, including an empty one
+            _ => {}
+        }
+    }
+    disabled.sort();
+    disabled.dedup();
+    disabled
+}
+
+pub fn configured_rules() -> Vec<Rule> {
+    let content = crate::settings_conf_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let custom: Vec<_> = content
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("cleanup_rule="))
+        .filter_map(CustomRule::from_config_value)
+        .collect();
+    active_rules(&disabled_rules_from_settings(&content), &custom)
+}
+
 /// Alle aktiven Regeln: eingebaute (ohne abgeschaltete) plus eigene.
 pub fn active_rules(disabled: &[String], custom: &[CustomRule]) -> Vec<Rule> {
     let mut rules: Vec<Rule> = builtin_rules()
@@ -527,6 +547,7 @@ pub fn active_rules(disabled: &[String], custom: &[CustomRule]) -> Vec<Rule> {
 /// Ein Fund.
 #[derive(Clone, Debug)]
 pub struct Finding {
+    pub installer_reason: Option<InstallerReason>,
     pub node: NodeId,
     /// Index in die übergebenen Regeln.
     pub rule: usize,
@@ -561,7 +582,35 @@ fn strip_container(home: &Path) -> PathBuf {
 
 /// Sucht alle Funde im Baum. Funde liegen nie ineinander: Unterhalb eines Funds wird nicht
 /// weiter gesucht. Die Liste ist nach Größe sortiert (größte zuerst).
+fn trash_path(home: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if user_home().as_deref() == Some(home) {
+        if let Some(base) = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            return base.join("Trash");
+        }
+    }
+    if cfg!(target_os = "macos") {
+        home.join(".Trash")
+    } else {
+        home.join(".local/share/Trash")
+    }
+}
+
 pub fn find(store: &TreeStore, rules: &[Rule], home: Option<&Path>, now_secs: i64) -> Vec<Finding> {
+    let downloads = DownloadCandidates::collect(store, rules, home).inspect();
+    find_with_downloads(store, rules, home, now_secs, downloads)
+}
+
+pub fn find_with_downloads(
+    store: &TreeStore,
+    rules: &[Rule],
+    home: Option<&Path>,
+    now_secs: i64,
+    mut installer_reasons: HashMap<NodeId, InstallerReason>,
+) -> Vec<Finding> {
     let mut found: Vec<(NodeId, usize)> = Vec::new();
     let mut taken: HashSet<NodeId> = HashSet::new();
 
@@ -586,23 +635,19 @@ pub fn find(store: &TreeStore, rules: &[Rule], home: Option<&Path>, now_secs: i6
                         found.push((id, ri));
                     }
                 }
-                Matcher::FilesInHomeDir { rel, exts } => {
-                    let Some(dir) = store.find_node_by_path(&home.join(rel)) else {
-                        continue;
-                    };
-                    for cid in store.children(dir) {
-                        let Some(n) = store.get(cid) else { continue };
-                        if n.is_dir() || is_symlink(store, cid) {
-                            continue;
+                Matcher::SystemTrash if !cfg!(windows) => {
+                    if let Some(id) = store.find_node_by_path(&trash_path(home)) {
+                        if store.get(id).is_some_and(|n| n.is_dir() && !n.is_symlink())
+                            && taken.insert(id)
+                        {
+                            found.push((id, ri));
                         }
-                        let name = store.name_lossy(cid).to_lowercase();
-                        let hit = exts.iter().any(|e| {
-                            name.len() > e.len() + 1
-                                && name.ends_with(e)
-                                && name.as_bytes()[name.len() - e.len() - 1] == b'.'
-                        });
-                        if hit && taken.insert(cid) {
-                            found.push((cid, ri));
+                    }
+                }
+                Matcher::DownloadInstallers => {
+                    for &id in installer_reasons.keys() {
+                        if taken.insert(id) {
+                            found.push((id, ri));
                         }
                     }
                 }
@@ -649,6 +694,7 @@ pub fn find(store: &TreeStore, rules: &[Rule], home: Option<&Path>, now_secs: i6
             let last_modified = newest_mtime(store, id);
             let f = Finding {
                 node: id,
+                installer_reason: installer_reasons.remove(&id),
                 rule: ri,
                 bytes: n.allocated_size,
                 last_modified,
@@ -681,14 +727,18 @@ pub fn match_node(store: &TreeStore, id: NodeId, rules: &[Rule]) -> Option<usize
             Matcher::DirContaining { files } => {
                 n.is_dir() && files.iter().any(|f| child_file(store, id, f).is_some())
             }
-            Matcher::CacheDirTag => n.is_dir() && has_valid_cachedir_tag(store, id),
+            Matcher::CacheDirTag => {
+                n.is_dir()
+                    && has_valid_cachedir_tag(store, id)
+                    && !(name == "target" && is_rust_target(store, id))
+            }
             Matcher::Pattern { pattern, sibling } => {
                 wildcard_match(pattern, &name)
                     && sibling
                         .as_deref()
                         .is_none_or(|s| has_sibling_file(store, id, s))
             }
-            Matcher::HomePath { .. } | Matcher::FilesInHomeDir { .. } => false,
+            Matcher::HomePath { .. } | Matcher::SystemTrash | Matcher::DownloadInstallers => false,
         };
         if hit {
             return Some(ri);
@@ -720,7 +770,7 @@ pub fn classify(
                     path == base
                 }
             }
-            Matcher::FilesInHomeDir { rel, .. } => parent == home.join(rel),
+            // A download's path alone is never sufficient evidence.
             _ => false,
         };
         if hit {
@@ -770,6 +820,9 @@ fn has_valid_cachedir_tag(store: &TreeStore, id: NodeId) -> bool {
 
 /// Liest höchstens 512 Bytes (die Kennung steht am Anfang).
 fn read_head(path: &Path) -> Option<String> {
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut buf = Vec::with_capacity(512);
     std::fs::File::open(path)
         .ok()?
@@ -1009,6 +1062,54 @@ mod tests {
     }
 
     #[test]
+    fn defaults_and_saved_choices_agree() {
+        let defaults = disabled_rules_from_settings("");
+        let active: HashSet<_> = active_rules(&defaults, &[])
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(
+            active,
+            ["trash", "old-installers", "cachedir-tag"]
+                .map(str::to_string)
+                .into()
+        );
+        assert!(disabled_rules_from_settings("cleanup_off=trash").contains(&"rust-target".into()));
+        assert!(disabled_rules_from_settings("cleanup_off=trash").contains(&"trash".into()));
+        assert!(disabled_rules_from_settings("cleanup_disabled=").is_empty());
+    }
+
+    #[test]
+    fn downloads_require_evidence_for_the_same_edition() {
+        let mut t = T::new("/home/u");
+        let dl = t.add(NodeId::ROOT, "Downloads", true, 0, NOW);
+        let old = t.add(dl, "Editor-Setup-2.9-x64.exe", false, 100, NOW);
+        for name in [
+            "Editor-Setup-2.10-x64.exe",
+            "Editor-Setup-1.0-arm64.exe",
+            "Editor-Setup-1.0-beta-x64.exe",
+            "Editor-Setup-2.1-portable.exe",
+            "Editor-Setup-2.2-portable.exe",
+            "holiday-1.0.iso",
+            "holiday-2.0.iso",
+            "setup.exe",
+            "Setup-1.0.exe",
+            "Setup-2.0.exe",
+            "notes.txt",
+        ] {
+            t.add(dl, name, false, 100, NOW - 90 * DAY);
+        }
+        let rules = active_rules(&disabled_rules_from_settings(""), &[]);
+        let found = find(&t.store, &rules, Some(&t.root), NOW);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].node, old);
+        assert!(
+            matches!(&found[0].installer_reason,Some(InstallerReason::NewerDownload(n)) if n=="Editor-Setup-2.10-x64.exe")
+        );
+        assert!(classify(&t.store, old, &rules, Some(&t.root)).is_none());
+    }
+
+    #[test]
     fn home_paths_children_and_downloads() {
         let mut t = T::new("/home/u");
         let home = PathBuf::from("/home/u");
@@ -1025,7 +1126,6 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                ("Downloads/old.dmg".into(), "old-installers".into()),
                 ("Library/Caches/Homebrew".into(), "app-caches".into()),
                 ("Library/Caches/com.example.app".into(), "app-caches".into()),
             ]

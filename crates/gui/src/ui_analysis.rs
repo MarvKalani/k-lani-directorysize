@@ -29,6 +29,14 @@ pub(super) struct Analysis {
     schedule: ScheduleForm,
 }
 
+impl Analysis {
+    pub(super) fn clear_duplicate_results(&mut self) {
+        self.pending = None;
+        self.found = None;
+        self.search = None;
+    }
+}
+
 struct Search {
     progress: Arc<Progress>,
     count: usize,
@@ -178,6 +186,8 @@ impl DirectorySizeApp {
 
     pub(super) fn show_analysis(&mut self, ui: &mut egui::Ui) {
         let lang = self.settings.lang;
+        self.show_similar_photos(ui, lang);
+        ui.separator();
         self.show_space_check(ui);
         egui::CollapsingHeader::new(lang.text("Ordner als Ringdiagramm", "Folder ring chart"))
             .default_open(true)
@@ -248,8 +258,6 @@ impl DirectorySizeApp {
             }
         }
         self.duplicate_results(ui, lang);
-        ui.separator();
-        self.show_similar_photos(ui, lang);
         ui.separator();
         self.history_controls(ui, lang);
         #[cfg(not(feature = "mac-app-store"))]
@@ -358,21 +366,19 @@ impl DirectorySizeApp {
                 .button(lang.text("Für diese Kopie ausführen", "Apply to this copy"))
                 .clicked()
             {
-                let result = platform::require_destination_access(&copy)
-                    .and_then(|_| platform::require_scan_access(&original))
-                    .and_then(|_| {
-                        duplicates::dedupe(&original, &copy, self.analysis.method, true)
-                            .map_err(|e| e.to_string())
-                    });
-                match result {
-                    Ok(()) => {
-                        if let Some(root) = self.vm.store().map(|s| s.root_path().to_owned()) {
-                            self.start_scan_with(root, false)
-                        }
-                        self.log_dirty = true;
-                        self.status_toast = Some((copy.display().to_string(), false));
-                    }
-                    Err(e) => self.status_toast = Some((e, true)),
+                if let Some(store) = self.vm.store() {
+                    let bytes = store
+                        .find_node_by_path(&copy)
+                        .and_then(|id| store.get(id))
+                        .map_or(0, |n| n.allocated_size);
+                    self.photo_batch = Some(ui_similar::Batch::single(
+                        original.clone(),
+                        copy.clone(),
+                        bytes,
+                        self.analysis.method,
+                        store.root_path().to_owned(),
+                        ui.ctx().clone(),
+                    ));
                 }
             }
         });

@@ -76,7 +76,11 @@ impl DirectorySizeApp {
             );
             if self.history.can_back()
                 && ui
-                    .small_button("←")
+                    .small_button(if self.returning_to_top_files() {
+                        "← Top 100"
+                    } else {
+                        "←"
+                    })
                     .on_hover_text(tr.nav_back_tip)
                     .clicked()
             {

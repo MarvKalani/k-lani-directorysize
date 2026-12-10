@@ -32,6 +32,18 @@ pub struct Candidates {
     pub count: usize,
 }
 
+impl Candidates {
+    pub(super) fn from_paths(files: impl Iterator<Item = (u64, PathBuf)>) -> Self {
+        let mut sizes: BTreeMap<u64, Vec<PathBuf>> = BTreeMap::new();
+        for (size, path) in files {
+            sizes.entry(size).or_default().push(path);
+        }
+        sizes.retain(|_, paths| paths.len() > 1);
+        let count = sizes.values().map(Vec::len).sum();
+        Self { sizes, count }
+    }
+}
+
 pub fn candidates(store: &TreeStore, root: NodeId) -> Candidates {
     let mut sizes: BTreeMap<u64, Vec<NodeId>> = BTreeMap::new();
     let mut stack = vec![root];
@@ -154,7 +166,11 @@ enum Match {
     Different,
     Equal(CheckedFile, CheckedFile),
 }
-fn compare(a: &Path, b: &Path, progress: &Progress) -> io::Result<Match> {
+fn compare(
+    a: &Path,
+    b: &Path,
+    mut checkpoint: impl FnMut() -> io::Result<()>,
+) -> io::Result<Match> {
     let mut first = CheckedFile::open(a)?;
     let mut second = CheckedFile::open(b)?;
     if first.identity == second.identity {
@@ -166,7 +182,7 @@ fn compare(a: &Path, b: &Path, progress: &Progress) -> io::Result<Match> {
     let (mut x, mut y) = ([0; BLOCK], [0; BLOCK]);
     let mut left = first.size;
     while left > 0 {
-        progress.check()?;
+        checkpoint()?;
         let n = left.min(BLOCK as u64) as usize;
         first.file.read_exact(&mut x[..n])?;
         second.file.read_exact(&mut y[..n])?;
@@ -194,6 +210,14 @@ pub struct Findings {
 }
 
 pub fn find(candidates: Candidates, progress: &Progress) -> io::Result<Findings> {
+    find_with_devices(candidates, progress, |_, _| {})
+}
+
+pub(super) fn find_with_devices(
+    candidates: Candidates,
+    progress: &Progress,
+    mut device: impl FnMut(&Path, u64),
+) -> io::Result<Findings> {
     let mut result = Findings::default();
     for (size, paths) in candidates.sizes.into_iter().rev() {
         let mut buckets: HashMap<u64, Vec<Vec<PathBuf>>> = HashMap::new();
@@ -212,10 +236,11 @@ pub fn find(candidates: Candidates, progress: &Progress) -> io::Result<Findings>
             if !identities.insert(id) {
                 continue;
             }
+            device(&path, id.0);
             let groups = buckets.entry(hash).or_default();
             let mut placed = false;
             for group in groups.iter_mut() {
-                match compare(&group[0], &path, progress) {
+                match compare(&group[0], &path, || progress.check()) {
                     Ok(Match::Different) => continue,
                     Ok(Match::SameFile) => {}
                     Ok(Match::Equal(_, _)) => {
@@ -258,6 +283,17 @@ pub enum Action {
 }
 
 pub fn dedupe(original: &Path, copy: &Path, action: Action, apply: bool) -> io::Result<()> {
+    dedupe_observed(original, copy, action, apply, || Ok(()))
+}
+
+/// Checkpoints during byte verification and immediately before the filesystem transaction.
+pub fn dedupe_observed(
+    original: &Path,
+    copy: &Path,
+    action: Action,
+    apply: bool,
+    checkpoint: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
     use dirsize_core::{ActionKind, ActionLog, ActionLogEntry, CoreError, DeleteReport};
     struct LoggedTrash;
     impl DeleteProvider for LoggedTrash {
@@ -274,7 +310,7 @@ pub fn dedupe(original: &Path, copy: &Path, action: Action, apply: bool) -> io::
             Ok(report)
         }
     }
-    execute(original, copy, action, apply, &LoggedTrash)?;
+    execute_observed(original, copy, action, apply, &LoggedTrash, checkpoint)?;
     if apply && action == Action::Hardlink {
         let _ = ActionLog::append(&ActionLogEntry::now(
             ActionKind::Hardlink,
@@ -287,6 +323,7 @@ pub fn dedupe(original: &Path, copy: &Path, action: Action, apply: bool) -> io::
     Ok(())
 }
 
+#[cfg(test)]
 fn execute(
     original: &Path,
     copy: &Path,
@@ -294,9 +331,20 @@ fn execute(
     apply: bool,
     trash: &dyn DeleteProvider,
 ) -> io::Result<()> {
+    execute_observed(original, copy, action, apply, trash, || Ok(()))
+}
+
+fn execute_observed(
+    original: &Path,
+    copy: &Path,
+    action: Action,
+    apply: bool,
+    trash: &dyn DeleteProvider,
+    mut checkpoint: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
     let original = std::path::absolute(original)?;
     let copy = std::path::absolute(copy)?;
-    let (source, duplicate) = match compare(&original, &copy, &Progress::default())? {
+    let (source, duplicate) = match compare(&original, &copy, &mut checkpoint)? {
         Match::Equal(a, b) => (a, b),
         Match::SameFile => {
             return Err(io::Error::other(
@@ -323,6 +371,7 @@ fn execute(
     } else {
         None
     };
+    checkpoint()?;
     source.verify(&original)?;
     duplicate.verify(&copy)?;
     trash
@@ -371,6 +420,34 @@ mod tests {
         let progress = Progress::default();
         progress.cancel.store(true, Ordering::Relaxed);
         assert!(find(candidates(&scan.store, NodeId::ROOT), &progress).is_err());
+    }
+
+    #[test]
+    fn stop_during_verification_keeps_both_paths_intact() {
+        let d = dirsize_core::temp_dir::TempDir::new().unwrap();
+        let original = d.path().join("original");
+        let copy = d.path().join("copy");
+        fs::write(&original, vec![42; BLOCK * 3]).unwrap();
+        fs::copy(&original, &copy).unwrap();
+        for action in [Action::Trash, Action::Hardlink] {
+            let mut chunks = 0;
+            let result = execute_observed(
+                &original,
+                &copy,
+                action,
+                true,
+                &TestTrash(d.path().join("trash")),
+                || {
+                    chunks += 1;
+                    if chunks == 2 {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    Ok(())
+                },
+            );
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+            assert!(copy.exists() && original.exists() && !d.path().join("trash").exists());
+        }
     }
 
     #[test]

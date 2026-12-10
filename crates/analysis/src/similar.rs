@@ -25,6 +25,9 @@ pub struct Photo {
     pub path: PathBuf,
     pub id: NodeId,
     pub bytes: u64,
+    /// Allocated bytes potentially freed by removing this name. Existing hardlinks contribute zero.
+    pub reclaimable_bytes: u64,
+    pub device: Option<u64>,
     pub mtime: i64,
 }
 
@@ -51,7 +54,11 @@ pub struct Group {
 impl Group {
     /// Bytes freed when all but the first picture go.
     pub fn reclaimable(&self) -> u64 {
-        self.photos.iter().skip(1).map(|h| h.photo.bytes).sum()
+        self.photos
+            .iter()
+            .skip(1)
+            .map(|h| h.photo.reclaimable_bytes)
+            .sum()
     }
 }
 
@@ -71,6 +78,10 @@ impl Findings {
 
 /// All pictures below `root` that are worth comparing.
 pub fn candidates(store: &TreeStore, root: NodeId) -> Vec<Photo> {
+    comparison_candidates(store, root, false)
+}
+
+pub fn comparison_candidates(store: &TreeStore, root: NodeId, exact: bool) -> Vec<Photo> {
     let mut out = Vec::new();
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {
@@ -82,7 +93,8 @@ pub fn candidates(store: &TreeStore, root: NodeId) -> Vec<Photo> {
             stack.extend(store.children(id));
             continue;
         }
-        if n.logical_size < MIN_BYTES || n.is_hardlink_deduped() {
+        if n.logical_size == 0 || (!exact && n.logical_size < MIN_BYTES) || n.is_hardlink_deduped()
+        {
             continue;
         }
         let name = store.name_lossy(id);
@@ -94,12 +106,50 @@ pub fn candidates(store: &TreeStore, root: NodeId) -> Vec<Photo> {
                 path: store.full_path(id),
                 id,
                 bytes: n.logical_size,
+                reclaimable_bytes: if n.is_hardlink_primary() {
+                    0
+                } else {
+                    n.allocated_size
+                },
+                device: None,
                 mtime: n.mtime_secs,
             });
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out
+}
+
+/// The duplicate scanner verifies the full byte stream after size and fingerprint filtering.
+pub fn exact(photos: Vec<Photo>, progress: &Progress) -> std::io::Result<Findings> {
+    let files =
+        super::duplicates::Candidates::from_paths(photos.iter().map(|p| (p.bytes, p.path.clone())));
+    let mut by_path: std::collections::HashMap<_, _> =
+        photos.into_iter().map(|p| (p.path.clone(), p)).collect();
+    let result = super::duplicates::find_with_devices(files, progress, |path, device| {
+        if let Some(p) = by_path.get_mut(path) {
+            p.device = Some(device);
+        }
+    })?;
+    let groups = result
+        .groups
+        .into_iter()
+        .map(|g| Group {
+            photos: g
+                .paths
+                .into_iter()
+                .map(|p| Hashed {
+                    photo: by_path.remove(&p).expect("known candidate"),
+                    hash: 0,
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(Findings {
+        groups,
+        skipped: result.skipped,
+        checked: progress.checked.load(Ordering::Relaxed),
+    })
 }
 
 /// 64-bit difference hash: the picture is reduced to 9×8 average gray values, and each bit says
@@ -173,47 +223,38 @@ pub fn hash_all(
     (out, skipped.into_inner())
 }
 
-fn find_root(parent: &mut [usize], mut i: usize) -> usize {
-    while parent[i] != i {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-    i
+/// The proportion of the 64 local brightness comparisons that agree.
+pub fn similarity_percent(a: u64, b: u64) -> f32 {
+    (64 - (a ^ b).count_ones()) as f32 * 100.0 / 64.0
 }
 
-/// Groups pictures whose fingerprints differ in at most `max_distance` bits (chains count:
-/// a series of shots forms one group). Largest saving first; in each group the largest file first.
-pub fn group(hashed: Vec<Hashed>, max_distance: u32) -> Vec<Group> {
-    let n = hashed.len();
-    let mut parent: Vec<usize> = (0..n).collect();
-    for i in 0..n {
-        for j in i + 1..n {
-            if (hashed[i].hash ^ hashed[j].hash).count_ones() <= max_distance {
-                let (a, b) = (find_root(&mut parent, i), find_root(&mut parent, j));
-                if a != b {
-                    parent[b] = a;
-                }
-            }
+pub fn max_distance(min_percent: u32) -> u32 {
+    (100 - min_percent.min(100)) * 64 / 100
+}
+
+/// Each member meets the threshold against the largest (reference) photo.
+/// A match to an intermediate photo alone does not qualify.
+pub fn group(mut hashed: Vec<Hashed>, max_distance: u32) -> Vec<Group> {
+    hashed.sort_by(|a, b| {
+        b.photo
+            .bytes
+            .cmp(&a.photo.bytes)
+            .then_with(|| a.photo.path.cmp(&b.photo.path))
+    });
+    let mut groups: Vec<Group> = Vec::new();
+    for photo in hashed {
+        if let Some(g) = groups
+            .iter_mut()
+            .find(|g| (g.photos[0].hash ^ photo.hash).count_ones() <= max_distance)
+        {
+            g.photos.push(photo);
+        } else {
+            groups.push(Group {
+                photos: vec![photo],
+            });
         }
     }
-    let mut buckets: std::collections::HashMap<usize, Vec<Hashed>> = Default::default();
-    for (i, h) in hashed.into_iter().enumerate() {
-        let r = find_root(&mut parent, i);
-        buckets.entry(r).or_default().push(h);
-    }
-    let mut groups: Vec<Group> = buckets
-        .into_values()
-        .filter(|g| g.len() > 1)
-        .map(|mut photos| {
-            photos.sort_by(|a, b| {
-                b.photo
-                    .bytes
-                    .cmp(&a.photo.bytes)
-                    .then_with(|| a.photo.path.cmp(&b.photo.path))
-            });
-            Group { photos }
-        })
-        .collect();
+    groups.retain(|g| g.photos.len() > 1);
     groups.sort_by(|a, b| {
         b.reclaimable()
             .cmp(&a.reclaimable())
@@ -373,6 +414,8 @@ mod tests {
                 path: PathBuf::from(name),
                 id: NodeId::ROOT,
                 bytes,
+                reclaimable_bytes: bytes,
+                device: None,
                 mtime: 0,
             },
             hash,
@@ -380,7 +423,60 @@ mod tests {
     }
 
     #[test]
-    fn groups_chain_and_put_the_largest_first() {
+    fn exact_compares_metadata_and_rejects_hash_only_matches() {
+        let dir = std::env::temp_dir().join(format!("dirsize-exact-photos-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Same pixels could have different metadata. Every byte, including the last, matters.
+        let mut files = Vec::new();
+        for (i, (name, bytes)) in [
+            ("a.jpg", b"same pixels; metadata A"),
+            ("copy.jpg", b"same pixels; metadata A"),
+            ("different.jpg", b"same pixels; metadata B"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            files.push(Photo {
+                path,
+                id: NodeId(i as u32 + 1),
+                mtime: 0,
+                bytes: bytes.len() as u64,
+                reclaimable_bytes: bytes.len() as u64,
+                device: None,
+            });
+        }
+        let found = exact(files, &Progress::default()).unwrap();
+        assert_eq!(found.groups.len(), 1);
+        assert_eq!(
+            found.groups[0]
+                .photos
+                .iter()
+                .map(|p| p.photo.id.0)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn visual_threshold_applies_to_every_photo_against_the_reference() {
+        let groups = group(
+            vec![
+                hashed("ref", 300, 0),
+                hashed("near", 200, 3),
+                hashed("chain", 100, 15),
+            ],
+            2,
+        );
+        assert_eq!(groups[0].photos.len(), 2);
+        assert_eq!(similarity_percent(0, 3), 96.875);
+        assert_eq!(max_distance(97), 1);
+    }
+
+    #[test]
+    fn groups_against_the_largest_reference() {
         let groups = group(
             vec![
                 hashed("a.jpg", 100, 0b0000),

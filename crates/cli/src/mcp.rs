@@ -971,6 +971,7 @@ fn explanation_json(e: &dirsize_core::explain::Explanation) -> Json {
         (
             "can_delete",
             Json::str(match e.verdict {
+                Verdict::Review => "review",
                 Verdict::CanGo => "yes",
                 Verdict::UseTool => "only_with_tool",
                 Verdict::Keep => "no",

@@ -33,6 +33,7 @@ pub enum ActionKind {
     Hardlink,
     Trash,
     Permanent,
+    PartialPermanent,
     Move,
     Copy,
     Restore,
@@ -50,6 +51,7 @@ impl ActionKind {
             Self::Hardlink => "HARDLINK",
             Self::Trash => "TRASH",
             Self::Permanent => "PERMANENT",
+            Self::PartialPermanent => "PARTIAL_PERMANENT",
             Self::Move => "MOVE",
             Self::Copy => "COPY",
             Self::Restore => "RESTORE",
@@ -64,6 +66,7 @@ impl ActionKind {
             "HARDLINK" => Some(Self::Hardlink),
             "TRASH" => Some(Self::Trash),
             "PERMANENT" => Some(Self::Permanent),
+            "PARTIAL_PERMANENT" => Some(Self::PartialPermanent),
             "MOVE" => Some(Self::Move),
             "COPY" => Some(Self::Copy),
             "RESTORE" => Some(Self::Restore),
@@ -402,6 +405,7 @@ impl ActionLogEntry {
             ActionKind::Copy => dest_there,
             ActionKind::Mkdir => self.source.is_dir(),
             ActionKind::Permanent
+            | ActionKind::PartialPermanent
             | ActionKind::Restore
             | ActionKind::Sync
             | ActionKind::Hardlink => false,

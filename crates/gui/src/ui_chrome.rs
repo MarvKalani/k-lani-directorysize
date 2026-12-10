@@ -1346,16 +1346,19 @@ impl DirectorySizeApp {
                 let can_back = self.history.can_back();
                 let can_fwd = self.history.can_forward();
                 let can_up = nav_dir != NodeId::ROOT;
-                if icon_only_button(
-                    ui,
-                    Icon::ArrowLeft,
-                    pal.text_primary,
-                    pal,
-                    can_back,
-                    tr.nav_back_tip,
-                )
-                .clicked()
-                {
+                let back = if self.returning_to_top_files() {
+                    ui.small_button("← Top 100").on_hover_text(tr.nav_back_tip)
+                } else {
+                    icon_only_button(
+                        ui,
+                        Icon::ArrowLeft,
+                        pal.text_primary,
+                        pal,
+                        can_back,
+                        tr.nav_back_tip,
+                    )
+                };
+                if back.clicked() {
                     self.history_step(false);
                 }
                 if icon_only_button(

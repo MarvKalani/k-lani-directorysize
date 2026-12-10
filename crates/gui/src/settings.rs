@@ -250,7 +250,7 @@ impl Default for AppSettings {
             start_split: false,
             start_view: StartView::Folders,
             hide_managed_cleanup: true,
-            cleanup_disabled: Vec::new(),
+            cleanup_disabled: dirsize_core::cleanup::disabled_rules_from_settings(""),
             cleanup_rules: Vec::new(),
             scan_excludes: Vec::new(),
             show_quick_access: true,
@@ -282,6 +282,7 @@ impl AppSettings {
         s.size_tree = !content
             .lines()
             .any(|line| line.trim_start().starts_with("show_col_logical="));
+        s.cleanup_disabled = dirsize_core::cleanup::disabled_rules_from_settings(&content);
         for line in content.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -383,13 +384,6 @@ impl AppSettings {
                     }
                 }
                 "start_split" => s.start_split = parse_bool(v, s.start_split),
-                "cleanup_off" => {
-                    s.cleanup_disabled = v
-                        .split(',')
-                        .map(|x| x.trim().to_string())
-                        .filter(|x| !x.is_empty())
-                        .collect();
-                }
                 dirsize_core::exclude::SETTINGS_KEY => {
                     if let Some(e) = ExcludeEntry::from_config_value(v) {
                         if !s.scan_excludes.iter().any(|o| o.value == e.value) {
@@ -558,12 +552,10 @@ impl AppSettings {
             "hide_managed_cleanup={}\n",
             self.hide_managed_cleanup
         ));
-        if !self.cleanup_disabled.is_empty() {
-            body.push_str(&format!(
-                "cleanup_off={}\n",
-                self.cleanup_disabled.join(",")
-            ));
-        }
+        body.push_str(&format!(
+            "cleanup_disabled={}\n",
+            self.cleanup_disabled.join(",")
+        ));
         for r in &self.cleanup_rules {
             body.push_str(&format!("cleanup_rule={}\n", r.to_config_value()));
         }

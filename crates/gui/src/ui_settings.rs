@@ -132,6 +132,10 @@ impl DirectorySizeApp {
                 for entry in &self.log_entries {
                     let (badge, col) = match entry.kind {
                         ActionKind::Trash => (tr.log_trash, pal.accent),
+                        ActionKind::PartialPermanent => (
+                            lang.text("Teilweise gelöscht", "Partially deleted"),
+                            pal.danger,
+                        ),
                         ActionKind::Permanent => (tr.log_permanent, pal.danger),
                         ActionKind::Move => (tr.log_move, pal.success),
                         ActionKind::Copy => (tr.log_copy, Color32::from_rgb(56, 189, 248)),
@@ -167,7 +171,11 @@ impl DirectorySizeApp {
                         ui.label(
                             RichText::new(format!(
                                 "{:>10}",
-                                format_size_locale(entry.bytes, unit_style, lang)
+                                if entry.kind == ActionKind::PartialPermanent {
+                                    format!("{} {}", entry.items, tr.toast_entries)
+                                } else {
+                                    format_size_locale(entry.bytes, unit_style, lang)
+                                }
                             ))
                             .monospace()
                             .size(12.0)

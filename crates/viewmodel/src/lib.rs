@@ -666,6 +666,65 @@ impl ViewModel {
         Ok(delta)
     }
 
+    /// Delete through the configured provider and commit the tree delta only on success.
+    pub fn delete_node(
+        &mut self,
+        id: NodeId,
+        mode: DeleteMode,
+        progress: Option<&mut dyn dirsize_core::DeleteProgress>,
+    ) -> Result<CommandOutcome, String> {
+        let target_path = {
+            let store = self.store.as_ref().ok_or("kein Baum geladen")?;
+            if id == NodeId::ROOT {
+                return Err("Wurzelverzeichnis kann nicht gelöscht werden".into());
+            }
+            if !store.get(id).is_some_and(|node| !node.is_deleted()) {
+                return Err("Auswahl existiert nicht mehr / Selection no longer exists".into());
+            }
+            store.full_path(id)
+        };
+
+        let os_start = Instant::now();
+        let report = match progress {
+            Some(observer) => self
+                .delete_provider
+                .delete_observed(&target_path, mode, observer),
+            None => self.delete_provider.delete(&target_path, mode),
+        }
+        .map_err(|e| e.to_string())?;
+        let os_elapsed = os_start.elapsed();
+
+        let tree_start = Instant::now();
+        let store = self.store.as_mut().ok_or("kein Baum geladen")?;
+        let delta = store.delete_subtree(id).map_err(|e| e.to_string())?;
+        let tree_elapsed = tree_start.elapsed();
+
+        if self.audit_log_enabled {
+            let kind = match mode {
+                DeleteMode::Trash => ActionKind::Trash,
+                DeleteMode::Permanent => ActionKind::Permanent,
+            };
+            let entry = ActionLogEntry::now(
+                kind,
+                delta.freed_allocated,
+                delta.removed_nodes,
+                target_path,
+                report.trash_destination,
+            );
+            let _ = ActionLog::append(&entry);
+        }
+
+        self.prune_deleted_ui_state();
+        self.invalidate_rows();
+
+        Ok(CommandOutcome::Deleted {
+            id,
+            delta,
+            os_elapsed,
+            tree_elapsed,
+        })
+    }
+
     /// Zentraler Command-Dispatcher (Unidirectional Data Flow).
     pub fn dispatch(&mut self, cmd: Command) -> Result<CommandOutcome, String> {
         match cmd {
@@ -705,52 +764,7 @@ impl ViewModel {
                     merge_elapsed,
                 })
             }
-            Command::DeleteNode { id, mode } => {
-                let target_path = {
-                    let store = self.store.as_ref().ok_or("kein Baum geladen")?;
-                    if id == NodeId::ROOT {
-                        return Err("Wurzelverzeichnis kann nicht gelöscht werden".into());
-                    }
-                    store.full_path(id)
-                };
-
-                let os_start = Instant::now();
-                let report = self
-                    .delete_provider
-                    .delete(&target_path, mode)
-                    .map_err(|e| e.to_string())?;
-                let os_elapsed = os_start.elapsed();
-
-                let tree_start = Instant::now();
-                let store = self.store.as_mut().ok_or("kein Baum geladen")?;
-                let delta = store.delete_subtree(id).map_err(|e| e.to_string())?;
-                let tree_elapsed = tree_start.elapsed();
-
-                if self.audit_log_enabled {
-                    let kind = match mode {
-                        DeleteMode::Trash => ActionKind::Trash,
-                        DeleteMode::Permanent => ActionKind::Permanent,
-                    };
-                    let entry = ActionLogEntry::now(
-                        kind,
-                        delta.freed_allocated,
-                        delta.removed_nodes,
-                        target_path,
-                        report.trash_destination,
-                    );
-                    let _ = ActionLog::append(&entry);
-                }
-
-                self.prune_deleted_ui_state();
-                self.invalidate_rows();
-
-                Ok(CommandOutcome::Deleted {
-                    id,
-                    delta,
-                    os_elapsed,
-                    tree_elapsed,
-                })
-            }
+            Command::DeleteNode { id, mode } => self.delete_node(id, mode, None),
             Command::MoveNode { id, target_dir } => {
                 let src_path = {
                     let store = self.store.as_ref().ok_or("kein Baum geladen")?;

@@ -47,7 +47,7 @@ pub use audit::{
 };
 pub use delete::{
     copy_path_to_dir, move_path_to_dir, undo_action, validate_safe_delete_path, DeleteMode,
-    DeleteProvider, DeleteReport, SystemDeleteProvider,
+    DeleteProgress, DeleteProvider, DeleteReport, SystemDeleteProvider,
 };
 pub use editor::EditorDoc;
 pub use format::{

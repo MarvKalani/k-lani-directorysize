@@ -13,6 +13,11 @@ pub(super) struct CleanupCache {
     key: (PathBuf, u64, String),
     rules: Vec<Rule>,
     findings: Vec<Finding>,
+    downloads: Option<
+        std::sync::mpsc::Receiver<std::collections::HashMap<NodeId, cleanup::InstallerReason>>,
+    >,
+    #[cfg(windows)]
+    recycle_bytes: Option<u64>,
     elapsed: Duration,
 }
 
@@ -124,22 +129,57 @@ impl DirectorySizeApp {
             store.generation(),
             rules_key(&self.settings),
         );
-        if self.cleanup_cache.as_ref().is_some_and(|c| c.key == key) {
-            return;
-        }
-        let started = std::time::Instant::now();
-        let rules = rules_from(&self.settings);
         let home = cleanup::user_home();
-        let mut findings = cleanup::find(store, &rules, home.as_deref(), now_secs());
-        if self.settings.hide_managed_cleanup {
-            findings.retain(|f| managed_folder(&store.full_path(f.node)).is_none());
+        let fresh = self.cleanup_cache.as_ref().is_none_or(|c| c.key != key);
+        if fresh {
+            let rules = rules_from(&self.settings);
+            let candidates = cleanup::DownloadCandidates::collect(store, &rules, home.as_deref());
+            let downloads = if candidates.is_empty() {
+                None
+            } else {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(candidates.inspect());
+                });
+                Some(rx)
+            };
+            self.cleanup_cache = Some(CleanupCache {
+                key,
+                rules,
+                findings: Vec::new(),
+                #[cfg(windows)]
+                recycle_bytes: crate::platform::recycle_bin_size(store.root_path()),
+                elapsed: Duration::ZERO,
+                downloads,
+            });
         }
-        self.cleanup_cache = Some(CleanupCache {
-            key,
-            rules,
-            findings,
-            elapsed: started.elapsed(),
-        });
+        let cache = self.cleanup_cache.as_mut().unwrap();
+        let evidence = if let Some(rx) = &cache.downloads {
+            match rx.try_recv() {
+                Ok(results) => results,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Default::default(),
+            }
+        } else if fresh {
+            Default::default()
+        } else {
+            return;
+        };
+        cache.downloads = None;
+        let started = std::time::Instant::now();
+        cache.findings = cleanup::find_with_downloads(
+            store,
+            &cache.rules,
+            home.as_deref(),
+            now_secs(),
+            evidence,
+        );
+        if self.settings.hide_managed_cleanup {
+            cache
+                .findings
+                .retain(|f| managed_folder(&store.full_path(f.node)).is_none());
+        }
+        cache.elapsed = started.elapsed();
     }
 
     pub(super) fn show_cleanup_view(&mut self, ui: &mut egui::Ui) {
@@ -163,14 +203,36 @@ impl DirectorySizeApp {
         let Some(store) = self.vm.store() else {
             return;
         };
+        if cache.downloads.is_some() {
+            ui.label(t(
+                de,
+                "Installationspakete werden geprüft …",
+                "Checking installer packages…",
+            ));
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            return;
+        }
         let now = now_secs();
         let min_age = self.cleanup_min_age as i64;
         let visible: Vec<&Finding> = cache
             .findings
             .iter()
-            .filter(|f| f.age_days(now) >= min_age)
+            .filter(|f| {
+                if cache.rules[f.rule].id == "trash" {
+                    min_age == 0
+                } else {
+                    f.age_days(now) >= min_age
+                }
+            })
             .collect();
-        let total: u64 = visible.iter().map(|f| f.bytes).sum();
+        #[cfg(windows)]
+        let recycle_bytes = cache.recycle_bytes.filter(|bytes| {
+            *bytes > 0 && min_age == 0 && cache.rules.iter().any(|r| r.id == "trash")
+        });
+        #[cfg(not(windows))]
+        let recycle_bytes: Option<u64> = None;
+        let total: u64 = visible.iter().map(|f| f.bytes).sum::<u64>() + recycle_bytes.unwrap_or(0);
+        let count = visible.len() + usize::from(recycle_bytes.is_some());
 
         // Gruppen nach Regel-Kennung, in Reihenfolge der Kategorie, darin nach Größe.
         let mut groups: Vec<(String, Category, usize, Vec<&Finding>)> = Vec::new();
@@ -206,7 +268,7 @@ impl DirectorySizeApp {
             ui.label(
                 RichText::new(format!(
                     "{} {} · {}",
-                    visible.len(),
+                    count,
                     t(de, "Vorschläge", "suggestions"),
                     fmt(total)
                 ))
@@ -254,7 +316,15 @@ impl DirectorySizeApp {
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if groups.is_empty() {
+                if let Some(bytes) = recycle_bytes {
+                    ui.horizontal(|ui|{
+                        ui.label(format!("{} · {}",t(de,"Systempapierkorb","System Recycle Bin"), fmt(bytes)));
+                        if ui.button(t(de,"Papierkorb öffnen","Open Recycle Bin")).clicked() {
+                            if let Err(e)=crate::platform::open_system_trash() {self.status_toast=Some((e,true));}
+                        }
+                    });
+                }
+                if count == 0 {
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(t(
@@ -268,6 +338,16 @@ impl DirectorySizeApp {
                 }
                 for (gid, cat, ri, items) in &groups {
                     let rule = &cache.rules[*ri];
+                    // Leave disposal and recovery of trashed files to the system trash UI.
+                    if gid == "trash" {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{} · {}", rule.label(de), fmt(items.iter().map(|f| f.bytes).sum())));
+                            if ui.button(t(de, "Papierkorb öffnen", "Open Trash")).clicked() {
+                                if let Err(e) = crate::platform::open_system_trash() { self.status_toast = Some((e, true)); }
+                            }
+                        });
+                        continue;
+                    }
                     let group_bytes: u64 = items.iter().map(|f| f.bytes).sum();
                     let ids: Vec<NodeId> = items.iter().map(|f| f.node).collect();
                     let marks: Vec<BasketMark> = ids
@@ -382,6 +462,9 @@ impl DirectorySizeApp {
                                         reveal = Some(f.node);
                                     }
                                 });
+                                if let Some(reason) = &f.installer_reason {
+                                    ui.label(RichText::new(reason.label(de)).size(12.0).color(pal.text_secondary));
+                                }
                             }
                         });
                     ui.add_space(8.0);
@@ -434,18 +517,34 @@ impl DirectorySizeApp {
                 changed = true;
                 if self.settings.hide_managed_cleanup { self.basket.retain(|e| managed_folder(&e.path).is_none()); }
             }
-            for (id, label) in cleanup::builtin_rule_ids(de) {
-                let mut on = !self.settings.cleanup_disabled.contains(&id);
-                if ui.checkbox(&mut on, label).changed() {
+            let rules = cleanup::builtin_rules();
+            let mut shown = HashSet::new();
+            let (developer, general): (Vec<_>, Vec<_>) = rules
+                .iter()
+                .filter(|r| shown.insert(r.id.as_str()))
+                .partition(|r| {
+                    matches!(r.category, Category::Build | Category::Dependencies)
+                        || r.id == "package-caches"
+                });
+            let mut checkbox = |ui: &mut egui::Ui, rule: &Rule| {
+                let mut on = !self.settings.cleanup_disabled.contains(&rule.id);
+                if ui.checkbox(&mut on, rule.label(de)).changed() {
                     if on {
-                        self.settings.cleanup_disabled.retain(|d| d != &id);
+                        self.settings.cleanup_disabled.retain(|d| d != &rule.id);
                     } else {
-                        self.settings.cleanup_disabled.push(id);
+                        self.settings.cleanup_disabled.push(rule.id.clone());
                     }
                     changed = true;
                 }
+            };
+            for rule in general {
+                checkbox(ui, rule);
             }
-
+            ui.collapsing(t(de, "Entwicklerregeln", "Developer rules"), |ui| {
+                for rule in developer {
+                    checkbox(ui, rule);
+                }
+            });
             ui.add_space(8.0);
             ui.label(RichText::new(t(de, "Eigene Regeln", "Your rules")).strong());
             ui.label(

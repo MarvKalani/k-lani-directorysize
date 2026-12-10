@@ -57,6 +57,7 @@ impl DirectorySizeApp {
             self.status_toast = Some((error, true));
             return;
         }
+        self.cleanup_cache = None;
         self.analysis = Default::default();
         let options = self.scan_options();
         self.analysis.scan_excludes =
@@ -359,6 +360,7 @@ impl DirectorySizeApp {
     /// Klick auf eine Top-Datei: ihren Ordner in den Details öffnen, die Datei auswählen und
     /// mittig zeigen. Zurück führt wieder zu den Top-Dateien an dieselbe Stelle.
     pub(super) fn reveal_from_top_files(&mut self, fid: NodeId) {
+        self.right_active = false;
         self.top_sel = Some(fid);
         let from = self.current_location();
         let Some(parent) = self
@@ -400,6 +402,14 @@ impl DirectorySizeApp {
             .collect()
     }
 
+    pub(super) fn returning_to_top_files(&self) -> bool {
+        self.main_view == MainView::Details
+            && self
+                .history
+                .back_target()
+                .is_some_and(|p| p.view == MainView::TopFiles)
+    }
+
     /// Zurück (`forward = false`) bzw. Vor im linken Panel; liegt das Ziel außerhalb
     /// des aktuellen Scans (z. B. nach einem Laufwerkswechsel), wird es neu eingelesen.
     pub(super) fn history_step(&mut self, forward: bool) {
@@ -422,26 +432,28 @@ impl DirectorySizeApp {
                 .filter(|&id| s.get(id).is_some_and(|n| n.is_dir() && !n.is_deleted()))
         });
         match in_tree {
-            Some(id) => {
-                self.navigate_to_dir(id, false);
-                self.main_view = target.view;
-                self.kbd_scroll = false;
-                self.center_selected = false;
-                // Nur die Listen merken sich Auswahl und Scrollposition.
-                self.view_restore = matches!(target.view, MainView::Details | MainView::TopFiles)
-                    .then(|| ViewRestore {
-                        view: target.view,
-                        selected: target.selected.clone(),
-                        row: target.row,
-                        scroll: target.scroll,
-                    });
-            }
+            Some(id) => self.restore_location(id, target),
             None => {
                 // Frühere Wurzel neu einlesen und danach in den Ordner von damals springen.
                 self.start_scan_with(target.scan_root(), false);
-                self.pending_nav = Some(target.dir);
+                self.pending_nav = Some(target);
             }
         }
+    }
+
+    pub(super) fn restore_location(&mut self, id: NodeId, target: NavPoint) {
+        self.navigate_to_dir(id, false);
+        self.main_view = target.view;
+        self.kbd_scroll = false;
+        self.center_selected = false;
+        // Nur die Listen merken sich Auswahl und Scrollposition.
+        self.view_restore =
+            matches!(target.view, MainView::Details | MainView::TopFiles).then(|| ViewRestore {
+                view: target.view,
+                selected: target.selected.clone(),
+                row: target.row,
+                scroll: target.scroll,
+            });
     }
 
     /// Zurück/Vor für das Panel unter der Maus bzw. das aktive Panel.
@@ -641,76 +653,7 @@ impl DirectorySizeApp {
         if self.block_while_live_scan() {
             return;
         }
-        let tr = self.settings.lang.strings();
-        let deduped = match self.vm.store() {
-            Some(store) => store.dedup_selection(&ids),
-            None => Vec::new(),
-        };
-        if deduped.is_empty() {
-            self.status_toast = Some((tr.err_root_delete.into(), true));
-            return;
-        }
-        let mut ok_count = 0usize;
-        let mut total_freed = 0u64;
-        let mut total_removed = 0u32;
-        let mut total_os = Duration::ZERO;
-        let mut total_tree = Duration::ZERO;
-        let mut last_err = None;
-
-        for id in deduped {
-            match self.vm.dispatch(Command::DeleteNode {
-                id,
-                mode: DeleteMode::Trash,
-            }) {
-                Ok(CommandOutcome::Deleted {
-                    delta,
-                    os_elapsed,
-                    tree_elapsed,
-                    ..
-                }) => {
-                    ok_count += 1;
-                    total_freed = total_freed.saturating_add(delta.freed_allocated);
-                    total_removed = total_removed.saturating_add(delta.removed_nodes);
-                    total_os += os_elapsed;
-                    total_tree += tree_elapsed;
-                }
-                Ok(_) => {}
-                Err(e) => last_err = Some(e),
-            }
-        }
-
-        self.multi_selected.clear();
-        self.ensure_valid_nav_dir();
-        self.mount_refresh.request();
-        self.log_dirty = true;
-        self.refresh_secondary_if_open();
-
-        if ok_count > 0 {
-            let freed = self.fmt_size(total_freed);
-            let size_label = if platform::MAC_APP_STORE {
-                String::new()
-            } else {
-                format!(" {}", tr.toast_freed)
-            };
-            let prefix = if ok_count > 1 {
-                format!("{} ({ok_count}×)", tr.toast_trashed)
-            } else {
-                tr.toast_trashed.to_string()
-            };
-            let mut msg = format!(
-                "{prefix}: {freed}{size_label} ({total_removed} {}) • OS {:.1} ms, {} {:.1} µs",
-                tr.toast_entries,
-                total_os.as_secs_f64() * 1000.0,
-                tr.toast_tree_delta,
-                total_tree.as_secs_f64() * 1_000_000.0,
-            );
-            if let Some(e) = last_err {
-                msg.push_str(&format!(" • {e}"));
-            }
-            self.status_toast = Some((msg, false));
-        } else if let Some(e) = last_err {
-            self.status_toast = Some((e, true));
-        }
+        self.queue_delete_nodes(&ids, DeleteMode::Trash, false);
     }
 
     pub(super) fn ask_permanent_delete(&mut self, id: NodeId) {
@@ -772,153 +715,12 @@ impl DirectorySizeApp {
         });
     }
 
-    pub(super) fn confirm_permanent_delete_right(&mut self, ids: Vec<NodeId>) {
-        let tr = self.settings.lang.strings();
-        let opts = self.scan_options();
-        let lang = self.settings.lang;
-        let unit_style = self.settings.size_unit_style;
-        let Some(sp) = self.secondary_pane.as_mut() else {
-            return;
-        };
-        let src_dir = sp.current_dir_path();
-        let anchor = sp.cursor_anchor();
-        let (mut ok, mut freed, mut last_err) = (0usize, 0u64, None);
-        for id in ids {
-            match sp.vm.dispatch(Command::DeleteNode {
-                id,
-                mode: DeleteMode::Permanent,
-            }) {
-                Ok(CommandOutcome::Deleted { delta, .. }) => {
-                    ok += 1;
-                    freed = freed.saturating_add(delta.freed_allocated);
-                }
-                Ok(_) => {}
-                Err(e) => last_err = Some(e),
-            }
-        }
-        sp.marked.clear();
-        sp.refresh_current(&opts);
-        sp.restore_cursor(anchor);
-        self.refresh_main_for_paths(&[src_dir]);
-        self.mount_refresh.request();
-        self.log_dirty = true;
-        if ok > 0 && last_err.is_none() {
-            self.deletion_celebration = Some((std::time::Instant::now(), ok));
-        }
-        self.status_toast = Some(if ok > 0 {
-            let mut msg = format!(
-                "{} ({ok}×): {} {}",
-                tr.toast_deleted,
-                format_size_locale(freed, unit_style, lang),
-                tr.toast_freed
-            );
-            if let Some(e) = &last_err {
-                msg.push_str(&format!(" • {e}"));
-            }
-            (msg, false)
-        } else {
-            (last_err.unwrap_or_default(), true)
-        });
-    }
-
     pub(super) fn confirm_permanent_delete(&mut self) {
         if self.block_while_live_scan() {
             return;
         }
-        let tr = self.settings.lang.strings();
-        let Some(pending) = self.pending_perm_delete.take() else {
-            return;
-        };
-        let store = if pending.right {
-            self.secondary_pane.as_ref().and_then(|sp| sp.vm.store())
-        } else {
-            self.vm.store()
-        };
-        let Some(ids) = store.and_then(|s| {
-            pending
-                .paths
-                .iter()
-                .map(|p| s.find_node_by_path(p).filter(|id| *id != NodeId::ROOT))
-                .collect::<Option<Vec<_>>>()
-        }) else {
-            self.status_toast = Some((
-                self.settings
-                    .lang
-                    .text(
-                        "Auswahl hat sich geändert. Bitte erneut prüfen.",
-                        "Selection changed. Please review it again.",
-                    )
-                    .into(),
-                true,
-            ));
-            return;
-        };
-        if pending.right {
-            self.confirm_permanent_delete_right(ids);
-            return;
-        }
-        let started = std::time::Instant::now();
-        let mut ok_count = 0usize;
-        let mut total_freed = 0u64;
-        let mut total_removed = 0u32;
-        let mut total_os = Duration::ZERO;
-        let mut total_tree = Duration::ZERO;
-        let mut last_err = None;
-
-        for id in ids {
-            match self.vm.dispatch(Command::DeleteNode {
-                id,
-                mode: DeleteMode::Permanent,
-            }) {
-                Ok(CommandOutcome::Deleted {
-                    delta,
-                    os_elapsed,
-                    tree_elapsed,
-                    ..
-                }) => {
-                    ok_count += 1;
-                    total_freed = total_freed.saturating_add(delta.freed_allocated);
-                    total_removed = total_removed.saturating_add(delta.removed_nodes);
-                    total_os += os_elapsed;
-                    total_tree += tree_elapsed;
-                }
-                Ok(_) => {}
-                Err(e) => last_err = Some(e),
-            }
-        }
-
-        self.multi_selected.clear();
-        self.ensure_valid_nav_dir();
-        self.mount_refresh.request();
-        self.log_dirty = true;
-        self.refresh_secondary_if_open();
-
-        if ok_count > 0 && last_err.is_none() {
-            self.deletion_celebration = Some((std::time::Instant::now(), ok_count));
-        }
-        if ok_count > 0 {
-            let freed = self.fmt_size(total_freed);
-            let prefix = if ok_count > 1 {
-                format!("{} ({ok_count}×)", tr.toast_deleted)
-            } else {
-                tr.toast_deleted.to_string()
-            };
-            let mut msg = format!(
-                "{prefix}: {freed} {} ({total_removed} {}) • OS {:.1} ms, {} {:.1} µs, {} {:.1} ms",
-                tr.toast_freed,
-                tr.toast_entries,
-                total_os.as_secs_f64() * 1000.0,
-                tr.toast_tree_delta,
-                total_tree.as_secs_f64() * 1_000_000.0,
-                tr.drv_total,
-                started.elapsed().as_secs_f64() * 1000.0,
-            );
-            if let Some(e) = last_err {
-                msg.push_str(&format!(" • {e}"));
-            }
-            self.status_toast = Some((msg, false));
-        } else if let Some(e) = last_err {
-            self.status_toast = Some((e, true));
+        if let Some(pending) = self.pending_perm_delete.take() {
+            self.queue_delete_paths(pending.paths, DeleteMode::Permanent, pending.right);
         }
     }
 
@@ -2162,55 +1964,7 @@ impl DirectorySizeApp {
                 });
             }
             SecondaryOp::Trash(ids) => {
-                let ids: Vec<NodeId> = sp
-                    .vm
-                    .store()
-                    .map(|s| s.dedup_selection(&ids))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|&id| id != NodeId::ROOT)
-                    .collect();
-                if ids.is_empty() {
-                    self.status_toast = Some((tr.err_root_delete.into(), true));
-                    return;
-                }
-                let (mut ok, mut freed, mut last_err) = (0usize, 0u64, None);
-                for id in ids {
-                    match sp.vm.dispatch(Command::DeleteNode {
-                        id,
-                        mode: DeleteMode::Trash,
-                    }) {
-                        Ok(CommandOutcome::Deleted { delta, .. }) => {
-                            ok += 1;
-                            freed = freed.saturating_add(delta.freed_allocated);
-                        }
-                        Ok(_) => {}
-                        Err(e) => last_err = Some(e),
-                    }
-                }
-                sp.marked.clear();
-                sp.refresh_current(&opts);
-                sp.restore_cursor(prev_cursor);
-                self.refresh_main_for_paths(&[src_dir]);
-                self.mount_refresh.request();
-                self.log_dirty = true;
-                self.status_toast = Some(if ok > 0 {
-                    (
-                        format!(
-                            "{} ({ok}×): {}{}",
-                            tr.toast_trashed,
-                            format_size_locale(freed, unit_style, lang),
-                            if platform::MAC_APP_STORE {
-                                String::new()
-                            } else {
-                                format!(" {}", tr.toast_freed)
-                            }
-                        ),
-                        false,
-                    )
-                } else {
-                    (last_err.unwrap_or_default(), true)
-                });
+                self.queue_delete_nodes(&ids, DeleteMode::Trash, true);
             }
             SecondaryOp::CopyToLeft(ids) | SecondaryOp::MoveToLeft(ids) if src_dir == left_dir => {
                 let _ = ids;

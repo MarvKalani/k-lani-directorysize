@@ -60,6 +60,10 @@ impl<T: PartialEq> NavHistory<T> {
         None
     }
 
+    pub fn back_target(&self) -> Option<&T> {
+        self.back.last()
+    }
+
     pub fn can_back(&self) -> bool {
         !self.back.is_empty()
     }

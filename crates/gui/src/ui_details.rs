@@ -1840,7 +1840,7 @@ pub(super) fn verdict_color(v: dirsize_core::explain::Verdict) -> Color32 {
     use dirsize_core::explain::Verdict;
     match v {
         Verdict::CanGo => Color32::from_rgb(34, 197, 94),
-        Verdict::UseTool => Color32::from_rgb(245, 158, 11),
+        Verdict::Review | Verdict::UseTool => Color32::from_rgb(245, 158, 11),
         Verdict::Keep => Color32::from_rgb(96, 165, 250),
     }
 }

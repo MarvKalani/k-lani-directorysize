@@ -411,6 +411,7 @@ dependencies = [
 name = "dirsize-core"
 version = "0.1.2612094"
 dependencies = [
+ "rustix 1.1.6",
  "zstd",
 ]
 

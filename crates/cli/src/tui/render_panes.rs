@@ -1052,7 +1052,10 @@ pub(super) fn draw_bottom_chrome(
                 };
             let suffix_color = match explanation.as_ref().map(|e| e.verdict) {
                 Some(dirsize_core::explain::Verdict::CanGo) => "\x1b[38;2;34;197;94m",
-                Some(dirsize_core::explain::Verdict::UseTool) => "\x1b[38;2;245;158;11m",
+                Some(
+                    dirsize_core::explain::Verdict::Review
+                    | dirsize_core::explain::Verdict::UseTool,
+                ) => "\x1b[38;2;245;158;11m",
                 Some(dirsize_core::explain::Verdict::Keep) => "\x1b[38;2;96;165;250m",
                 None => "\x1b[38;2;52;211;153m",
             };

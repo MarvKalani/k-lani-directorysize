@@ -18,6 +18,7 @@ mod ui_analysis;
 mod ui_basket;
 mod ui_chrome;
 mod ui_cleanup;
+mod ui_delete;
 mod ui_details;
 mod ui_editor;
 mod ui_excludes;
@@ -190,7 +191,7 @@ struct TabState {
     nav_dir: NodeId,
     history: NavHistory<NavPoint>,
     path_input: String,
-    pending_nav: Option<PathBuf>,
+    pending_nav: Option<NavPoint>,
 }
 
 enum GuiPromptKind {
@@ -229,6 +230,7 @@ struct GuiSearchModal {
 }
 
 struct DirectorySizeApp {
+    photo_batch: Option<ui_similar::Batch>,
     analysis: ui_analysis::Analysis,
     export_columns: Vec<dirsize_core::report::Column>,
     preset_path: String,
@@ -255,7 +257,7 @@ struct DirectorySizeApp {
     /// Fläche des rechten Panels im letzten Frame (Maus-Zurück/Vor wirkt auf das Panel darunter).
     sec_pane_rect: Option<Rect>,
     /// Nach Zurück/Vor über einen Neu-Scan: in diesen Ordner navigieren, sobald der Scan fertig ist.
-    pending_nav: Option<PathBuf>,
+    pending_nav: Option<NavPoint>,
     /// Tabs: `None` markiert den aktiven Tab, dessen Zustand in den App-Feldern steht.
     tabs: Vec<Option<TabState>>,
     active_tab: usize,
@@ -306,6 +308,8 @@ struct DirectorySizeApp {
     new_target_path: String,
     status_toast: Option<(String, bool)>,
     pending_perm_delete: Option<PendingPermanentDelete>,
+    queued_delete: Option<ui_delete::Request>,
+    delete_job: Option<ui_delete::Job>,
     theme_applied: Option<bool>,
     palette: Palette,
     iouring_supported: bool,
@@ -365,6 +369,7 @@ impl DirectorySizeApp {
         };
 
         let mut app = Self {
+            photo_batch: None,
             analysis: Default::default(),
             export_columns: dirsize_core::report::Column::ALL.to_vec(),
             preset_path: String::new(),
@@ -427,6 +432,8 @@ impl DirectorySizeApp {
             new_target_path: String::new(),
             status_toast: None,
             pending_perm_delete: None,
+            queued_delete: None,
+            delete_job: None,
             theme_applied: None,
             palette: Palette::DARK,
             iouring_supported: io_uring_available(),
@@ -515,9 +522,13 @@ impl DirectorySizeApp {
                         self.nav_dir = NodeId::ROOT;
                     }
                     self.mount_refresh.request();
-                    if let Some(dir) = self.pending_nav.take() {
-                        if let Some(id) = self.vm.store().and_then(|s| s.find_node_by_path(&dir)) {
-                            self.navigate_to_dir(id, false);
+                    if let Some(target) = self.pending_nav.take() {
+                        if let Some(id) = self
+                            .vm
+                            .store()
+                            .and_then(|s| s.find_node_by_path(&target.dir))
+                        {
+                            self.restore_location(id, target);
                         }
                     }
                     if std::mem::take(&mut self.pending_start_split) && !self.dual_pane {
@@ -586,13 +597,7 @@ impl DirectorySizeApp {
                     } else {
                         self.ensure_valid_nav_dir();
                     }
-                    // Back/forward into a folder of this scan: go there as soon as it shows up.
-                    if let Some(dir) = self.pending_nav.clone() {
-                        if let Some(id) = self.vm.store().and_then(|s| s.find_node_by_path(&dir)) {
-                            self.pending_nav = None;
-                            self.navigate_to_dir(id, false);
-                        }
-                    }
+                    // Restore history after the final scan, when all Top 100 rows exist.
                 }
                 Ok(_) => {}
                 Err(e) => {
@@ -1036,7 +1041,11 @@ impl DirectorySizeApp {
         }
 
         if backsp {
-            self.navigate_up();
+            if self.returning_to_top_files() {
+                self.history_step(false);
+            } else {
+                self.navigate_up();
+            }
             return;
         }
 
@@ -1310,6 +1319,13 @@ impl eframe::App for DirectorySizeApp {
     /// In der Split-Ansicht gehört Tab dem Panelwechsel (wie im MC). Das Event wird hier vor
     /// egui entfernt, sonst gibt egui den Fokus zusätzlich an das erste Textfeld weiter.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.analysis.similar.is_open()
+            || self.delete_job.is_some()
+            || self.queued_delete.is_some()
+            || self.photo_batch.is_some()
+        {
+            return;
+        }
         // Im Pfadfeld gehört Tab der Ordner-Vervollständigung.
         if ctx.memory(|m| m.focused()) == Some(path_field_id()) {
             let mut pressed = false;
@@ -1366,10 +1382,32 @@ impl eframe::App for DirectorySizeApp {
             self.theme_applied = Some(self.settings.dark_mode);
         }
 
+        if self.show_delete_job(ui) {
+            return;
+        }
         self.poll_jobs(&ctx);
         self.poll_update(&ctx);
         if let Some(z) = zoom::handle_input(&ctx, self.settings.ui_zoom, &mut self.zoom_wheel_acc) {
             self.set_ui_zoom(&ctx, z);
+        }
+        self.poll_photo_batch(&ctx);
+        if let Some(batch) = &self.photo_batch {
+            let lang = self.settings.lang;
+            let title = if batch.action == dirsize_analysis::duplicates::Action::Hardlink {
+                lang.text("Hardlinks erstellen", "Creating hard links")
+            } else {
+                lang.text(
+                    "Kopien in den Papierkorb verschieben",
+                    "Moving copies to trash",
+                )
+            };
+            batch
+                .progress
+                .dialog(&ctx, lang, title, false, batch.total as u64);
+            return;
+        }
+        if self.photo_workspace(ui) {
+            return;
         }
         self.handle_shortcuts(&ctx);
         self.handle_mouse_history(&ctx);

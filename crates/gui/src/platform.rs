@@ -127,6 +127,20 @@ fn open_path_with_system_command(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("Externes Öffnen fehlgeschlagen: {e}"))
 }
 
+pub fn open_system_trash() -> Result<(), String> {
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let command = ("xdg-open", "trash:///");
+    #[cfg(target_os = "macos")]
+    let command = ("/usr/bin/open", "trash://");
+    #[cfg(windows)]
+    let command = ("explorer.exe", "shell:RecycleBinFolder");
+    Command::new(command.0)
+        .arg(command.1)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// Öffnet eine (fest verdrahtete) https-URL im Standardbrowser – ohne `webbrowser`-Crate,
 /// da eframe hier mit `default-features = false` (ohne „links“) gebaut wird.
 pub fn open_url(url: &str) -> Result<(), String> {
@@ -451,4 +465,28 @@ mod tests {
             "file:///home/a%20b/Lied%2C%20Teil%201%20%28%C3%A4%29.mp3"
         );
     }
+}
+
+/// Windows exposes the current user's recycle bin through the shell, per volume.
+#[cfg(windows)]
+pub fn recycle_bin_size(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[repr(C, packed)]
+    struct Info {
+        size: u32,
+        bytes: i64,
+        items: i64,
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHQueryRecycleBinW(root: *const u16, info: *mut Info) -> i32;
+    }
+    let root = path.ancestors().last()?;
+    let wide: Vec<_> = root.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut info = Info {
+        size: std::mem::size_of::<Info>() as u32,
+        bytes: 0,
+        items: 0,
+    };
+    (unsafe { SHQueryRecycleBinW(wide.as_ptr(), &mut info) } == 0).then(|| info.bytes.max(0) as u64)
 }

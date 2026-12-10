@@ -341,7 +341,7 @@ impl PaneState {
             cleanup_cache: Vec::new(),
             cleanup_ids: Vec::new(),
             cleanup_gen: None,
-            cleanup_rules: dirsize_core::cleanup::builtin_rules(),
+            cleanup_rules: dirsize_core::cleanup::configured_rules(),
             ext_cache: Vec::new(),
             cache_gen: 0,
         };
@@ -402,9 +402,27 @@ impl PaneState {
             return None;
         }
         let store = self.vm.store()?;
-        let rules = dirsize_core::cleanup::builtin_rules();
+        if let Some((finding, reason)) = self
+            .cleanup_cache
+            .iter()
+            .find(|f| f.node == id)
+            .and_then(|f| f.installer_reason.as_ref().map(|r| (f, r)))
+        {
+            let de = lang == Lang::De;
+            return Some(dirsize_core::explain::Explanation {
+                what: reason.label(de),
+                how: self.cleanup_rules[finding.rule].warning(de).to_string(),
+                verdict: dirsize_core::explain::Verdict::Review,
+            });
+        }
         let home = dirsize_core::cleanup::user_home();
-        dirsize_core::explain::explain(store, id, &rules, home.as_deref(), lang == Lang::De)
+        dirsize_core::explain::explain(
+            store,
+            id,
+            &self.cleanup_rules,
+            home.as_deref(),
+            lang == Lang::De,
+        )
     }
 
     /// Lines of the "E" view: "Where is the rest?" for whole-drive scans, then skipped paths.

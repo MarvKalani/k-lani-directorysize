@@ -12,6 +12,7 @@ use std::path::Path;
 /// Can it go?
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
+    Review,
     /// Can be deleted; it is created again when needed.
     CanGo,
     /// Do not delete by hand; the owning tool frees the space.
@@ -23,6 +24,8 @@ pub enum Verdict {
 impl Verdict {
     pub fn label(self, de: bool) -> &'static str {
         match (self, de) {
+            (Self::Review, true) => "Vor dem Löschen prüfen",
+            (Self::Review, false) => "Review before removing",
             (Self::CanGo, true) => "Kann weg",
             (Self::CanGo, false) => "Can go",
             (Self::UseTool, true) => "Nur mit dem passenden Werkzeug",

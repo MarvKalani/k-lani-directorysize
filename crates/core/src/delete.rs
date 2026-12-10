@@ -18,9 +18,29 @@ pub struct DeleteReport {
     pub trash_destination: Option<PathBuf>,
 }
 
+#[cfg(any(unix, windows))]
+mod observed;
+
+/// Called on the worker thread. Returning an error from `before` leaves the next entry untouched.
+pub trait DeleteProgress {
+    fn before(&mut self, path: &Path) -> Result<(), CoreError>;
+    fn removed(&mut self);
+}
+
 /// Austauschbares Trait für OS-Löschstrategien (XDG-Trash + Partitions-Trash, Win32, macOS, Mock).
 pub trait DeleteProvider: Send + Sync {
     fn delete(&self, path: &Path, mode: DeleteMode) -> Result<DeleteReport, CoreError>;
+    fn delete_observed(
+        &self,
+        path: &Path,
+        mode: DeleteMode,
+        progress: &mut dyn DeleteProgress,
+    ) -> Result<DeleteReport, CoreError> {
+        progress.before(path)?;
+        let result = self.delete(path, mode)?;
+        progress.removed();
+        Ok(result)
+    }
 }
 
 /// Sicherheitsprüfung: verhindert katastrophales Löschen von `/`, leeren Pfaden oder Laufwerks-Wurzeln.
@@ -135,6 +155,23 @@ impl DeleteProvider for SystemDeleteProvider {
                 })
             }
         }
+    }
+    fn delete_observed(
+        &self,
+        path: &Path,
+        mode: DeleteMode,
+        progress: &mut dyn DeleteProgress,
+    ) -> Result<DeleteReport, CoreError> {
+        validate_safe_delete_path(path)?;
+        #[cfg(any(unix, windows))]
+        if mode == DeleteMode::Permanent {
+            observed::remove(path, progress)?;
+            return Ok(DeleteReport::default());
+        }
+        progress.before(path)?;
+        let result = self.delete(path, mode)?;
+        progress.removed();
+        Ok(result)
     }
 }
 
