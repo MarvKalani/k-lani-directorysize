@@ -1,9 +1,10 @@
 //! MCP server (Model Context Protocol, stdio transport): `k-dirsize mcp [--allow-trash]`.
 //!
 //! JSON-RPC 2.0, one message per line on stdin/stdout. stdout carries protocol messages only;
-//! diagnostics go to stderr. All tools are read-only, except `move_to_trash`, which is only
-//! offered when the server was started with `--allow-trash`. Permanent deletion is never offered.
+//! diagnostics go to stderr. Mutations require explicit startup flags.
 //! Output is always English and sizes come as raw bytes plus a human-readable string.
+
+mod cleanup;
 
 use crate::json::{self, Json};
 use dirsize_core::{
@@ -53,6 +54,8 @@ struct CachedScan {
 
 struct Server {
     allow_trash: bool,
+    allow_empty_trash: bool,
+    cleanup_plans: cleanup::Plans,
     /// Optional allowlist of canonical root directories (`--root <DIR>`, repeatable).
     /// When non-empty, all path-based tools (and `move_to_trash`) are restricted to these trees.
     allowed_roots: Vec<PathBuf>,
@@ -99,11 +102,13 @@ fn read_bounded_line<R: BufRead>(
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut allow_trash = false;
+    let mut allow_empty_trash = false;
     let mut allowed_roots = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--allow-trash" => allow_trash = true,
+            "--allow-empty-trash" => allow_empty_trash = true,
             "--root" => {
                 i += 1;
                 let Some(raw) = args.get(i) else {
@@ -125,6 +130,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     ActionLog::set_persistent(dirsize_core::audit_log_enabled_from_config());
     let mut server = Server {
         allow_trash,
+        allow_empty_trash,
+        cleanup_plans: Default::default(),
         allowed_roots,
         cache: Vec::new(),
         tick: 0,
@@ -327,7 +334,8 @@ impl Server {
             "largest_files" => self.largest_files(args),
             "file_types" => self.file_types(args),
             "find_entries" => self.find_entries(args),
-            "action_log" => action_log(args),
+            "action_log" => action_log(args, &self.allowed_roots),
+            "cleanup" => self.cleanup(args),
             "move_to_trash" => self.move_to_trash(args),
             _ => Err(format!("Unknown tool: {name}")),
         }))
@@ -539,6 +547,10 @@ impl Server {
                 read_only(),
             ),
         ];
+        tools.push(cleanup::definition(
+            self.allow_trash,
+            self.allow_empty_trash,
+        ));
         if self.allow_trash {
             tools.push(tool(
                 "move_to_trash",
@@ -1011,25 +1023,32 @@ fn space_check_json(check: &dirsize_core::hidden_space::SpaceCheck) -> Json {
     ])
 }
 
-fn action_log(args: &Json) -> ToolResult {
+fn action_log(args: &Json, roots: &[PathBuf]) -> ToolResult {
     let limit = arg_limit(args, "limit", 20, 200)?;
-    let entries: Vec<Json> = ActionLog::read_recent(limit)
-        .into_iter()
-        .map(|e| {
-            let mut pairs = vec![
-                ("time", Json::Str(e.timestamp)),
-                ("action", Json::str(e.kind.as_str().to_ascii_lowercase())),
-                ("bytes", Json::from(e.bytes)),
-                ("size_human", Json::Str(format_bytes_iec(e.bytes))),
-                ("items", Json::from(e.items)),
-                ("source", path_json(&e.source)),
-            ];
-            if let Some(d) = e.destination {
-                pairs.push(("destination", path_json(&d)));
-            }
-            Json::obj(pairs)
-        })
-        .collect();
+    let visible = |p: &Path| {
+        roots.is_empty()
+            || roots.iter().any(|r| p.starts_with(r))
+                && !p.components().any(|c| c == std::path::Component::ParentDir)
+    };
+    let entries: Vec<Json> = ActionLog::read_recent_matching(limit, |e| {
+        visible(&e.source) && e.destination.as_deref().is_none_or(visible)
+    })
+    .into_iter()
+    .map(|e| {
+        let mut pairs = vec![
+            ("time", Json::Str(e.timestamp)),
+            ("action", Json::str(e.kind.as_str().to_ascii_lowercase())),
+            ("bytes", Json::from(e.bytes)),
+            ("size_human", Json::Str(format_bytes_iec(e.bytes))),
+            ("items", Json::from(e.items)),
+            ("source", path_json(&e.source)),
+        ];
+        if let Some(d) = e.destination {
+            pairs.push(("destination", path_json(&d)));
+        }
+        Json::obj(pairs)
+    })
+    .collect();
     Ok(Json::obj(vec![
         ("saved_to_disk", Json::Bool(ActionLog::is_persistent())),
         ("entries", Json::Arr(entries)),
@@ -1167,6 +1186,10 @@ fn is_sensitive_user_path(path: &Path) -> bool {
     let Some(home) = home_dir().and_then(|h| h.canonicalize().ok()) else {
         return false;
     };
+    sensitive_location(path, &home)
+}
+
+fn sensitive_location(path: &Path, home: &Path) -> bool {
     if path == home {
         return true;
     }
@@ -1277,6 +1300,8 @@ mod tests {
     fn server() -> Server {
         Server {
             allow_trash: false,
+            allow_empty_trash: false,
+            cleanup_plans: Default::default(),
             allowed_roots: Vec::new(),
             cache: Vec::new(),
             tick: 0,

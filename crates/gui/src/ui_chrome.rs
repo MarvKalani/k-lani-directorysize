@@ -437,6 +437,62 @@ impl DirectorySizeApp {
         });
     }
 
+    pub(super) fn show_scan_navigation(&mut self, ui: &mut egui::Ui) {
+        if self.vm.store().is_none() {
+            return;
+        }
+        let lang = self.settings.lang;
+        let tr = lang.strings();
+        let details = if self.settings.size_tree && !self.dual_pane {
+            lang.text("Größenbaum", "Size tree")
+        } else {
+            tr.tab_details
+        };
+        egui::Panel::top("scan_navigation")
+            .frame(
+                egui::Frame::NONE
+                    .fill(self.palette.bg_panel)
+                    .inner_margin(egui::Margin::symmetric(12, 4)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(lang.text("Ansicht", "View")).color(self.palette.text_muted),
+                    );
+                    for (view, label) in [
+                        (MainView::Details, details),
+                        (MainView::TopFiles, tr.tab_top_files),
+                        (MainView::Extensions, tr.tab_extensions),
+                    ] {
+                        ui.selectable_value(&mut self.main_view, view, label);
+                    }
+                    ui.separator();
+                    ui.label(
+                        RichText::new(lang.text("Werkzeuge", "Tools"))
+                            .color(self.palette.text_muted),
+                    );
+                    ui.selectable_value(&mut self.main_view, MainView::Cleanup, tr.tab_cleanup);
+                    ui.selectable_value(
+                        &mut self.main_view,
+                        MainView::Analysis,
+                        lang.text("Speicheranalyse", "Disk analysis"),
+                    );
+                    if ui
+                        .add_enabled(
+                            !self.vm.is_busy(),
+                            egui::Button::selectable(
+                                false,
+                                lang.text("Fotoanalyse", "Photo analysis"),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.open_photo_comparison(ui.ctx());
+                    }
+                });
+            });
+    }
+
     /// Linke Navigation der klassischen Ansicht:
     /// Oben = Verzeichnisbaum mit Größenbalken (steuert den rechten Bereich),
     /// Unten = Laufwerke-Tabelle (Name | Gesamt | Frei | % Frei).
@@ -1416,7 +1472,7 @@ impl DirectorySizeApp {
         }
     }
 
-    /// Kopfzeile des rechten Bereichs: Zurück/Hoch + Breadcrumbs + Ordner-Summary + Tabs + Aktionen.
+    /// Navigation, Ordnersummen und Aktionen für die aktuelle Auswahl.
     pub(super) fn show_right_header(&mut self, ui: &mut egui::Ui) {
         let pal = self.palette;
         let lang = self.settings.lang;
@@ -1464,18 +1520,19 @@ impl DirectorySizeApp {
             ui.add_space(4.0);
         }
 
-        // Zeile 2: Tabs + Kontext-Aktions-Icons + Filter
-        // Aktions-Icons + Filter; bei schmalem Bereich in eigener Zeile unter den Tabs.
-        let narrow = ui.available_width() < 900.0;
-        let header_actions = |ui: &mut egui::Ui, this: &mut Self| {
+        // Aktionen und Filter für den aktuellen Ordner.
+        if self.main_view == MainView::Analysis {
+            return;
+        }
+        ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let right =
-                    this.dual_pane && this.right_active && this.main_view == MainView::Details;
-                let (vm, filter) = if let Some(sp) = this.secondary_pane.as_mut().filter(|_| right)
+                    self.dual_pane && self.right_active && self.main_view == MainView::Details;
+                let (vm, filter) = if let Some(sp) = self.secondary_pane.as_mut().filter(|_| right)
                 {
                     (&mut sp.vm, &mut sp.filter_input)
                 } else {
-                    (&mut this.vm, &mut this.filter_input)
+                    (&mut self.vm, &mut self.filter_input)
                 };
                 let filter_resp = ui.add(
                     TextEdit::singleline(filter)
@@ -1483,7 +1540,7 @@ impl DirectorySizeApp {
                         .desired_width(135.)
                         .hint_text(tr.filter_hint),
                 );
-                if std::mem::take(&mut this.focus_filter) {
+                if std::mem::take(&mut self.focus_filter) {
                     filter_resp.request_focus();
                 }
                 if filter_resp.changed() {
@@ -1502,7 +1559,7 @@ impl DirectorySizeApp {
                 {
                     ui.ctx()
                         .copy_text(action_path.to_string_lossy().into_owned());
-                    this.status_toast = Some((tr.toast_copied.into(), false));
+                    self.status_toast = Some((tr.toast_copied.into(), false));
                 }
 
                 if icon_only_button(
@@ -1516,11 +1573,11 @@ impl DirectorySizeApp {
                 .clicked()
                 {
                     if let Err(e) = open_in_file_manager(&action_path) {
-                        this.status_toast = Some((e, true));
+                        self.status_toast = Some((e, true));
                     }
                 }
 
-                let batch_targets = this.selected_action_nodes();
+                let batch_targets = self.selected_action_nodes();
                 let can_act = can_delete || !batch_targets.is_empty();
 
                 if icon_only_button(
@@ -1533,8 +1590,8 @@ impl DirectorySizeApp {
                 )
                 .clicked()
                 {
-                    let targets = this.selected_action_nodes();
-                    this.ask_permanent_delete_nodes(targets);
+                    let targets = self.selected_action_nodes();
+                    self.ask_permanent_delete_nodes(targets);
                 }
 
                 if icon_only_button(
@@ -1547,11 +1604,11 @@ impl DirectorySizeApp {
                 )
                 .clicked()
                 {
-                    let targets = this.selected_action_nodes();
-                    this.trigger_trash_nodes(targets);
+                    let targets = self.selected_action_nodes();
+                    self.trigger_trash_nodes(targets);
                 }
 
-                let has_move_target = !this.settings.move_targets.is_empty();
+                let has_move_target = !self.settings.move_targets.is_empty();
                 if icon_only_button(
                     ui,
                     Icon::MoveTo,
@@ -1562,8 +1619,8 @@ impl DirectorySizeApp {
                 )
                 .clicked()
                 {
-                    let targets = this.selected_action_nodes();
-                    this.trigger_move_nodes(targets, None);
+                    let targets = self.selected_action_nodes();
+                    self.trigger_move_nodes(targets, None);
                 }
 
                 if icon_only_button(
@@ -1576,66 +1633,16 @@ impl DirectorySizeApp {
                 )
                 .clicked()
                 {
-                    this.open_preview(action_node);
+                    self.open_preview(action_node);
                 }
 
                 if icon_only_button(ui, Icon::Refresh, pal.accent, pal, true, tr.refresh_tip)
                     .clicked()
                 {
-                    this.trigger_subtree_refresh(action_node);
+                    self.trigger_subtree_refresh(action_node);
                 }
             });
-        };
-        let views = [
-            (MainView::Details, tr.tab_details),
-            (MainView::TopFiles, tr.tab_top_files),
-            (MainView::Extensions, tr.tab_extensions),
-            (MainView::Cleanup, tr.tab_cleanup),
-            (
-                MainView::Analysis,
-                if self.settings.lang == Lang::De {
-                    "Analyse"
-                } else {
-                    "Analysis"
-                },
-            ),
-        ];
-        let compact = ui.available_width() < 530.0;
-        ui.horizontal_wrapped(|ui| {
-            if compact {
-                let current = views
-                    .iter()
-                    .find(|(view, _)| *view == self.main_view)
-                    .map(|(_, label)| *label)
-                    .unwrap_or(tr.tab_details);
-                egui::ComboBox::from_id_salt("analysis-view")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for (view, label) in views {
-                            ui.selectable_value(&mut self.main_view, view, label);
-                        }
-                    });
-            } else {
-                for (view, label) in views {
-                    let label = if tree && view == MainView::Details {
-                        lang.text("Größenbaum", "Size tree")
-                    } else {
-                        label
-                    };
-                    ui.selectable_value(&mut self.main_view, view, label);
-                }
-            }
-            ui.separator();
-            if !narrow && self.main_view != MainView::Analysis {
-                header_actions(ui, self);
-            }
         });
-        if self.main_view == MainView::Analysis {
-            return;
-        }
-        if narrow {
-            ui.horizontal(|ui| header_actions(ui, self));
-        }
 
         if tree {
             ui.separator();

@@ -4,6 +4,10 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+- Das MCP-Tool `cleanup` plant Cargo- und Papierkorbbereinigungen mit kurzen IDs, Listen- oder Baumformat, Seiten und Ein-/Ausschlüssen. Größen werden in ganzen MB ausgegeben. Reguläre Pläne lassen Kandidaten unter 1 MB aus; direktes Papierkorbleeren schließt sie ein. Echte Durchläufe liefern einen wiederabrufbaren Beleg; das Leeren erfordert `--allow-empty-trash`. Das MCP-Aktionsprotokoll berücksichtigt `--root`.
+
+- Die Navigation unter der Scanleiste gruppiert Datenansichten und Werkzeuge. Die Fotoanalyse ist direkt erreichbar und zeigt den untersuchten Ordner.
+
 ## [0.1.2612102] – Einheitliche Commander-Panels und Navigation
 
 - Im Commander sind Verlauf, Pfadzeile und Spaltenköpfe in beiden Panels gleich angeordnet. „Eine Ebene höher“ sitzt direkt am jeweiligen Pfad. Die Aktionsleiste verwendet eine gemeinsame Schaltflächenhöhe und Schriftgröße.

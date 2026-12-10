@@ -1,4 +1,4 @@
-//! Similar photos in the Analysis view: series shots and near-identical pictures.
+//! Photo analysis workspace for byte-identical copies and visually similar photos.
 //! Fingerprints come from `dirsize_analysis::similar`; this file decodes the pictures with the
 //! existing image library. Visual matches can be collected in the basket; byte-identical copies
 //! can be reviewed and moved to trash or replaced with hardlinks.
@@ -265,7 +265,8 @@ impl Similar {
 }
 
 impl DirectorySizeApp {
-    pub(super) fn show_similar_photos(&mut self, ui: &mut egui::Ui, lang: Lang) {
+    pub(super) fn open_photo_comparison(&mut self, ctx: &egui::Context) {
+        self.ensure_valid_nav_dir();
         let Some(store) = self.vm.store() else { return };
         let scope = store.full_path(self.nav_dir);
         let sim = &mut self.analysis.similar;
@@ -277,21 +278,9 @@ impl DirectorySizeApp {
                 ..Default::default()
             };
         }
-        ui.horizontal(|ui| {
-            sim.icon(ui, 24.);
-            ui.heading(lang.text("Fotovergleich", "Photo comparison"));
-        });
-        if ui
-            .add_enabled(
-                !self.vm.is_busy(),
-                egui::Button::new(lang.text("Fotovergleich öffnen", "Open photo comparison")),
-            )
-            .clicked()
-        {
-            sim.open = true;
-            if sim.found.is_none() && sim.search.is_none() {
-                sim.start(store, self.nav_dir, ui.ctx());
-            }
+        sim.open = true;
+        if sim.found.is_none() && sim.search.is_none() {
+            sim.start(store, self.nav_dir, ctx);
         }
     }
 
@@ -381,7 +370,7 @@ impl DirectorySizeApp {
         egui::Panel::top("photo-heading").show(ui, |ui| {
             ui.horizontal(|ui| {
                 sim.icon(ui, 28.);
-                ui.heading(lang.text("Fotovergleich", "Photo comparison"));
+                ui.heading(lang.text("Fotoanalyse", "Photo analysis"));
                 if sim.found.is_some() {
                     ui.separator();
                     ui.label(
@@ -394,9 +383,14 @@ impl DirectorySizeApp {
                         .size(19.0),
                     );
                 }
-                if ui.button(lang.text("← Analyse", "← Analysis")).clicked() {
+                if ui.button(lang.text("← Zurück", "← Back")).clicked() {
                     sim.open = false;
                     sim.cleanup.review = None;
+                }
+                if let Some(scope) = &sim.scope {
+                    let path = scope.to_string_lossy();
+                    ui.add(egui::Label::new(path.as_ref()).truncate())
+                        .on_hover_text(path.as_ref());
                 }
             });
         });

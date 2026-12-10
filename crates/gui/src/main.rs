@@ -1439,6 +1439,7 @@ impl eframe::App for DirectorySizeApp {
         self.sync_basket();
 
         self.show_top_bar(ui);
+        self.show_scan_navigation(ui);
         self.show_status_bar(ui);
         self.show_collector_strip(ui);
         if !self.size_tree_active() {

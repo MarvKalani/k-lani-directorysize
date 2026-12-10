@@ -17,7 +17,7 @@ k-dirsize scan . --depth 2 --top 25    # static output for scripts
 npx @k-lani/k-dirsize scan . --top 20  # without installing
 ```
 
-**MCP server for AI agents** (read-only by default; `--allow-trash` adds a recoverable trash tool):
+**MCP server for AI agents** (read-only by default; the `cleanup` tool previews compact plans, with separate opt-ins for moving to trash and emptying it):
 
 ```bash
 claude mcp add k-dirsize -- k-dirsize mcp

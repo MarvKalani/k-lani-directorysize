@@ -143,6 +143,16 @@ pub fn validate_safe_delete_path(path: &Path) -> Result<(), CoreError> {
 #[derive(Default, Clone, Debug)]
 pub struct SystemDeleteProvider;
 
+#[cfg(unix)]
+impl SystemDeleteProvider {
+    /// A planned Cargo cleanup must never fall back to copying and recursively
+    /// erasing a live directory across volumes.
+    pub fn trash_planned(&self, path: &Path) -> Result<DeleteReport, CoreError> {
+        validate_safe_delete_path(path)?;
+        move_to_trash_impl(path, false)
+    }
+}
+
 impl DeleteProvider for SystemDeleteProvider {
     fn delete(&self, path: &Path, mode: DeleteMode) -> Result<DeleteReport, CoreError> {
         validate_safe_delete_path(path)?;
@@ -186,6 +196,11 @@ fn remove_permanent(path: &Path) -> Result<(), CoreError> {
 
 #[cfg(unix)]
 fn move_to_trash(path: &Path) -> Result<DeleteReport, CoreError> {
+    move_to_trash_impl(path, true)
+}
+
+#[cfg(unix)]
+fn move_to_trash_impl(path: &Path, copy_fallback: bool) -> Result<DeleteReport, CoreError> {
     use std::os::unix::fs::MetadataExt;
 
     let abs_path = if path.is_absolute() {
@@ -201,6 +216,11 @@ fn move_to_trash(path: &Path) -> Result<DeleteReport, CoreError> {
     #[cfg(target_os = "macos")]
     {
         if let Some(trash) = crate::audit::app_trash_directory() {
+            if !copy_fallback {
+                return Err(CoreError::Io(
+                    "System trash unavailable in app storage".into(),
+                ));
+            }
             return move_to_app_trash(&abs_path, &trash);
         }
         let explicit_xdg = std::env::var("XDG_DATA_HOME")
@@ -216,7 +236,11 @@ fn move_to_trash(path: &Path) -> Result<DeleteReport, CoreError> {
                 .file_name()
                 .ok_or_else(|| CoreError::UnsafePath(abs_path.clone()))?;
             let dest = unique_destination_in_dir(&mac_trash, file_name);
-            rename_or_copy_move(&abs_path, &dest)?;
+            if copy_fallback {
+                rename_or_copy_move(&abs_path, &dest)?;
+            } else {
+                rename_planned(&abs_path, &dest).map_err(|e| CoreError::Io(e.to_string()))?;
+            }
             return Ok(DeleteReport {
                 trash_destination: Some(dest),
             });
@@ -233,8 +257,13 @@ fn move_to_trash(path: &Path) -> Result<DeleteReport, CoreError> {
 
     let files_dir = trash_root.join("files");
     let info_dir = trash_root.join("info");
-    fs::create_dir_all(&files_dir).map_err(|e| CoreError::Io(e.to_string()))?;
-    fs::create_dir_all(&info_dir).map_err(|e| CoreError::Io(e.to_string()))?;
+    use std::os::unix::fs::DirBuilderExt;
+    let mut dirs = fs::DirBuilder::new();
+    dirs.recursive(true).mode(0o700);
+    dirs.create(&files_dir)
+        .map_err(|e| CoreError::Io(e.to_string()))?;
+    dirs.create(&info_dir)
+        .map_err(|e| CoreError::Io(e.to_string()))?;
 
     let base_name = abs_path
         .file_name()
@@ -242,28 +271,52 @@ fn move_to_trash(path: &Path) -> Result<DeleteReport, CoreError> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| CoreError::UnsafePath(abs_path.clone()))?;
 
-    let mut candidate = base_name.clone();
-    let mut counter = 1u32;
-    while files_dir.join(&candidate).exists()
-        || info_dir.join(format!("{candidate}.trashinfo")).exists()
-    {
-        candidate = format!("{base_name}.{counter}");
+    let mut counter = 0u32;
+    let (dest_file, dest_info, mut info_handle) = loop {
+        let candidate = if counter == 0 {
+            base_name.clone()
+        } else {
+            format!("{base_name}.{counter}")
+        };
         counter += 1;
-    }
-
-    let dest_file = files_dir.join(&candidate);
-    let dest_info = info_dir.join(format!("{candidate}.trashinfo"));
-
+        let dest = files_dir.join(&candidate);
+        match fs::symlink_metadata(&dest) {
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(CoreError::Io(e.to_string())),
+        }
+        let info = info_dir.join(format!("{candidate}.trashinfo"));
+        match fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&info)
+        {
+            Ok(f) => break (dest, info, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(CoreError::Io(e.to_string())),
+        }
+    };
     let encoded_path = percent_encode_path(&info_path_str);
     let deletion_date = format_iso8601_utc_now();
-    let trashinfo = format!("[Trash Info]\nPath={encoded_path}\nDeletionDate={deletion_date}\n");
-    fs::write(&dest_info, trashinfo).map_err(|e| CoreError::Io(e.to_string()))?;
-
-    match fs::rename(&abs_path, &dest_file) {
+    use std::io::Write;
+    if let Err(e) = write!(
+        info_handle,
+        "[Trash Info]\nPath={encoded_path}\nDeletionDate={deletion_date}\n"
+    ) {
+        let _ = fs::remove_file(&dest_info);
+        return Err(CoreError::Io(e.to_string()));
+    }
+    drop(info_handle);
+    let moved = if copy_fallback {
+        fs::rename(&abs_path, &dest_file)
+    } else {
+        rename_planned(&abs_path, &dest_file)
+    };
+    match moved {
         Ok(()) => Ok(DeleteReport {
             trash_destination: Some(dest_file),
         }),
-        Err(err) if err.raw_os_error() == Some(18) /* EXDEV: Cross-Device Fallback */ => {
+        Err(err) if copy_fallback && err.raw_os_error() == Some(18) /* EXDEV: Cross-Device Fallback */ => {
             if let Err(copy_err) = copy_recursive(&abs_path, &dest_file) {
                 let _ = fs::remove_file(&dest_info);
                 let _ = remove_permanent(&dest_file);
@@ -278,6 +331,19 @@ fn move_to_trash(path: &Path) -> Result<DeleteReport, CoreError> {
             let _ = fs::remove_file(&dest_info);
             Err(CoreError::Io(err.to_string()))
         }
+    }
+}
+
+#[cfg(unix)]
+fn rename_planned(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    {
+        use rustix::fs::{renameat_with, RenameFlags, CWD};
+        Ok(renameat_with(CWD, src, CWD, dst, RenameFlags::NOREPLACE)?)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    {
+        fs::rename(src, dst)
     }
 }
 

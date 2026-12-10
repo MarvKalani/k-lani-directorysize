@@ -116,10 +116,11 @@ Dateien mit zusätzlichen NTFS-Datenströmen oder einem macOS-Resource-Fork sind
 
 ## mcp
 
-`k-dirsize mcp [--root ORDNER] [--allow-trash]` startet den MCP-Server über Standardein- und -ausgabe. Erfordert das Build-Feature `mcp`.
+`k-dirsize mcp [--root ORDNER] [--allow-trash] [--allow-empty-trash]` startet den MCP-Server über Standardein- und -ausgabe. Erfordert das Build-Feature `mcp`.
 
 - `--root ORDNER` begrenzt Zugriffe auf diesen Verzeichnisbaum. Mehrfach angeben, um mehrere Wurzeln zu erlauben. Ohne Angabe gelten die Zugriffsrechte des Prozesses.
 - `--allow-trash` gibt die Papierkorbfunktion für den Client frei. Standardmäßig ist der Server lesend.
+- `cleanup` erstellt kompakte Aufräumpläne. `--allow-trash` erlaubt das Verschieben erkannter Cargo-Buildordner, `--allow-empty-trash` zusätzlich oder separat das endgültige Entfernen geplanter Papierkorbeinträge. Beispiele in [MCP.md](MCP.md).
 
 ## Backends
 

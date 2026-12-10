@@ -121,7 +121,7 @@ It shows a preview and asks before changing anything. Files are written under a 
 claude mcp add k-dirsize -- k-dirsize mcp
 ```
 
-Your agent can then answer *"why is my disk full?"*: drives and free space, biggest folders, files and file types, search, where the rest of a drive went and what well-known folders are. Read-only; add `--allow-trash` to let it move things to the trash. [Tools and setup for other clients](docs/MCP.md)
+Your agent can then answer *"why is my disk full?"*: drives and free space, biggest folders, files and file types, search, where the rest of a drive went and what well-known folders are. Read-only by default. The `cleanup` tool previews Cargo build folders and trash in compact pages; apply a plan by ID with optional inclusions or exclusions. Enable moves with `--allow-trash` and bin emptying separately with `--allow-empty-trash`. [Tools and setup for other clients](docs/MCP.md)
 
 ## Support
 

@@ -807,8 +807,12 @@ fn is_rust_target(store: &TreeStore, id: NodeId) -> bool {
     if child_file(store, id, ".rustc_info.json").is_some() {
         return true;
     }
-    child_file(store, id, "CACHEDIR.TAG")
-        .and_then(|tag| read_head(&store.full_path(tag)))
+    child_file(store, id, "CACHEDIR.TAG").is_some() && cargo_cache_tag(&store.full_path(id))
+}
+
+/// Validate Cargo's signature and producer text before suggesting a build directory.
+pub fn cargo_cache_tag(target: &Path) -> bool {
+    read_head(&target.join("CACHEDIR.TAG"))
         .is_some_and(|text| text.starts_with(CACHEDIR_SIGNATURE) && text.contains("cargo"))
 }
 

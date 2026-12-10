@@ -534,23 +534,45 @@ impl ActionLog {
 
     /// Liest die letzten `limit` Einträge (neueste zuerst!).
     pub fn read_recent(limit: usize) -> Vec<ActionLogEntry> {
+        Self::read_recent_matching(limit, |_| true)
+    }
+
+    pub fn read_recent_matching(
+        limit: usize,
+        visible: impl Fn(&ActionLogEntry) -> bool,
+    ) -> Vec<ActionLogEntry> {
         if !Self::is_persistent() {
             let log = SESSION_LOG.lock().unwrap_or_else(|e| e.into_inner());
-            return log.iter().rev().take(limit).cloned().collect();
+            return log
+                .iter()
+                .rev()
+                .filter(|e| visible(e))
+                .take(limit)
+                .cloned()
+                .collect();
         }
         let Some(path) = Self::default_path() else {
             return Vec::new();
         };
-        Self::read_recent_from_path(&path, limit)
+        Self::read_recent_matching_from_path(&path, limit, visible)
     }
 
     pub fn read_recent_from_path(path: &std::path::Path, limit: usize) -> Vec<ActionLogEntry> {
+        Self::read_recent_matching_from_path(path, limit, |_| true)
+    }
+
+    fn read_recent_matching_from_path(
+        path: &Path,
+        limit: usize,
+        visible: impl Fn(&ActionLogEntry) -> bool,
+    ) -> Vec<ActionLogEntry> {
         let Ok(content) = fs::read_to_string(path) else {
             return Vec::new();
         };
 
-        let mut entries: Vec<ActionLogEntry> = content
+        content
             .lines()
+            .rev()
             .filter_map(|line| {
                 let mut cols = line.split('\t');
                 let timestamp = cols.next()?.to_string();
@@ -573,11 +595,9 @@ impl ActionLog {
                     destination,
                 })
             })
-            .collect();
-
-        entries.reverse();
-        entries.truncate(limit);
-        entries
+            .filter(visible)
+            .take(limit)
+            .collect()
     }
 }
 

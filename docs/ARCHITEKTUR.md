@@ -108,7 +108,7 @@ pub struct Node {
 
 * Transport: stdio, JSON-RPC 2.0, eine Nachricht pro Zeile. stdout trägt ausschließlich Protokollnachrichten, Hinweise gehen nach stderr. Eigener kleiner JSON-Parser/-Writer (`crates/cli/src/json.rs`, Surrogatpaare, Tiefenlimit) statt `serde`, damit die CLI abhängigkeitsfrei bleibt.
 * Protokollversionen `2025-06-18`, `2025-03-26`, `2024-11-05` (die des Clients wird übernommen, sonst die neueste).
-* Werkzeuge: `disk_overview`, `analyze_directory`, `largest_files`, `file_types`, `find_entries`, `action_log` – alle `readOnlyHint`. `move_to_trash` erscheint nur mit `--allow-trash`, läuft über denselben `ViewModel`-Löschpfad wie GUI/TUI (Baum-Delta, Aktionsprotokoll, Undo) und löscht nie endgültig.
+* Werkzeuge: `disk_overview`, `analyze_directory`, `largest_files`, `file_types`, `find_entries`, `action_log` – alle `readOnlyHint`. `cleanup` hält Manifeste und Belege im MCP-Prozess, bietet eine kompakte Vorschau, verschiebt Cargo-Artefakte mit `--allow-trash` und leert den Benutzerpapierkorb ausschließlich mit `--allow-empty-trash`. `move_to_trash` erscheint nur mit `--allow-trash`, läuft über denselben `ViewModel`-Löschpfad wie GUI/TUI (Baum-Delta, Aktionsprotokoll, Undo) und löscht nie endgültig.
 * Scan-Cache: bis zu 4 gescannte Bäume (LRU). Ein Pfad unterhalb eines gecachten Baums wird ohne Neuscan beantwortet; jedes Ergebnis nennt das Alter des Scans, `rescan=true` erzwingt einen neuen.
 * Ausgabe immer Englisch, Größen als Bytes plus lesbarer Text; Werkzeugfehler kommen als Ergebnis mit `isError`, Panics in einem Werkzeug beenden die Sitzung nicht.
 
