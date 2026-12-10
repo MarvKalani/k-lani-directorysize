@@ -244,7 +244,9 @@ struct RingZoom {
 
 impl RingZoom {
     fn between(previous: Rings, next: &Rings, start: f64) -> Option<Self> {
-        if previous.key.0 != next.key.0 || previous.key.2 != next.key.2 {
+        let (old_generation, old_folder, old_mode) = previous.key;
+        let (new_generation, new_folder, new_mode) = next.key;
+        if old_generation != new_generation || old_mode != new_mode {
             return None;
         }
         let find = |rings: &Rings, id| {
@@ -255,9 +257,9 @@ impl RingZoom {
                 .find(|arc| arc.id == Some(id) && arc.to > arc.from)
                 .copied()
         };
-        let (branch, opening) = match find(&previous, next.key.1) {
+        let (branch, opening) = match find(&previous, new_folder) {
             Some(arc) => (arc, true),
-            None => (find(next, previous.key.1)?, false),
+            None => (find(next, old_folder)?, false),
         };
         Some(Self {
             previous: previous.face,
