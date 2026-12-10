@@ -4,6 +4,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+## [0.1.2612102] – Einheitliche Commander-Panels und Navigation
+
 - Im Commander sind Verlauf, Pfadzeile und Spaltenköpfe in beiden Panels gleich angeordnet. „Eine Ebene höher“ sitzt direkt am jeweiligen Pfad. Die Aktionsleiste verwendet eine gemeinsame Schaltflächenhöhe und Schriftgröße.
 
 - Beide Commander-Panels haben dieselben anklickbaren Spaltenköpfe und Rechtsklick-Menüs. Sortierung, Filtern, Suche und das Kopieren der Liste beziehen sich auf das gewählte Panel.

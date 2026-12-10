@@ -1,6 +1,6 @@
 {
   "name": "@k-lani/k-dirsize-win32-x64",
-  "version": "0.1.2612101",
+  "version": "0.1.2612102",
   "description": "Windows x64 native binaries (CLI/TUI + GUI) for @k-lani/k-dirsize",
   "license": "MIT OR Apache-2.0",
   "author": "Marvin Kalani (K-LANI, https://k-lani.com)",
