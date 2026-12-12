@@ -1,4 +1,4 @@
-//! Private filesystem metadata. Only plan-local integer IDs cross the MCP boundary.
+//! Local metadata used to verify a filesystem selection before mutation.
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -6,18 +6,30 @@ use std::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Stamp {
+pub struct Stamp {
     pub volume: u64,
     object: u128,
-    modified: SystemTime,
+    pub modified: SystemTime,
     change: i128,
-    len: u64,
+    pub len: u64,
     pub bytes: u64,
     pub dir: bool,
     pub link: bool,
 }
 
 impl Stamp {
+    pub(crate) fn undo_key(&self) -> String {
+        let modified = self
+            .modified
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!(
+            "{}:{}:{}:{}:{}",
+            self.volume, self.object, modified, self.len, self.change
+        )
+    }
+
     pub fn same_object(&self, other: &Self) -> bool {
         (self.volume, self.object, self.dir, self.link)
             == (other.volume, other.object, other.dir, other.link)
@@ -25,7 +37,7 @@ impl Stamp {
 }
 
 #[cfg(unix)]
-pub(super) fn stamp(path: &Path) -> io::Result<Stamp> {
+pub fn stamp(path: &Path) -> io::Result<Stamp> {
     use std::os::unix::fs::MetadataExt;
     let m = fs::symlink_metadata(path)?;
     Ok(Stamp {
@@ -45,7 +57,7 @@ pub(super) fn stamp(path: &Path) -> io::Result<Stamp> {
 }
 
 #[cfg(windows)]
-pub(super) fn stamp(path: &Path) -> io::Result<Stamp> {
+pub fn stamp(path: &Path) -> io::Result<Stamp> {
     use std::os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawHandle,
@@ -96,19 +108,19 @@ pub(super) fn stamp(path: &Path) -> io::Result<Stamp> {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) fn stamp(_: &Path) -> io::Result<Stamp> {
+pub fn stamp(_: &Path) -> io::Result<Stamp> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Entry {
+pub struct Entry {
     pub rel: PathBuf,
     pub stamp: Stamp,
     pub parent: Option<usize>,
     pub end: usize, // exclusive pre-order subtree boundary
 }
 
-pub(super) fn capture(root: &Path, budget: usize, mounts: &[PathBuf]) -> io::Result<Vec<Entry>> {
+pub fn capture(root: &Path, budget: usize, mounts: &[PathBuf]) -> io::Result<Vec<Entry>> {
     if mounts.iter().any(|m| m.starts_with(root)) {
         return Err(io::Error::other("mounted subtree"));
     }
@@ -171,7 +183,7 @@ fn walk(
     Ok(())
 }
 
-pub(super) fn mountpoints() -> io::Result<Vec<PathBuf>> {
+pub fn mountpoints() -> io::Result<Vec<PathBuf>> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStringExt;

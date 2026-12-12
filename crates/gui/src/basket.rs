@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BasketEntry {
     pub path: PathBuf,
+    pub original: Option<dirsize_core::snapshot::Stamp>,
     /// Belegte Größe; wird aus dem aktuellen Scan nachgeführt, solange der Pfad darin liegt.
     pub bytes: u64,
     pub is_dir: bool,
@@ -21,6 +22,7 @@ pub struct BasketEntry {
 impl BasketEntry {
     pub fn new(path: PathBuf, bytes: u64, is_dir: bool) -> Self {
         Self {
+            original: dirsize_core::snapshot::stamp(&path).ok(),
             path,
             bytes,
             is_dir,

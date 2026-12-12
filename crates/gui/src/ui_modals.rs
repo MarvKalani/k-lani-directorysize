@@ -7,75 +7,64 @@ impl DirectorySizeApp {
         };
         let pal = self.palette;
         let tr = self.settings.lang.strings();
-        let headline = pending.headline.clone();
-        let total_count = pending.paths.len();
-        let preview_paths = &pending.paths[..total_count.min(8)];
-        let warnings = pending.warnings.clone();
-
+        let headline = dirsize_core::sanitize_terminal_text(&pending.headline);
+        let warnings = &pending.warnings;
         let mut do_confirm = false;
-        let mut do_cancel = false;
-
-        egui::Window::new(tr.modal_perm_title)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(format!("{headline} {}", tr.modal_perm_warning))
-                        .color(pal.danger)
-                        .strong(),
-                );
-                ui.add_space(6.0);
-                for p in preview_paths {
-                    ui.label(
-                        RichText::new(p.display().to_string())
-                            .monospace()
-                            .size(11.5)
-                            .color(pal.text_secondary),
-                    );
-                }
-                if total_count > preview_paths.len() {
-                    ui.label(
-                        RichText::new(format!(
-                            "… +{} {}",
-                            total_count - preview_paths.len(),
-                            tr.modal_more
-                        ))
-                        .size(11.5)
-                        .color(pal.text_muted),
-                    );
-                }
-                if !warnings.is_empty() {
-                    ui.add_space(8.0);
-                    for w in &warnings {
-                        ui.label(RichText::new(w.as_str()).color(pal.danger).size(12.0));
-                    }
-                }
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui.button(tr.modal_cancel).clicked() {
-                        do_cancel = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(tr.modal_confirm_delete)
-                                    .color(Color32::WHITE)
-                                    .strong(),
+        let mut do_cancel = ctx.input(|i| i.key_pressed(Key::Escape));
+        egui::Modal::new(egui::Id::unique("confirm-permanent-delete")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 60.).clamp(200., 600.));
+            ui.heading(tr.modal_perm_title);
+            ui.label(
+                RichText::new(format!("{headline} {}", tr.modal_perm_warning))
+                    .color(pal.danger)
+                    .strong(),
+            );
+            ScrollArea::vertical()
+                .max_height(ctx.content_rect().height() * 0.43)
+                .show(ui, |ui| {
+                    for p in &pending.paths {
+                        ui.label(
+                            RichText::new(
+                                dirsize_core::sanitize_terminal_text(&p.to_string_lossy())
+                                    .to_string(),
                             )
-                            .fill(pal.danger),
-                        )
-                        .clicked()
-                    {
-                        do_confirm = true;
+                            .monospace()
+                            .size(12.)
+                            .color(pal.text_secondary),
+                        );
+                    }
+                    if !warnings.is_empty() {
+                        ui.add_space(8.0);
+                        for w in warnings {
+                            ui.label(RichText::new(w.as_str()).color(pal.danger).size(12.0));
+                        }
                     }
                 });
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.button(tr.modal_cancel).clicked() {
+                    do_cancel = true;
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(tr.modal_confirm_delete)
+                                .color(Color32::WHITE)
+                                .strong(),
+                        )
+                        .fill(pal.danger),
+                    )
+                    .clicked()
+                {
+                    do_confirm = true;
+                }
             });
+        });
 
-        if do_confirm {
-            self.confirm_permanent_delete();
-        } else if do_cancel {
+        if do_cancel {
             self.pending_perm_delete = None;
+        } else if do_confirm {
+            self.confirm_permanent_delete();
         }
     }
 
@@ -583,7 +572,7 @@ impl DirectorySizeApp {
                     parent_dir.join(&raw)
                 };
                 if !target.exists() {
-                    if let Err(e) = std::fs::write(&target, b"") {
+                    if let Err(e) = std::fs::File::create_new(&target) {
                         self.status_toast = Some((format!("{e}"), true));
                         return;
                     }

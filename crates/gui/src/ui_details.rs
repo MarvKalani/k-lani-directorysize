@@ -320,7 +320,14 @@ impl DirectorySizeApp {
             .iter()
             .map(|b| b.path.clone())
             .collect();
-        let multi_snap = self.multi_selected.clone();
+        let multi_snap: HashSet<_> = if self.multi_selected.is_empty() {
+            HashSet::new()
+        } else {
+            rows.iter()
+                .map(|r| r.id)
+                .filter(|id| self.multi_selected.contains(id))
+                .collect()
+        };
         // "What is this, can it go?" for well-known folders and cleanup finds.
         let explain_rules = super::ui_cleanup::rules_from(&self.settings);
         let explain_home = dirsize_core::cleanup::user_home();

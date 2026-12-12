@@ -1,3 +1,4 @@
+mod checked_delete;
 use dirsize_core::{
     copy_path_to_dir, move_path_to_dir, undo_action, ActionKind, ActionLog, ActionLogEntry,
     DeleteDelta, DeleteMode, DeleteProvider, MemoryStats, NodeId, RefreshDelta,
@@ -685,13 +686,17 @@ impl ViewModel {
         };
 
         let os_start = Instant::now();
-        let report = match progress {
-            Some(observer) => self
-                .delete_provider
-                .delete_observed(&target_path, mode, observer),
-            None => self.delete_provider.delete(&target_path, mode),
-        }
+        let mut checked = checked_delete::CheckedDelete::prepare(
+            self.store.as_ref().unwrap(),
+            id,
+            mode == DeleteMode::Trash,
+            progress,
+        )
         .map_err(|e| e.to_string())?;
+        let report = self
+            .delete_provider
+            .delete_observed(&target_path, mode, &mut checked)
+            .map_err(|e| e.to_string())?;
         let os_elapsed = os_start.elapsed();
 
         let tree_start = Instant::now();
@@ -771,6 +776,11 @@ impl ViewModel {
                     if id == NodeId::ROOT {
                         return Err("Wurzelverzeichnis kann nicht verschoben werden".into());
                     }
+                    if !store.get(id).is_some_and(|n| !n.is_deleted()) {
+                        return Err("Selection no longer exists".into());
+                    }
+                    checked_delete::CheckedDelete::prepare(store, id, true, None)
+                        .map_err(|e| e.to_string())?;
                     store.full_path(id)
                 };
 
@@ -854,6 +864,9 @@ impl ViewModel {
                 })
             }
             Command::UndoLogEntry(entry) => {
+                if !entry.can_undo() {
+                    return Err("Ziel geändert oder nicht mehr vorhanden / Undo target changed or unavailable".into());
+                }
                 let current_dest = match (&entry.destination, entry.kind) {
                     (Some(d), _) => d.clone(),
                     (None, ActionKind::Mkdir) => entry.source.clone(),

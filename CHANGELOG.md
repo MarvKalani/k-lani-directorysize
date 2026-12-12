@@ -4,6 +4,17 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+### Datensicherheit
+
+**Bitte aktualisieren.** In v0.1.2612103 konnte eine Aktion aus der Aufräumliste die Datei an derselben Position in der Top-Liste betreffen. Im Commander konnten die oberen Löschschaltflächen bei aktivem rechten Panel die linke Auswahl verwenden.
+
+- In der Terminalansicht beziehen sich Aktionen im Tab „Aufräumen“ auf die dort angezeigte Zeile. Beim Wechsel der Listen werden Markierungen zurückgesetzt.
+- Im Commander beziehen sich die Löschschaltflächen auf das aktive Panel. Verdeckte oder veraltete Auswahlen werden verworfen. Die Bestätigung für endgültiges Löschen blockiert weitere Aktionen und zeigt alle Zielpfade in einer scrollbaren Liste.
+- Vor dem Löschen prüft die App den aktuellen Bestand gegen den Scan. Geänderte Ziele, nicht erfasste Inhalte und eingehängte Dateisysteme können die Aktion abbrechen. Bei einem Abbruch bleiben bereits ausgeführte Schritte wirksam.
+- Der Ordnerabgleich prüft den Plan vor der Ausführung erneut und prüft beim Spiegeln die betroffenen Unterordner unmittelbar vor dem Entfernen. Lesefehler, Kopierfehler und fehlgeschlagene Konfliktauflösungen stoppen die weitere Bearbeitung.
+- Beim Kopieren, Umbenennen, Entpacken und bei Updates werden bestehende fremde Ziele geschützt. Zum Entpacken einen neuen Zielordner wählen. Rückgängig entfernt einen neu angelegten Ordner nur, solange er leer ist. Alte Kopier- und Ordnerprotokolle ohne Identitätsnachweis sind von automatischer Rücknahme ausgenommen.
+- Der Editor überprüft das Ziel vor dem Speichern und ersetzt die Datei atomar. Bei Hardlinks wird nur der bearbeitete Name auf die neue Fassung umgestellt.
+
 ## [0.1.2612103] – Kompakte MCP-Aufräumpläne und Fotoanalyse
 
 - Das MCP-Tool `cleanup` plant Cargo- und Papierkorbbereinigungen mit kurzen IDs, Listen- oder Baumformat, Seiten und Ein-/Ausschlüssen. Größen werden in ganzen MB ausgegeben. Reguläre Pläne lassen Kandidaten unter 1 MB aus; direktes Papierkorbleeren schließt sie ein. Echte Durchläufe liefern einen wiederabrufbaren Beleg; das Leeren erfordert `--allow-empty-trash`. Das MCP-Aktionsprotokoll berücksichtigt `--root`.

@@ -635,6 +635,7 @@ pub fn run_tui(
                 InputEvent::Enter => {
                     if let Some((nid, _, hit_path)) = sov.results.get(sov.cursor).cloned() {
                         if let Some(pane) = panes[active_pane].as_mut() {
+                            pane.marked.clear();
                             pane.tab = Tab::Details;
                             let _ = pane.vm.dispatch(Command::RevealNode(nid));
                             if let Some(pos) =
@@ -869,6 +870,24 @@ pub fn run_tui(
             }
         }
 
+        // A confirmation applies only to the same objects the prompt was drawn for.
+        let pending_files = confirm.as_ref().and_then(|mode| {
+            let ids = match mode {
+                ConfirmMode::Trash(ids)
+                | ConfirmMode::Permanent(ids)
+                | ConfirmMode::Move(ids, _)
+                | ConfirmMode::Copy(ids, _) => ids,
+            };
+            let store = panes[active_pane].as_ref()?.vm.store()?;
+            ids.iter()
+                .map(|&id| {
+                    let path = store.full_path(id);
+                    let stamp = dirsize_core::snapshot::stamp(&path).ok()?;
+                    Some((path, stamp))
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+
         if dual_pane && panes[1].is_some() {
             let (left_slice, right_slice) = panes.split_at_mut(1);
             let left_p = left_slice[0].as_mut().unwrap();
@@ -1095,7 +1114,7 @@ pub fn run_tui(
                                 if let Some(par) = target_file.parent() {
                                     let _ = std::fs::create_dir_all(par);
                                 }
-                                if let Err(e) = std::fs::write(&target_file, b"") {
+                                if let Err(e) = std::fs::File::create_new(&target_file) {
                                     status_msg = format!(
                                         "{}: {e}",
                                         if lang == Lang::De {
@@ -1382,6 +1401,19 @@ pub fn run_tui(
                 | InputEvent::Char('j')
                 | InputEvent::Char('J') => {
                     confirm = None;
+                    if !pending_files.is_some_and(|targets| {
+                        targets.iter().all(|(path, expected)| {
+                            dirsize_core::snapshot::stamp(path).as_ref().ok() == Some(expected)
+                        })
+                    }) {
+                        status_msg = if lang == Lang::De {
+                            "Auswahl geändert. Bitte neu einlesen."
+                        } else {
+                            "Selection changed. Rescan before retrying."
+                        }
+                        .into();
+                        continue;
+                    }
                     let is_trash = matches!(mode, ConfirmMode::Trash(_));
                     let mut other_refresh_dir: Option<PathBuf> = None;
                     {
@@ -1850,6 +1882,7 @@ pub fn run_tui(
                     active_pane = 1 - active_pane;
                 } else {
                     let pane = panes[active_pane].as_mut().unwrap();
+                    pane.marked.clear();
                     pane.tab = match pane.tab {
                         Tab::Details => Tab::TopFiles,
                         Tab::TopFiles => Tab::Cleanup,
@@ -1863,6 +1896,7 @@ pub fn run_tui(
             }
             InputEvent::Char('t') => {
                 let pane = panes[active_pane].as_mut().unwrap();
+                pane.marked.clear();
                 pane.tab = match pane.tab {
                     Tab::Details => Tab::TopFiles,
                     Tab::TopFiles => Tab::Cleanup,
@@ -2017,6 +2051,7 @@ pub fn run_tui(
                         "Filter cleared.".into()
                     };
                 } else if pane.tab != Tab::Details {
+                    pane.marked.clear();
                     pane.tab = Tab::Details;
                     pane.cursor = 0;
                     pane.scroll = 0;
@@ -2492,6 +2527,7 @@ pub fn run_tui(
                 } else if matches!(pane.tab, Tab::TopFiles | Tab::Cleanup) {
                     if let Some(&fid) = ids!(pane).get(pane.cursor) {
                         let _ = pane.vm.dispatch(Command::RevealNode(fid));
+                        pane.marked.clear();
                         pane.tab = Tab::Details;
                         if let Some(pos) = pane.vm.visible_rows().iter().position(|r| r.id == fid) {
                             pane.cursor = pos;
@@ -2900,6 +2936,7 @@ pub fn run_tui(
             }
             InputEvent::Char('E') => {
                 let pane = panes[active_pane].as_mut().unwrap();
+                pane.marked.clear();
                 pane.tab = if pane.tab == Tab::Errors {
                     Tab::Details
                 } else {

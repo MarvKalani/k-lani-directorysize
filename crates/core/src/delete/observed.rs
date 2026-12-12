@@ -83,6 +83,9 @@ mod platform {
                     OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                     Mode::empty(),
                 )?;
+                if rustix::fs::fstat(child.as_fd())?.st_dev != rustix::fs::fstat(fd)?.st_dev {
+                    return Err(io::Error::other("Refusing to cross a filesystem boundary"));
+                }
                 return Ok(Some(Self::Reading(Dir::new(child)?)));
             }
             unlinkat(fd, name, AtFlags::empty())?;

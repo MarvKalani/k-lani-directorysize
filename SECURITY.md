@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-The 0.1.x release series of **K-LANI DirectorySize** receives security fixes.
+The 0.1.x release series of **K-LANI DirectorySize** receives security fixes. Upgrade to v0.1.2612121 or later for fixes to file selection in the terminal Cleanup view and the desktop Commander toolbar.
 
 ## Report a vulnerability
 
@@ -41,4 +41,4 @@ Binary distributions include third-party notices in `THIRD-PARTY-LICENSES.txt` a
 - When creating archives, names beginning with a hyphen are passed to `tar` or `zip` with a `./` prefix. On Linux, `tar` also receives `--force-local` so it treats archive paths containing a colon as local paths.
 - On Windows, the desktop app opens files by passing the path to Explorer. Folder pickers receive the initial path through an environment variable on Windows or an AppleScript argument when using `osascript` on macOS.
 - The terminal UI and the file tree printed by `k-dirsize scan` replace terminal control characters and Unicode bidirectional formatting controls in displayed names.
-- The MCP server starts in read-only mode. Use `--root <DIR>` to restrict its scope and `--allow-trash` to enable its trash action. It limits incoming messages to 1 MiB and batches to 32 requests. The trash action protects the user's home directory and the credential directories `.ssh`, `.gnupg`, `.aws` and `.kube` within it. [MCP guide](docs/MCP.md)
+- The MCP server starts in read-only mode. Use `--root <DIR>` to restrict its scope and `--allow-trash` to enable recoverable moves. The configured root itself is protected. Emptying the user’s trash requires `--allow-empty-trash` and permanently removes eligible items. It limits incoming messages to 1 MiB and batches to 32 requests. The trash action protects the user's home directory and the credential directories `.ssh`, `.gnupg`, `.aws` and `.kube` within it. [MCP guide](docs/MCP.md)

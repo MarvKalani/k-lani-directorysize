@@ -101,6 +101,7 @@ struct ListsCache {
 
 struct PendingPermanentDelete {
     paths: Vec<PathBuf>,
+    stamps: Vec<dirsize_core::snapshot::Stamp>,
     /// true = Knoten gehören zum rechten Panel (Split-Ansicht).
     right: bool,
     headline: String,
@@ -537,6 +538,9 @@ impl DirectorySizeApp {
                     denied_dirs,
                 }) => {
                     // Shown live: keep where the user went during the scan.
+                    self.multi_selected.clear();
+                    self.selection_anchor = None;
+                    self.top_sel = None;
                     self.lists_cache = ListsCache::default();
                     if self.vm.last_scan_was_live() {
                         self.ensure_valid_nav_dir();
@@ -1062,6 +1066,11 @@ impl DirectorySizeApp {
             return;
         }
 
+        if self.main_view != MainView::Details
+            && (del || shift_del || f8 || f6 || shift_f6 || key_m || key_c)
+        {
+            return;
+        }
         if backsp {
             if self.returning_to_top_files() {
                 self.history_step(false);
@@ -1432,10 +1441,12 @@ impl eframe::App for DirectorySizeApp {
         if self.photo_workspace(ui) {
             return;
         }
-        self.handle_shortcuts(&ctx);
-        self.handle_mouse_history(&ctx);
-        self.handle_dropped_files(&ctx);
-        self.update_live();
+        if self.pending_perm_delete.is_none() {
+            self.handle_shortcuts(&ctx);
+            self.handle_mouse_history(&ctx);
+            self.handle_dropped_files(&ctx);
+            self.update_live();
+        }
         self.sync_basket();
 
         self.show_top_bar(ui);

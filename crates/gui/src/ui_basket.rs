@@ -141,12 +141,32 @@ impl DirectorySizeApp {
             return;
         }
         let Some(store) = self.vm.store() else { return };
-        let ids: Vec<NodeId> = self
-            .basket
-            .entries()
-            .iter()
-            .filter_map(|e| store.find_node_by_path(&e.path))
-            .collect();
+        let mut ids = Vec::new();
+        for entry in self.basket.entries() {
+            let Some(id) = store
+                .find_node_by_path(&entry.path)
+                .filter(|id| *id != NodeId::ROOT)
+            else {
+                continue;
+            };
+            if !entry.original.as_ref().is_some_and(|expected| {
+                dirsize_core::snapshot::stamp(&entry.path).as_ref().ok() == Some(expected)
+            }) {
+                self.status_toast = Some((
+                    format!(
+                        "{} · {}",
+                        entry.path.display(),
+                        self.settings.lang.text(
+                            "Seit dem Vormerken geändert. Bitte erneut auswählen.",
+                            "Changed since collection. Please select again."
+                        )
+                    ),
+                    true,
+                ));
+                return;
+            }
+            ids.push(id);
+        }
         if ids.is_empty() {
             let tr = self.settings.lang.strings();
             self.status_toast = Some((tr.toast_basket_none_in_scan.into(), true));

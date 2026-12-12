@@ -292,14 +292,24 @@ impl SecondaryPane {
 
     /// Markierte Einträge, sonst der Cursor-Eintrag (ohne Wurzel).
     pub(super) fn keyboard_action_ids(&self) -> Vec<NodeId> {
-        let mut v: Vec<NodeId> = if self.marked.is_empty() {
-            self.selected.into_iter().collect()
-        } else {
-            self.marked.iter().copied().collect()
-        };
-        v.retain(|&id| id != NodeId::ROOT);
-        v.sort();
-        v
+        if self.vm.is_busy() || (self.marked.is_empty() && self.selected.is_none()) {
+            return Vec::new();
+        }
+        let mut ids: Vec<_> = self
+            .vm
+            .children_rows(self.nav_dir)
+            .iter()
+            .filter(|r| {
+                if self.marked.is_empty() {
+                    Some(r.id) == self.selected
+                } else {
+                    self.marked.contains(&r.id)
+                }
+            })
+            .map(|r| r.id)
+            .collect();
+        ids.sort_unstable();
+        ids
     }
 
     pub(super) fn current_dir_path(&self) -> PathBuf {
@@ -341,9 +351,7 @@ impl SecondaryPane {
     /// Auswahl für Aktionen: markierte Einträge, sonst der angeklickte/selektierte Eintrag.
     pub(super) fn action_ids(&self, clicked: NodeId) -> Vec<NodeId> {
         if !self.marked.is_empty() && self.marked.contains(&clicked) {
-            let mut v: Vec<NodeId> = self.marked.iter().copied().collect();
-            v.sort();
-            v
+            self.keyboard_action_ids()
         } else {
             vec![clicked]
         }
@@ -619,18 +627,25 @@ impl DirectorySizeApp {
                     } else if resp.clicked() {
                         let multi = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
                         if multi {
-                            if !sp.marked.remove(&row.id) {
+                            if sp.marked.is_empty() {
+                                sp.marked.extend(sp.selected);
+                            }
+                            if sp.marked.remove(&row.id) {
+                                sp.selected = sp.marked.iter().copied().min();
+                                select_id = None;
+                            } else {
                                 sp.marked.insert(row.id);
+                                select_id = Some(row.id);
                             }
                         } else {
                             sp.marked.clear();
+                            select_id = Some(row.id);
                         }
-                        select_id = Some(row.id);
                     }
 
-                    let act_ids = sp.action_ids(row.id);
-                    let n_act = act_ids.len();
                     resp.context_menu(|ui| {
+                        let act_ids = sp.action_ids(row.id);
+                        let n_act = act_ids.len();
                         let cnt_pfx = if n_act > 1 {
                             format!("{n_act}× ")
                         } else {
@@ -800,6 +815,39 @@ impl DirectorySizeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_marks_never_target_a_file_or_fall_back_to_the_cursor() {
+        let tmp = dirsize_core::temp_dir::TempDir::new().unwrap();
+        let hidden = tmp.path().join("not-selected");
+        let visible = tmp.path().join("visible");
+        std::fs::write(&hidden, "keep").unwrap();
+        std::fs::write(&visible, "visible").unwrap();
+        let mut pane = SecondaryPane::open(
+            tmp.path().into(),
+            &ScanOptions::default(),
+            PaneSetup {
+                sort: DefaultSort::Name,
+                size_mode: SizeMode::Allocated,
+            },
+        )
+        .unwrap();
+        let store = pane.vm.store().unwrap();
+        let a = store.find_node_by_path(&hidden).unwrap();
+        let b = store.find_node_by_path(&visible).unwrap();
+        pane.selected = Some(b);
+        pane.marked.insert(a);
+        pane.vm
+            .dispatch(Command::SetFilter("visible".into()))
+            .unwrap();
+        assert!(pane.keyboard_action_ids().is_empty());
+        pane.marked.insert(b);
+        assert_eq!(pane.keyboard_action_ids(), [b]);
+        assert_eq!(pane.action_ids(b), [b]);
+        pane.marked.clear();
+        pane.selected = Some(a);
+        assert!(pane.keyboard_action_ids().is_empty());
+    }
 
     #[test]
     fn right_sort_reverses_without_losing_marks_and_survives_navigation() {

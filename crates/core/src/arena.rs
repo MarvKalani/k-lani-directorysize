@@ -589,6 +589,10 @@ impl TreeStore {
         self.slab.get(node.name_offset, node.name_len())
     }
 
+    pub fn file_name(&self, id: NodeId) -> &OsStr {
+        bytes_to_os_str(self.name_bytes(id))
+    }
+
     pub fn name_lossy(&self, id: NodeId) -> std::borrow::Cow<'_, str> {
         String::from_utf8_lossy(self.name_bytes(id))
     }
@@ -606,7 +610,7 @@ impl TreeStore {
         }
         let mut path = self.root_path.clone();
         for node_id in chain.into_iter().rev() {
-            path.push(bytes_to_os_str(self.name_bytes(node_id)));
+            path.push(self.file_name(node_id));
         }
         path
     }
@@ -640,7 +644,7 @@ impl TreeStore {
                 std::path::Component::Normal(seg) => {
                     let mut next = None;
                     for cid in self.children(cur) {
-                        if bytes_to_os_str(self.name_bytes(cid)) == seg {
+                        if self.file_name(cid) == seg {
                             next = Some(cid);
                             break;
                         }

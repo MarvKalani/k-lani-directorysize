@@ -47,25 +47,15 @@ pub fn wrap_segments(line: &str, width: usize) -> Vec<usize> {
 ///
 /// * Symlinks werden aufgelöst – geschrieben wird das Ziel, der Link bleibt erhalten.
 /// * Rechte (und unter Unix Besitzer/Gruppe, best effort) werden übernommen.
-/// * Dateien mit mehreren Hardlinks werden in-place geschrieben, damit die Links bestehen bleiben.
-/// * Scheitert der atomare Weg (z. B. kein Schreibrecht auf den Ordner), wird in-place geschrieben.
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+/// * Der bisherige Inhalt bleibt bei Schreibfehlern erhalten. Bei Hardlinks wird
+///   nur der bearbeitete Name ersetzt, damit andere Dateien unverändert bleiben.
+fn write_atomic(
+    target: &Path,
+    data: &[u8],
+    expected: Option<&crate::snapshot::Stamp>,
+) -> std::io::Result<()> {
     use std::io::Write;
-
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let meta = fs::metadata(&target).ok();
-
-    #[cfg(unix)]
-    let multi_link = {
-        use std::os::unix::fs::MetadataExt;
-        meta.as_ref().map(|m| m.nlink() > 1).unwrap_or(false)
-    };
-    #[cfg(not(unix))]
-    let multi_link = false;
-    if multi_link {
-        return fs::write(&target, data);
-    }
-
+    let meta = fs::metadata(target).ok();
     let dir = target.parent().unwrap_or_else(|| Path::new("."));
     let base = target
         .file_name()
@@ -80,11 +70,8 @@ fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
         std::process::id()
     ));
 
+    let mut f = fs::File::create_new(&tmp)?;
     let result = (|| -> std::io::Result<()> {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
         f.write_all(data)?;
         f.sync_all()?;
         drop(f);
@@ -96,14 +83,19 @@ fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
                 let _ = std::os::unix::fs::chown(&tmp, Some(m.uid()), Some(m.gid()));
             }
         }
-        fs::rename(&tmp, &target)
+        if let Some(expected) = expected {
+            if crate::snapshot::stamp(target)? != *expected {
+                return Err(std::io::Error::other(
+                    "File changed since opening. Reload before saving.",
+                ));
+            }
+            fs::rename(&tmp, target)
+        } else {
+            crate::delete::rename_planned(&tmp, target)
+        }
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
-        // Fallback: Ohne Schreibrecht auf den Ordner (Temp-Datei nicht anlegbar) oder wenn
-        // ein anderes Programm die Datei unter Windows ohne Delete-Share offen hält, schlägt
-        // der atomare Weg fehl – dann wie bisher in-place schreiben, nie schlechter als vorher.
-        return fs::write(&target, data);
     }
     result
 }
@@ -125,6 +117,7 @@ pub struct EditorDoc {
     pub dirty: bool,
     /// Zeilen wie zuletzt gelesen oder gespeichert.
     saved_lines: Vec<String>,
+    opened: Option<(PathBuf, crate::snapshot::Stamp)>,
     /// Monoton steigender Änderungszähler – erlaubt UIs, Layout-Caches (Umbruch, max. Spalten)
     /// nur bei echten Änderungen neu zu berechnen statt in jedem Frame.
     revision: u64,
@@ -147,13 +140,17 @@ impl EditorDoc {
                 meta.len() as f64 / (1024.0 * 1024.0)
             ));
         }
-        let bytes = fs::read(path).map_err(|e| format!("Lesefehler: {e}"))?;
+        let target = path.canonicalize().map_err(|e| e.to_string())?;
+        let expected = crate::snapshot::stamp(&target).map_err(|e| e.to_string())?;
+        let bytes = fs::read(&target).map_err(|e| format!("Lesefehler: {e}"))?;
         if bytes.iter().take(16_384).any(|&b| b == 0) {
             return Err("Binärdatei erkannt – kann nicht als Text bearbeitet werden.".into());
         }
         let content = String::from_utf8(bytes)
             .map_err(|_| "Datei ist kein gültiges UTF-8 – Bearbeitung abgebrochen.".to_string())?;
-        Ok(Self::from_string(path.to_path_buf(), &content))
+        let mut doc = Self::from_string(path.to_path_buf(), &content);
+        doc.opened = Some((target, expected));
+        Ok(doc)
     }
 
     pub fn from_string(path: PathBuf, content: &str) -> Self {
@@ -175,6 +172,7 @@ impl EditorDoc {
         Self {
             path,
             saved_lines: lines.clone(),
+            opened: None,
             lines,
             cursor_row: 0,
             cursor_col: 0,
@@ -196,8 +194,22 @@ impl EditorDoc {
         if self.trailing_newline || !out.is_empty() {
             out.push_str(sep);
         }
-        write_atomic(&self.path, out.as_bytes())
-            .map_err(|e| format!("Speichern fehlgeschlagen: {e}"))?;
+        let target = if let Some((original, _)) = &self.opened {
+            if self.path.canonicalize().ok().as_ref() != Some(original) {
+                return Err("File moved or replaced. Reload before saving.".into());
+            }
+            original.clone()
+        } else {
+            self.path.clone()
+        };
+        write_atomic(
+            &target,
+            out.as_bytes(),
+            self.opened.as_ref().map(|(_, stamp)| stamp),
+        )
+        .map_err(|e| format!("Speichern fehlgeschlagen: {e}"))?;
+        let stamp = crate::snapshot::stamp(&target).map_err(|e| e.to_string())?;
+        self.opened = Some((target, stamp));
         self.saved_lines = self.lines.clone();
         self.dirty = false;
         Ok(())
@@ -889,6 +901,35 @@ mod tests {
         );
         // Multibyte-Zeichen zählen als ein Zeichen
         assert_eq!(wrap_segments("äöüäöüäöüäöü", 6), vec![0, 6]);
+    }
+
+    #[test]
+    fn editing_one_hardlink_preserves_other_names() {
+        let d = crate::temp_dir::TempDir::new().unwrap();
+        let original = d.path().join("original");
+        let alias = d.path().join("edit");
+        fs::write(&original, "original\n").unwrap();
+        fs::hard_link(&original, &alias).unwrap();
+        let mut doc = EditorDoc::open(&alias).unwrap();
+        doc.select_all();
+        doc.insert_str("edited");
+        doc.save().unwrap();
+        assert_eq!(fs::read(&original).unwrap(), b"original\n");
+        assert_eq!(fs::read(&alias).unwrap(), b"edited\n");
+    }
+
+    #[test]
+    fn save_refuses_external_replacement() {
+        let d = crate::temp_dir::TempDir::new().unwrap();
+        let path = d.path().join("document");
+        fs::write(&path, "old").unwrap();
+        let mut doc = EditorDoc::open(&path).unwrap();
+        doc.insert_str("new");
+        fs::rename(&path, d.path().join("backup")).unwrap();
+        fs::write(&path, "different").unwrap();
+        assert!(doc.save().is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "different");
+        assert!(doc.dirty);
     }
 
     #[test]

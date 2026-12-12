@@ -1479,9 +1479,18 @@ impl DirectorySizeApp {
         let tr = lang.strings();
         let unit_style = self.settings.size_unit_style;
         let nav_dir = self.nav_dir;
-        let action_node = self.active_action_node();
+        let right = self.dual_pane
+            && self.right_active
+            && self.main_view == MainView::Details
+            && self.secondary_pane.is_some();
+        let action_node = if right {
+            let sp = self.secondary_pane.as_ref().unwrap();
+            sp.selected.unwrap_or(sp.nav_dir)
+        } else {
+            self.active_action_node()
+        };
 
-        let (nav_summary, action_path, can_delete, can_preview) = {
+        let (nav_summary, action_path, can_preview) = {
             let store = self.vm.store().unwrap();
             let n = store.get(nav_dir).unwrap();
             let summary = format!(
@@ -1497,9 +1506,14 @@ impl DirectorySizeApp {
                 tr.col_mtime,
                 format_date_locale(n.mtime_secs, lang),
             );
+            let store = if right {
+                self.secondary_pane.as_ref().unwrap().vm.store().unwrap()
+            } else {
+                store
+            };
             let full = store.full_path(action_node);
             let is_file = store.get(action_node).map(|x| !x.is_dir()).unwrap_or(false);
-            (summary, full, action_node != NodeId::ROOT, is_file)
+            (summary, full, is_file)
         };
 
         let tree = self.size_tree_active();
@@ -1526,8 +1540,6 @@ impl DirectorySizeApp {
         }
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let right =
-                    self.dual_pane && self.right_active && self.main_view == MainView::Details;
                 let (vm, filter) = if let Some(sp) = self.secondary_pane.as_mut().filter(|_| right)
                 {
                     (&mut sp.vm, &mut sp.filter_input)
@@ -1545,6 +1557,15 @@ impl DirectorySizeApp {
                 }
                 if filter_resp.changed() {
                     let _ = vm.dispatch(Command::SetFilter(filter.clone()));
+                    if right {
+                        let sp = self.secondary_pane.as_mut().unwrap();
+                        sp.marked.clear();
+                        sp.selected = None;
+                    } else {
+                        self.multi_selected.clear();
+                        self.selection_anchor = None;
+                        let _ = self.vm.dispatch(Command::Select(None));
+                    }
                 }
                 let (fl_rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                 paint_icon(ui.painter(), fl_rect, Icon::Filter, pal.text_muted);
@@ -1577,8 +1598,12 @@ impl DirectorySizeApp {
                     }
                 }
 
-                let batch_targets = self.selected_action_nodes();
-                let can_act = can_delete || !batch_targets.is_empty();
+                let batch_targets = if right {
+                    self.secondary_pane.as_ref().unwrap().keyboard_action_ids()
+                } else {
+                    self.selected_action_nodes()
+                };
+                let can_act = !batch_targets.is_empty() && !self.vm.is_busy();
 
                 if icon_only_button(
                     ui,
@@ -1590,8 +1615,7 @@ impl DirectorySizeApp {
                 )
                 .clicked()
                 {
-                    let targets = self.selected_action_nodes();
-                    self.ask_permanent_delete_nodes(targets);
+                    self.prepare_permanent_delete(batch_targets.clone(), right);
                 }
 
                 if icon_only_button(
@@ -1604,8 +1628,7 @@ impl DirectorySizeApp {
                 )
                 .clicked()
                 {
-                    let targets = self.selected_action_nodes();
-                    self.trigger_trash_nodes(targets);
+                    self.queue_delete_nodes(&batch_targets, DeleteMode::Trash, right);
                 }
 
                 let has_move_target = !self.settings.move_targets.is_empty();
@@ -1614,7 +1637,7 @@ impl DirectorySizeApp {
                     Icon::MoveTo,
                     pal.success,
                     pal,
-                    can_act && has_move_target,
+                    can_act && has_move_target && !right,
                     tr.move_tip,
                 )
                 .clicked()
@@ -1633,13 +1656,24 @@ impl DirectorySizeApp {
                 )
                 .clicked()
                 {
-                    self.open_preview(action_node);
+                    if right {
+                        self.handle_secondary_keys(SecKeys {
+                            f3: true,
+                            ..Default::default()
+                        });
+                    } else {
+                        self.open_preview(action_node);
+                    }
                 }
 
                 if icon_only_button(ui, Icon::Refresh, pal.accent, pal, true, tr.refresh_tip)
                     .clicked()
                 {
-                    self.trigger_subtree_refresh(action_node);
+                    if right {
+                        self.refresh_secondary_if_open();
+                    } else {
+                        self.trigger_subtree_refresh(action_node);
+                    }
                 }
             });
         });
@@ -1652,8 +1686,7 @@ impl DirectorySizeApp {
         let mut target_settings_changed = false;
         let sel_summary: Option<(usize, u64)> = if self.multi_selected.len() > 1 {
             self.vm.store().map(|store| {
-                let raw: Vec<NodeId> = self.multi_selected.iter().copied().collect();
-                let dedup = store.dedup_selection(&raw);
+                let dedup = self.selected_action_nodes();
                 let total_b: u64 = dedup
                     .iter()
                     .filter_map(|&id| store.get(id).map(|n| n.allocated_size))
@@ -1788,12 +1821,7 @@ impl DirectorySizeApp {
     /// Optionale Commander-Funktionsleiste (nur sichtbar bei Split oder aktivierten MC-Modulen).
     pub(super) fn show_mc_bar(&mut self, ui: &mut egui::Ui) {
         let mc = self.settings.mc_features;
-        if !self.dual_pane {
-            return;
-        }
-        if self.vm.store().is_none()
-            || matches!(self.main_view, MainView::Settings | MainView::Excludes)
-        {
+        if !self.dual_pane || self.main_view != MainView::Details || self.vm.store().is_none() {
             return;
         }
         let pal = self.palette;

@@ -1,5 +1,6 @@
 //! Background deletion for both file panes, the basket and verified photo copies.
 use super::*;
+use dirsize_core::snapshot::{stamp, Stamp};
 use dirsize_core::{CoreError, DeleteProgress};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
@@ -179,6 +180,7 @@ impl DeleteProgress for Observer<'_> {
 
 pub(super) struct Request {
     paths: Vec<PathBuf>,
+    stamps: Vec<Stamp>,
     mode: DeleteMode,
     right: bool,
 }
@@ -206,9 +208,24 @@ pub(super) struct Job {
 }
 
 impl DirectorySizeApp {
+    pub(super) fn capture_delete_targets(&mut self, paths: &[PathBuf]) -> Option<Vec<Stamp>> {
+        match paths
+            .iter()
+            .map(|p| stamp(p))
+            .collect::<std::io::Result<_>>()
+        {
+            Ok(stamps) => Some(stamps),
+            Err(error) => {
+                self.status_toast = Some((error.to_string(), true));
+                None
+            }
+        }
+    }
+
     pub(super) fn queue_delete_paths(
         &mut self,
         paths: Vec<PathBuf>,
+        stamps: Vec<Stamp>,
         mode: DeleteMode,
         right: bool,
     ) {
@@ -217,7 +234,12 @@ impl DirectorySizeApp {
             && self.photo_batch.is_none()
             && !paths.is_empty()
         {
-            self.queued_delete = Some(Request { paths, mode, right });
+            self.queued_delete = Some(Request {
+                paths,
+                stamps,
+                mode,
+                right,
+            });
         }
     }
     pub(super) fn queue_delete_nodes(&mut self, ids: &[NodeId], mode: DeleteMode, right: bool) {
@@ -238,7 +260,9 @@ impl DirectorySizeApp {
             self.status_toast = Some((self.settings.lang.strings().err_root_delete.into(), true));
             return;
         }
-        self.queue_delete_paths(paths, mode, right);
+        if let Some(stamps) = self.capture_delete_targets(&paths) {
+            self.queue_delete_paths(paths, stamps, mode, right);
+        }
     }
     fn launch_delete(&mut self, req: Request, ctx: egui::Context) {
         let opts = self.scan_options();
@@ -276,7 +300,26 @@ impl DirectorySizeApp {
             ));
             return;
         };
-        let ids = store.dedup_selection(&ids);
+        if store.dedup_selection(&ids) != ids
+            || req.stamps.len() != ids.len()
+            || req
+                .paths
+                .iter()
+                .zip(&req.stamps)
+                .any(|(path, expected)| stamp(path).as_ref().ok() != Some(expected))
+        {
+            self.status_toast = Some((
+                self.settings
+                    .lang
+                    .text(
+                        "Auswahl hat sich geändert. Bitte erneut prüfen.",
+                        "Selection changed. Please review it again.",
+                    )
+                    .into(),
+                true,
+            ));
+            return;
+        }
         let total = if req.mode == DeleteMode::Permanent {
             ids.iter()
                 .filter_map(|&id| store.get(id))
@@ -308,7 +351,7 @@ impl DirectorySizeApp {
                 interrupted: false,
             };
             let mut partial = Vec::new();
-            for id in ids {
+            for (id, expected) in ids.into_iter().zip(req.stamps) {
                 if run.stopped() {
                     break;
                 }
@@ -316,6 +359,18 @@ impl DirectorySizeApp {
                     break;
                 };
                 let path = store.full_path(id);
+                if !stamp(&path).is_ok_and(|s| {
+                    s.same_object(&expected)
+                        && s.len == expected.len
+                        && s.modified == expected.modified
+                }) {
+                    run.failed();
+                    out.error = Some(format!(
+                        "{} — Auswahl geändert / Selection changed",
+                        path.display()
+                    ));
+                    continue;
+                }
                 let before = run.count();
                 match vm.delete_node(id, mode, Some(&mut observer)) {
                     Ok(CommandOutcome::Deleted {
@@ -391,36 +446,25 @@ impl DirectorySizeApp {
 
     pub(super) fn show_delete_job(&mut self, ui: &mut egui::Ui) -> bool {
         let ctx = ui.ctx();
-        if let Some(req) = &self.queued_delete {
-            let busy = if req.right {
-                self.secondary_pane
+        if self.queued_delete.is_some()
+            && (self.vm.is_busy()
+                || self
+                    .secondary_pane
                     .as_ref()
-                    .is_some_and(|sp| sp.vm.is_busy())
-            } else {
-                self.vm.is_busy()
-            };
-            if busy {
-                if req.right {
-                    if let Some(sp) = self.secondary_pane.as_mut() {
-                        let _ = sp.vm.poll_async_jobs();
-                    }
-                } else {
-                    self.poll_jobs(ctx);
-                }
-                let lang = self.settings.lang;
-                egui::Modal::new(egui::Id::unique("prepare-delete")).show(ctx, |ui| {
-                    ui.spinner();
-                    ui.label(lang.text(
-                        "Löschvorgang wird nach dem laufenden Scan gestartet.",
-                        "Deletion will start when the current scan finishes.",
-                    ));
-                    if ui.button(lang.text("Stoppen", "Stop")).clicked() {
-                        self.queued_delete = None;
-                    }
-                });
-                ctx.request_repaint_after(Duration::from_millis(50));
-                return true;
-            }
+                    .is_some_and(|sp| sp.vm.is_busy()))
+        {
+            self.queued_delete = None;
+            self.status_toast = Some((
+                self.settings
+                    .lang
+                    .text(
+                        "Scan läuft. Danach bitte erneut auswählen.",
+                        "Scan in progress. Select again after it completes.",
+                    )
+                    .into(),
+                true,
+            ));
+            return false;
         }
         if let Some(req) = self.queued_delete.take() {
             self.launch_delete(req, ctx.clone());

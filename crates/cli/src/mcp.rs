@@ -898,6 +898,9 @@ impl Server {
     fn trash_one(&mut self, raw: &str) -> Result<(PathBuf, u64, Option<PathBuf>), String> {
         let path = resolve_no_follow(raw)?;
         self.check_allowed(&path)?;
+        if self.allowed_roots.contains(&path) {
+            return Err("refusing to trash a configured --root".into());
+        }
         if is_sensitive_user_path(&path) {
             return Err(format!(
                 "refusing to trash sensitive user directory: {}",

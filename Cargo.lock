@@ -405,7 +405,6 @@ dependencies = [
  "dirsize-scanner",
  "dirsize-viewmodel",
  "libc",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -413,6 +412,7 @@ name = "dirsize-core"
 version = "0.1.2612103"
 dependencies = [
  "rustix 1.1.6",
+ "windows-sys 0.61.2",
  "zstd",
 ]
 

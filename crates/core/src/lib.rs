@@ -12,6 +12,7 @@ pub mod mc_tools;
 pub mod nav;
 pub mod preview;
 pub mod report;
+pub mod snapshot;
 pub mod sync;
 pub mod temp_dir;
 pub mod update;

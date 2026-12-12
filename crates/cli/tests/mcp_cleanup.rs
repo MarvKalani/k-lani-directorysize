@@ -574,3 +574,24 @@ fn whole_mb_threshold_binds_plan_but_direct_empty_includes_small_items() {
     assert_eq!(get(&emptied, "total_entries").as_u64(), Some(1));
     assert!(!files.join("small").exists());
 }
+
+#[test]
+fn explicit_scope_is_not_itself_a_trash_target() {
+    let tmp = TempDir::new().unwrap();
+    let scope = tmp.path().join("allowed");
+    fs::create_dir(&scope).unwrap();
+    fs::write(scope.join("keep.txt"), "original").unwrap();
+    let mut c = Client::new(tmp.path(), &scope, &["--allow-trash"]);
+    let result = c.rpc(
+        "tools/call",
+        Json::obj(vec![
+            ("name", Json::str("move_to_trash")),
+            (
+                "arguments",
+                Json::obj(vec![("paths", Json::Arr(vec![path(&scope)]))]),
+            ),
+        ]),
+    );
+    assert_eq!(get(&result, "isError").as_bool(), Some(true));
+    assert_eq!(fs::read(scope.join("keep.txt")).unwrap(), b"original");
+}

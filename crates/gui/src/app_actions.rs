@@ -39,7 +39,7 @@ impl DirectorySizeApp {
     /// While a scan is still running the tree is a partial copy: file operations wait until
     /// it is done (the next copy would otherwise bring removed entries back).
     pub(super) fn block_while_live_scan(&mut self) -> bool {
-        if self.vm.is_live_partial() {
+        if self.vm.is_busy() {
             let tr = self.settings.lang.strings();
             self.status_toast = Some((tr.live_partial_hint.to_string(), true));
             return true;
@@ -57,6 +57,12 @@ impl DirectorySizeApp {
             self.status_toast = Some((error, true));
             return;
         }
+        self.multi_selected.clear();
+        self.selection_anchor = None;
+        self.top_sel = None;
+        self.view_restore = None;
+        self.lists_cache = ListsCache::default();
+        self.nav_dir_path = None;
         self.cleanup_cache = None;
         self.analysis = Default::default();
         let options = self.scan_options();
@@ -115,6 +121,9 @@ impl DirectorySizeApp {
             .vm
             .store()
             .and_then(|s| child_on_path(s, dir_id, self.nav_dir));
+        self.multi_selected.clear();
+        self.selection_anchor = None;
+        self.top_sel = None;
         self.nav_dir = dir_id;
         self.nav_dir_path = self.vm.store().map(|s| s.full_path(dir_id));
         let _ = self.vm.dispatch(Command::RevealNode(dir_id));
@@ -559,7 +568,8 @@ impl DirectorySizeApp {
             self.multi_selected.insert(id);
         }
         self.selection_anchor = Some(id);
-        let _ = self.vm.dispatch(Command::Select(Some(id)));
+        let selected = self.multi_selected.contains(&id).then_some(id);
+        let _ = self.vm.dispatch(Command::Select(selected));
     }
 
     pub(super) fn select_range_in_list(
@@ -601,20 +611,29 @@ impl DirectorySizeApp {
         let Some(store) = self.vm.store() else {
             return Vec::new();
         };
-        if !self.multi_selected.is_empty() {
-            let raw: Vec<NodeId> = self.multi_selected.iter().copied().collect();
-            let mut deduped = store.dedup_selection(&raw);
-            deduped.sort_unstable();
-            if !deduped.is_empty() {
-                return deduped;
-            }
+        if self.main_view != MainView::Details || self.vm.is_busy() {
+            return Vec::new();
         }
-        let single = self.active_action_node();
-        if single != NodeId::ROOT {
-            vec![single]
+        if self.multi_selected.is_empty() && self.vm.selected().is_none_or(|id| id == self.nav_dir)
+        {
+            return Vec::new();
+        }
+        let rows = self.details_rows();
+        let mut ids: Vec<_> = if self.multi_selected.is_empty() {
+            self.vm
+                .selected()
+                .filter(|id| rows.iter().any(|r| r.id == *id))
+                .into_iter()
+                .collect()
         } else {
-            Vec::new()
-        }
+            rows.iter()
+                .filter(|r| self.multi_selected.contains(&r.id))
+                .map(|r| r.id)
+                .collect()
+        };
+        ids = store.dedup_selection(&ids);
+        ids.sort_unstable();
+        ids
     }
 
     /// Aktiver Knoten für Kontext-Aktionen (selektierte Zeile rechts, sonst `nav_dir`).
@@ -673,7 +692,7 @@ impl DirectorySizeApp {
         self.prepare_permanent_delete(ids, false);
     }
 
-    fn prepare_permanent_delete(&mut self, ids: Vec<NodeId>, right: bool) {
+    pub(super) fn prepare_permanent_delete(&mut self, ids: Vec<NodeId>, right: bool) {
         let tr = self.settings.lang.strings();
         let store = if right {
             self.secondary_pane
@@ -716,8 +735,12 @@ impl DirectorySizeApp {
         };
         let paths: Vec<PathBuf> = deduped.iter().map(|&id| store.full_path(id)).collect();
         let warnings = ui_cleanup::delete_warnings(store, &deduped, &self.settings);
+        let Some(stamps) = self.capture_delete_targets(&paths) else {
+            return;
+        };
         self.pending_perm_delete = Some(PendingPermanentDelete {
             paths,
+            stamps,
             right,
             headline,
             warnings,
@@ -729,7 +752,12 @@ impl DirectorySizeApp {
             return;
         }
         if let Some(pending) = self.pending_perm_delete.take() {
-            self.queue_delete_paths(pending.paths, DeleteMode::Permanent, pending.right);
+            self.queue_delete_paths(
+                pending.paths,
+                pending.stamps,
+                DeleteMode::Permanent,
+                pending.right,
+            );
         }
     }
 

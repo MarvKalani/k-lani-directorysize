@@ -142,7 +142,7 @@ impl DirectorySizeApp {
         let lang = self.settings.lang;
         let tr = lang.strings();
         let targets = self.selected_action_nodes();
-        let multiple = self.multi_selected.len() > 1;
+        let multiple = targets.len() > 1;
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(lang.text("Auswahl", "Selection"))
@@ -165,7 +165,7 @@ impl DirectorySizeApp {
         if multiple {
             ui.heading(format!(
                 "{} {}",
-                format_int_locale(self.multi_selected.len() as u64, lang),
+                format_int_locale(targets.len() as u64, lang),
                 lang.text("markiert", "selected")
             ));
             let allocated = targets

@@ -1,11 +1,9 @@
 //! Session-local, immutable cleanup manifests. Discovery sends only a tool schema.
 mod bins;
 mod wire;
+use dirsize_core::snapshot;
 pub(super) use wire::definition;
 use wire::render;
-mod snapshot;
-#[cfg(windows)]
-mod windows;
 
 use super::*;
 use bins::Bin;
@@ -493,7 +491,8 @@ impl Server {
                 .and_then(|raw| resolve_no_follow(raw).ok())
                 .is_some_and(|resolved| resolved == p && s.check_allowed(&resolved).is_ok())
         };
-        if !allowed_path(self, path)
+        if self.allowed_roots.contains(path)
+            || !allowed_path(self, path)
             || is_sensitive_user_path(path)
             || unit.bin.as_ref().is_some_and(|b| !b.valid())
             || unit.sidecar.as_ref().is_some_and(|(p, old)| {
@@ -558,7 +557,7 @@ impl Server {
                     #[cfg(unix)]
                     let moved = SystemDeleteProvider.trash_planned(&p);
                     #[cfg(windows)]
-                    let moved = windows::recycle(&p);
+                    let moved = SystemDeleteProvider.delete(&p, DeleteMode::Trash);
                     #[cfg(not(any(unix, windows)))]
                     let moved: Result<dirsize_core::DeleteReport, _> = Err("no recoverable trash");
                     let Ok(report) = moved else {

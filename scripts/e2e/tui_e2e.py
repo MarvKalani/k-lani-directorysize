@@ -12,7 +12,10 @@ from pexpect.fdpexpect import fdspawn
 # Runs in a throw-away sandbox (own HOME, XDG dirs, trash) – never touches your real files.
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BIN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO, "target", "release", "k-dirsize")
-BASE = os.environ.get("E2E_DIR") or tempfile.mkdtemp(prefix="k-dirsize-e2e-")
+# E2E_DIR names a parent. Never remove a caller-provided directory.
+if os.environ.get("E2E_DIR"):
+    os.makedirs(os.environ["E2E_DIR"], exist_ok=True)
+BASE = tempfile.mkdtemp(prefix="k-dirsize-e2e-", dir=os.environ.get("E2E_DIR") or None)
 ANSI = re.compile(rb"\x1b\[[0-9;?<>]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]|\x1b[=>78]")
 
 F = {"F2": "\x1b[12~", "F3": "\x1b[13~", "F4": "\x1b[14~", "F5": "\x1b[15~", "F6": "\x1b[17~",
@@ -30,7 +33,6 @@ def blocks(n):
 
 
 def setup():
-    shutil.rmtree(BASE, ignore_errors=True)
     L = f"{BASE}/L"; R = f"{BASE}/R"
     for d in [f"{L}/docs", f"{L}/photos", f"{L}/music", f"{R}/photos", f"{BASE}/home", f"{BASE}/cfg/k-dirsize",
               f"{BASE}/data", f"{BASE}/bin"]:
@@ -152,9 +154,32 @@ def check_terminal_close(path):
                     child.kill()
 
 
+def check_cleanup_targets():
+    for key in ("F8", "D"):
+        root = os.path.join(BASE, "cleanup-" + key)
+        cache = os.path.join(root, "preview-cache")
+        original = os.path.join(root, "original.bin")
+        os.makedirs(cache)
+        with open(original, "wb") as file:
+            file.write(blocks(32))
+        with open(os.path.join(cache, "CACHEDIR.TAG"), "w") as file:
+            file.write("Signature: 8a477f597d28d172789f06886806bc55\n")
+        tui = Tui(root)
+        try:
+            tui.send("t", "t")
+            tui.mark()
+            tui.send(key)
+            check(key + " confirms the displayed cleanup path", tui.sees("preview-cache"), tail(tui))
+            tui.send("y", t=0.6)
+            check(key + " keeps unrelated top file", os.path.isfile(original) and not os.path.exists(cache))
+        finally:
+            tui.quit()
+
+
 def main():
     L, R = setup()
     check_terminal_close(L)
+    check_cleanup_targets()
 
     # ---------- single pane basics ----------
     t = Tui(L)

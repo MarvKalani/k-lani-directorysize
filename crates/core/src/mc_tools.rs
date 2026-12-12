@@ -56,7 +56,9 @@ pub fn rename_entry(src: &Path, new_name: &str) -> Result<PathBuf, String> {
     if dst.symlink_metadata().is_ok() {
         return Err(format!("Ziel existiert bereits: {}", dst.display()));
     }
-    fs::rename(src, &dst).map_err(|e| format!("Umbenennen fehlgeschlagen: {e}"))?;
+    crate::validate_safe_delete_path(src).map_err(|e| e.to_string())?;
+    crate::delete::rename_planned(src, &dst)
+        .map_err(|e| format!("Umbenennen fehlgeschlagen: {e}"))?;
     Ok(dst)
 }
 
@@ -268,7 +270,19 @@ pub fn extract_archive(archive: &Path, dest_dir: &Path) -> Result<(), String> {
     if let Some(directory) = crate::audit::app_storage_directory() {
         return sandbox_archive::extract(directory, archive, dest_dir);
     }
-    extract_archive_direct(archive, dest_dir)
+    let dest = std::path::absolute(dest_dir).map_err(|e| e.to_string())?;
+    if fs::symlink_metadata(&dest).is_ok() {
+        return Err(format!(
+            "Ziel existiert bereits / Destination already exists: {}",
+            dest.display()
+        ));
+    }
+    let parent = dest.parent().ok_or("Missing destination parent")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let staging = crate::temp_dir::TempDir::new_in(parent).map_err(|e| e.to_string())?;
+    let output = staging.path().join("unpacked");
+    extract_archive_direct(archive, &output)?;
+    crate::delete::rename_planned(&output, &dest).map_err(|e| e.to_string())
 }
 
 fn extract_archive_direct(archive: &Path, dest_dir: &Path) -> Result<(), String> {
@@ -293,7 +307,7 @@ fn extract_archive_direct(archive: &Path, dest_dir: &Path) -> Result<(), String>
                 .map_err(|e| format!("'tar' nicht verfügbar: {e}"))?
         } else {
             Command::new("unzip")
-                .arg("-o")
+                .arg("-n")
                 .arg(&safe_archive)
                 .arg("-d")
                 .arg(dest_dir)
@@ -377,7 +391,31 @@ pub fn create_archive(
     if let Some(directory) = crate::audit::app_storage_directory() {
         return sandbox_archive::create(directory, base_dir, &rel_names, dest_archive);
     }
-    create_archive_direct(base_dir, &rel_names, dest_archive, false)
+    let dest = std::path::absolute(dest_archive).map_err(|e| e.to_string())?;
+    if fs::symlink_metadata(&dest).is_ok() {
+        return Err(format!(
+            "Ziel existiert bereits / Destination already exists: {}",
+            dest.display()
+        ));
+    }
+    let parent = dest.parent().ok_or("Missing archive parent")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let staging = crate::temp_dir::TempDir::new_in(parent).map_err(|e| e.to_string())?;
+    let workspace = staging.path().canonicalize().map_err(|e| e.to_string())?;
+    for member in &rel_names {
+        if base_dir
+            .join(member)
+            .canonicalize()
+            .is_ok_and(|src| workspace.starts_with(src))
+        {
+            return Err("Archive cannot contain its own output directory".into());
+        }
+    }
+    let output = staging
+        .path()
+        .join(dest.file_name().ok_or("Missing archive name")?);
+    create_archive_direct(base_dir, &rel_names, &output, false)?;
+    crate::delete::rename_planned(&output, &dest).map_err(|e| e.to_string())
 }
 
 fn create_archive_direct(
@@ -458,6 +496,20 @@ fn create_archive_direct(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archives_never_overwrite_an_existing_destination() {
+        let d = crate::temp_dir::TempDir::new().unwrap();
+        let archive = d.path().join("photos.zip");
+        let output = d.path().join("photos");
+        fs::create_dir(&output).unwrap();
+        fs::write(output.join("image"), "original").unwrap();
+        fs::write(&archive, "archive").unwrap();
+        assert!(create_archive(d.path(), &["photos".to_string()], &archive).is_err());
+        assert!(extract_archive(&archive, &output).is_err());
+        assert_eq!(fs::read(&archive).unwrap(), b"archive");
+        assert_eq!(fs::read(output.join("image")).unwrap(), b"original");
+    }
 
     #[test]
     fn wildcard_matcher_handles_stars_questions_and_case() {

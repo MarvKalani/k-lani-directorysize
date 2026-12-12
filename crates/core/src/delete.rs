@@ -61,26 +61,29 @@ pub fn validate_safe_delete_path(path: &Path) -> Result<(), CoreError> {
     if normal_components == 0 {
         return Err(CoreError::UnsafePath(path.to_path_buf()));
     }
-    // Das eigene Home-Verzeichnis als Ganzes niemals löschen/verschieben.
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()));
-    if let Some(home) = home {
-        let home = PathBuf::from(home);
-        let trimmed = PathBuf::from(
-            path.as_os_str()
-                .to_string_lossy()
-                .trim_end_matches(['/', '\\']),
-        );
-        if trimmed == home
-            || fs::canonicalize(path)
-                .ok()
-                .zip(fs::canonicalize(&home).ok())
-                .map(|(a, b)| a == b)
-                .unwrap_or(false)
-        {
-            return Err(CoreError::UnsafePath(path.to_path_buf()));
+    // Resolve the containing directory, keeping the final link itself as the target.
+    let reject = || CoreError::UnsafePath(path.to_owned());
+    let absolute = std::path::absolute(path).map_err(|_| reject())?;
+    let name = absolute.file_name().ok_or_else(reject)?;
+    let parent = absolute.parent().ok_or_else(reject)?;
+    let resolved = parent.canonicalize().map_err(|_| reject())?.join(name);
+    let path = resolved.as_path();
+    #[cfg(windows)]
+    if path.components().any(|c|matches!(c,Component::Normal(n) if n.to_string_lossy().ends_with([' ','.']) || n.to_string_lossy().contains(':'))) {
+        return Err(reject());
+    }
+    let normal_components = path
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .count();
+    if let Some(home) = crate::home_dir() {
+        let home = home.canonicalize().unwrap_or(home);
+        if home.starts_with(path) || path.canonicalize().is_ok_and(|p| p == home) {
+            return Err(reject());
         }
+    }
+    if fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        reject_mounts(path)?;
     }
     #[cfg(unix)]
     if normal_components == 1 {
@@ -136,6 +139,28 @@ pub fn validate_safe_delete_path(path: &Path) -> Result<(), CoreError> {
     Ok(())
 }
 
+fn reject_mounts(path: &Path) -> Result<(), CoreError> {
+    let mounts = crate::snapshot::mountpoints().map_err(|e| CoreError::Io(e.to_string()))?;
+    if mounts.iter().any(|m| m.starts_with(path)) {
+        return Err(CoreError::UnsafePath(path.into()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(parent) = path.parent() {
+            let device = |p: &Path| {
+                fs::symlink_metadata(p)
+                    .map(|m| m.dev())
+                    .map_err(|e| CoreError::Io(e.to_string()))
+            };
+            if device(parent)? != device(path)? {
+                return Err(CoreError::UnsafePath(path.into()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Zero-Dependency Standard-Löschprovider:
 /// - `DeleteMode::Trash`: FreeDesktop XDG-Trash-Spec inkl. **Partitions-Trash (`<mount>/.Trash-<uid>`)**
 ///   für instant 0-Copy `rename()` auf externen Laufwerken/Partitionen (z. B. `/d`)!
@@ -159,7 +184,19 @@ impl DeleteProvider for SystemDeleteProvider {
         match mode {
             DeleteMode::Trash => move_to_trash(path),
             DeleteMode::Permanent => {
-                remove_permanent(path)?;
+                #[cfg(any(unix, windows))]
+                {
+                    struct Continue;
+                    impl DeleteProgress for Continue {
+                        fn before(&mut self, _: &Path) -> Result<(), CoreError> {
+                            Ok(())
+                        }
+                        fn removed(&mut self) {}
+                    }
+                    observed::remove(path, &mut Continue)?;
+                }
+                #[cfg(not(any(unix, windows)))]
+                return Err(CoreError::UnsafePath(path.into()));
                 Ok(DeleteReport {
                     trash_destination: None,
                 })
@@ -182,15 +219,6 @@ impl DeleteProvider for SystemDeleteProvider {
         let result = self.delete(path, mode)?;
         progress.removed();
         Ok(result)
-    }
-}
-
-fn remove_permanent(path: &Path) -> Result<(), CoreError> {
-    let meta = fs::symlink_metadata(path).map_err(|e| CoreError::Io(e.to_string()))?;
-    if meta.is_dir() {
-        fs::remove_dir_all(path).map_err(|e| CoreError::Io(e.to_string()))
-    } else {
-        fs::remove_file(path).map_err(|e| CoreError::Io(e.to_string()))
     }
 }
 
@@ -231,7 +259,7 @@ fn move_to_trash_impl(path: &Path, copy_fallback: bool) -> Result<DeleteReport, 
             let home = std::env::var("HOME")
                 .map_err(|_| CoreError::Io("HOME-Umgebungsvariable nicht gesetzt".into()))?;
             let mac_trash = PathBuf::from(home).join(".Trash");
-            fs::create_dir_all(&mac_trash).map_err(|e| CoreError::Io(e.to_string()))?;
+            ensure_trash_dir(&mac_trash).map_err(|e| CoreError::Io(e.to_string()))?;
             let file_name = abs_path
                 .file_name()
                 .ok_or_else(|| CoreError::UnsafePath(abs_path.clone()))?;
@@ -257,13 +285,9 @@ fn move_to_trash_impl(path: &Path, copy_fallback: bool) -> Result<DeleteReport, 
 
     let files_dir = trash_root.join("files");
     let info_dir = trash_root.join("info");
-    use std::os::unix::fs::DirBuilderExt;
-    let mut dirs = fs::DirBuilder::new();
-    dirs.recursive(true).mode(0o700);
-    dirs.create(&files_dir)
-        .map_err(|e| CoreError::Io(e.to_string()))?;
-    dirs.create(&info_dir)
-        .map_err(|e| CoreError::Io(e.to_string()))?;
+    for dir in [&trash_root, &files_dir, &info_dir] {
+        ensure_trash_dir(dir).map_err(|e| CoreError::Io(e.to_string()))?;
+    }
 
     let base_name = abs_path
         .file_name()
@@ -307,22 +331,18 @@ fn move_to_trash_impl(path: &Path, copy_fallback: bool) -> Result<DeleteReport, 
         return Err(CoreError::Io(e.to_string()));
     }
     drop(info_handle);
-    let moved = if copy_fallback {
-        fs::rename(&abs_path, &dest_file)
-    } else {
-        rename_planned(&abs_path, &dest_file)
-    };
+    let moved = rename_planned(&abs_path, &dest_file);
     match moved {
         Ok(()) => Ok(DeleteReport {
             trash_destination: Some(dest_file),
         }),
         Err(err) if copy_fallback && err.raw_os_error() == Some(18) /* EXDEV: Cross-Device Fallback */ => {
-            if let Err(copy_err) = copy_recursive(&abs_path, &dest_file) {
-                let _ = fs::remove_file(&dest_info);
-                let _ = remove_permanent(&dest_file);
-                return Err(CoreError::Io(copy_err.to_string()));
+            if let Err(e) = copy_then_remove(&abs_path, &dest_file) {
+                if fs::symlink_metadata(&dest_file).is_err() {
+                    let _ = fs::remove_file(&dest_info);
+                }
+                return Err(e);
             }
-            remove_permanent(&abs_path)?;
             Ok(DeleteReport {
                 trash_destination: Some(dest_file),
             })
@@ -335,7 +355,7 @@ fn move_to_trash_impl(path: &Path, copy_fallback: bool) -> Result<DeleteReport, 
 }
 
 #[cfg(unix)]
-fn rename_planned(src: &Path, dst: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_planned(src: &Path, dst: &Path) -> std::io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
     {
         use rustix::fs::{renameat_with, RenameFlags, CWD};
@@ -343,7 +363,7 @@ fn rename_planned(src: &Path, dst: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
     {
-        fs::rename(src, dst)
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -379,11 +399,25 @@ fn move_to_app_trash(path: &Path, trash: &Path) -> Result<DeleteReport, CoreErro
 }
 
 #[cfg(unix)]
+fn ensure_trash_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let m = fs::symlink_metadata(dir)?;
+    if !m.is_dir() || m.uid() != rustix::process::geteuid().as_raw() {
+        return Err(std::io::Error::other("Unsafe trash directory"));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn select_trash_location(abs_path: &Path, src_dev: u64) -> Result<(PathBuf, String), CoreError> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::MetadataExt;
 
     let data_home = if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        if !xdg.is_empty() {
+        if Path::new(&xdg).is_absolute() {
             PathBuf::from(xdg)
         } else {
             default_home_data_dir()?
@@ -392,6 +426,9 @@ fn select_trash_location(abs_path: &Path, src_dev: u64) -> Result<(PathBuf, Stri
         default_home_data_dir()?
     };
     let home_trash = data_home.join("Trash");
+    if home_trash.starts_with(abs_path) {
+        return Err(CoreError::UnsafePath(abs_path.to_owned()));
+    }
 
     // Device und UID von `data_home` (oder dem nächsten existierenden Elternverzeichnis) bestimmen
     let home_meta = nearest_existing_metadata(&data_home).or_else(|| {
@@ -403,13 +440,15 @@ fn select_trash_location(abs_path: &Path, src_dev: u64) -> Result<(PathBuf, Stri
     if let Some(meta) = home_meta {
         if meta.dev() != src_dev {
             // Andere Partition (z. B. `/d`): FreeDesktop `<mount>/.Trash-<uid>` für instant 0-Copy `rename()`!
-            let uid = meta.uid();
+            let uid = rustix::process::geteuid().as_raw();
             if let Some(mount_root) = find_mount_root_for_path(abs_path, src_dev) {
                 let part_trash = mount_root.join(format!(".Trash-{uid}"));
                 let files_dir = part_trash.join("files");
                 let info_dir = part_trash.join("info");
-                if fs::create_dir_all(&files_dir).is_ok() && fs::create_dir_all(&info_dir).is_ok() {
-                    let _ = fs::set_permissions(&part_trash, fs::Permissions::from_mode(0o700));
+                if ensure_trash_dir(&part_trash).is_ok()
+                    && ensure_trash_dir(&files_dir).is_ok()
+                    && ensure_trash_dir(&info_dir).is_ok()
+                {
                     // FreeDesktop-Spec: in Partitions-Trash ist `Path=` relativ zum Mountpoint!
                     let rel = abs_path
                         .strip_prefix(&mount_root)
@@ -464,97 +503,42 @@ fn find_mount_root_for_path(abs_path: &Path, target_dev: u64) -> Option<PathBuf>
 }
 
 #[cfg(windows)]
+mod windows;
+
+#[cfg(windows)]
 fn move_to_trash(path: &Path) -> Result<DeleteReport, CoreError> {
-    use std::os::windows::ffi::OsStrExt;
-
-    // Zero-Dependency Win32 `SHFileOperationW` -> nativer Windows-Papierkorb ($Recycle.Bin).
-    // shellapi.h packt SHFILEOPSTRUCTW unter 32-Bit-Windows mit `pshpack1` (1-Byte-Alignment);
-    // unter x64 gilt das natürliche C-Layout.
-    #[cfg_attr(target_pointer_width = "64", repr(C))]
-    #[cfg_attr(not(target_pointer_width = "64"), repr(C, packed(1)))]
-    struct ShFileOpStructW {
-        hwnd: *mut core::ffi::c_void,
-        w_func: u32,
-        p_from: *const u16,
-        p_to: *const u16,
-        f_flags: u16,
-        f_any_operations_aborted: i32,
-        h_name_mappings: *mut core::ffi::c_void,
-        lpsz_progress_title: *const u16,
-    }
-
-    #[link(name = "shell32")]
-    extern "system" {
-        fn SHFileOperationW(lp_file_op: *mut ShFileOpStructW) -> i32;
-    }
-
-    const FO_DELETE: u32 = 3;
-    const FOF_SILENT: u16 = 0x0004;
-    const FOF_NOCONFIRMATION: u16 = 0x0010;
-    const FOF_ALLOWUNDO: u16 = 0x0040;
-    const FOF_NOERRORUI: u16 = 0x0400;
-    // Ohne dieses Flag löscht Windows Dateien, die NICHT in den Papierkorb passen
-    // (Netzlaufwerk, zu groß, Papierkorb deaktiviert) wegen FOF_NOCONFIRMATION
-    // stillschweigend ENDGÜLTIG. FOF_WANTNUKEWARNING erzwingt dann eine Rückfrage.
-    const FOF_WANTNUKEWARNING: u16 = 0x4000;
-
-    let abs_path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|e| CoreError::Io(e.to_string()))?
-            .join(path)
-    };
-    // Extended-Length-Präfix `\\?\` entfernen, da `SHFileOperationW` klassische Win32-Pfade erwartet
-    let clean = abs_path
-        .to_str()
-        .and_then(|s| s.strip_prefix(r"\\?\"))
-        .map(PathBuf::from)
-        .unwrap_or(abs_path);
-
-    if fs::symlink_metadata(&clean).is_err() {
-        return Err(CoreError::Io(format!(
-            "Pfad existiert nicht: {}",
-            clean.display()
-        )));
-    }
-
-    let mut wide: Vec<u16> = clean.as_os_str().encode_wide().collect();
-    wide.push(0);
-    wide.push(0); // Doppel-Null-Terminierung gemäß SHFileOperationW-Spezifikation
-
-    let mut op = ShFileOpStructW {
-        hwnd: core::ptr::null_mut(),
-        w_func: FO_DELETE,
-        p_from: wide.as_ptr(),
-        p_to: core::ptr::null(),
-        f_flags: FOF_ALLOWUNDO
-            | FOF_NOCONFIRMATION
-            | FOF_NOERRORUI
-            | FOF_SILENT
-            | FOF_WANTNUKEWARNING,
-        f_any_operations_aborted: 0,
-        h_name_mappings: core::ptr::null_mut(),
-        lpsz_progress_title: core::ptr::null(),
-    };
-
-    let rc = unsafe { SHFileOperationW(&mut op) };
-    if rc != 0 || op.f_any_operations_aborted != 0 {
-        return Err(CoreError::Io(format!(
-            "Windows-Papierkorb fehlgeschlagen (Code 0x{rc:X})"
-        )));
-    }
-    Ok(DeleteReport {
-        trash_destination: None,
-    })
+    let path = std::path::absolute(path).map_err(|e| CoreError::Io(e.to_string()))?;
+    windows::shell_recycle(&path).map_err(|e| CoreError::Io(e.to_string()))?;
+    Ok(DeleteReport::default())
 }
 
 #[cfg(not(any(unix, windows)))]
 fn move_to_trash(path: &Path) -> Result<DeleteReport, CoreError> {
-    remove_permanent(path)?;
-    Ok(DeleteReport {
-        trash_destination: None,
-    })
+    Err(CoreError::UnsafePath(path.into()))
+}
+
+#[cfg(windows)]
+pub(crate) fn rename_planned(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+    let wide = |p: &Path| {
+        p.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    let src = wide(src);
+    let dst = wide(dst);
+    if unsafe { MoveFileW(src.as_ptr(), dst.as_ptr()) } == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn rename_planned(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// Verschiebt eine Datei oder ein Verzeichnis kollisionssicher in `target_dir`.
@@ -629,16 +613,13 @@ pub fn copy_path_to_dir(src: &Path, target_dir: &Path) -> Result<PathBuf, CoreEr
         .file_name()
         .ok_or_else(|| CoreError::UnsafePath(src.to_path_buf()))?;
     let dest = unique_destination_in_dir(target_dir, file_name);
-    if let Err(err) = copy_recursive(src, &dest) {
-        let _ = remove_permanent(&dest);
-        return Err(CoreError::Io(err.to_string()));
-    }
+    staged_copy(src, &dest).map_err(|e| CoreError::Io(e.to_string()))?;
     Ok(dest)
 }
 
 /// Macht eine protokollierte Aktion rückgängig, ohne bestehende Dateien zu überschreiben:
 /// Verschieben/Papierkorb/Umbenennen zurück an den alten Ort, eine Kopie in den Papierkorb,
-/// einen neuen Ordner entfernen (leer: löschen, sonst Papierkorb).
+/// einen neuen Ordner nur entfernen, solange er leer ist.
 pub fn undo_action(
     kind: ActionKind,
     original_source: &Path,
@@ -668,10 +649,8 @@ pub fn undo_action(
                 )));
             }
             validate_safe_delete_path(original_source)?;
-            if fs::remove_dir(original_source).is_ok() {
-                return Ok(None);
-            }
-            return Ok(move_to_trash(original_source)?.trash_destination);
+            fs::remove_dir(original_source).map_err(|e| CoreError::Io(e.to_string()))?;
+            return Ok(None);
         }
         _ => {}
     }
@@ -749,14 +728,10 @@ fn unique_destination_in_dir(target_dir: &Path, file_name: &std::ffi::OsStr) -> 
 }
 
 fn rename_or_copy_move(src: &Path, dst: &Path) -> Result<(), CoreError> {
-    match fs::rename(src, dst) {
+    match rename_planned(src, dst) {
         Ok(()) => Ok(()),
         Err(err) if is_cross_device_err(&err) => {
-            if let Err(copy_err) = copy_recursive(src, dst) {
-                let _ = remove_permanent(dst);
-                return Err(CoreError::Io(copy_err.to_string()));
-            }
-            remove_permanent(src)?;
+            copy_then_remove(src, dst)?;
             Ok(())
         }
         Err(err) => Err(CoreError::Io(err.to_string())),
@@ -779,16 +754,75 @@ fn is_cross_device_err(err: &std::io::Error) -> bool {
     }
 }
 
+fn staged_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let parent = dst.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let stage = crate::temp_dir::TempDir::new_in(parent)?;
+    let temp = stage.path().join("copy");
+    copy_recursive(src, &temp)?;
+    rename_planned(&temp, dst)
+}
+
+fn copy_then_remove(src: &Path, dst: &Path) -> Result<(), CoreError> {
+    let err = |e: std::io::Error| CoreError::Io(e.to_string());
+    let mounts = crate::snapshot::mountpoints().map_err(err)?;
+    let before = crate::snapshot::capture(src, usize::MAX, &mounts).map_err(err)?;
+    staged_copy(src, dst).map_err(err)?;
+    if crate::snapshot::capture(src, before.len(), &mounts).map_err(err)? != before {
+        return Err(CoreError::Io(
+            "Source changed during copy; destination retained".into(),
+        ));
+    }
+    // Never use an unrestricted recursive delete after a cross-device copy.
+    // Unknown files that show up during removal must survive.
+    struct Copied<'a> {
+        root: PathBuf,
+        expected: std::collections::HashMap<&'a Path, &'a crate::snapshot::Stamp>,
+    }
+    impl DeleteProgress for Copied<'_> {
+        fn before(&mut self, path: &Path) -> Result<(), CoreError> {
+            let old = path
+                .strip_prefix(&self.root)
+                .ok()
+                .and_then(|rel| self.expected.get(rel));
+            let now = crate::snapshot::stamp(path).map_err(|e| CoreError::Io(e.to_string()))?;
+            if !old.is_some_and(|s| {
+                s.same_object(&now) && (s.dir || (s.len == now.len && s.modified == now.modified))
+            }) {
+                return Err(CoreError::UnsafePath(path.to_owned()));
+            }
+            Ok(())
+        }
+        fn removed(&mut self) {}
+    }
+    let mut copied = Copied {
+        root: std::path::absolute(src).map_err(err)?,
+        expected: before.iter().map(|e| (e.rel.as_path(), &e.stamp)).collect(),
+    };
+    SystemDeleteProvider
+        .delete_observed(src, DeleteMode::Permanent, &mut copied)
+        .map(|_| ())
+}
+
 pub(crate) fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     let meta = fs::symlink_metadata(src)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+    }
     if meta.file_type().is_symlink() {
         #[cfg(unix)]
-        std::os::unix::fs::symlink(fs::read_link(src)?, dst)?;
+        {
+            std::os::unix::fs::symlink(fs::read_link(src)?, dst)
+        }
         #[cfg(not(unix))]
-        fs::copy(src, dst)?;
-        Ok(())
+        {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
     } else if meta.is_dir() {
-        fs::create_dir_all(dst)?;
+        fs::create_dir(dst)?;
         for entry in fs::read_dir(src)? {
             let entry = entry?;
             copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
@@ -797,7 +831,37 @@ pub(crate) fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
         preserve_mtime(&meta, dst);
         Ok(())
     } else {
-        fs::copy(src, dst)?;
+        if !meta.is_file() {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+        #[cfg(windows)]
+        {
+            // CopyFile also preserves alternate data streams.
+            use std::os::windows::ffi::OsStrExt;
+            let wide = |p: &Path| {
+                p.as_os_str()
+                    .encode_wide()
+                    .chain(Some(0))
+                    .collect::<Vec<_>>()
+            };
+            let (src, dst) = (wide(src), wide(dst));
+            if unsafe {
+                windows_sys::Win32::Storage::FileSystem::CopyFileW(src.as_ptr(), dst.as_ptr(), 1)
+            } == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let mut input = fs::File::open(src)?;
+            let mut output = fs::File::create_new(dst)?;
+            if std::io::copy(&mut input, &mut output)? != meta.len() {
+                return Err(std::io::Error::other("Source size changed"));
+            }
+            output.set_permissions(meta.permissions())?;
+            output.sync_all()?;
+        }
         preserve_mtime(&meta, dst);
         Ok(())
     }
@@ -870,6 +934,81 @@ fn format_iso8601_utc_now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cross_device_move_preserves_other_names_and_nested_links() {
+        use crate::temp_dir::TempDir;
+        use std::os::unix::fs::{symlink, MetadataExt};
+        let source = TempDir::new().unwrap();
+        let Ok(dest) = TempDir::new_in(Path::new("/dev/shm")) else {
+            return;
+        };
+        let dev = |p: &Path| fs::metadata(p).unwrap().dev();
+        if dev(source.path()) == dev(dest.path()) {
+            return;
+        }
+        let album = source.path().join("album");
+        let outside = source.path().join("untouched");
+        fs::create_dir_all(album.join("nested")).unwrap();
+        fs::write(&outside, b"original").unwrap();
+        fs::write(album.join("nested/photo"), b"data").unwrap();
+        symlink(&outside, album.join("link")).unwrap();
+        fs::write(dest.path().join("album"), b"existing").unwrap();
+        let moved = move_path_to_dir(&album, dest.path()).unwrap();
+        assert_ne!(moved, dest.path().join("album"));
+        assert!(!album.exists());
+        assert_eq!(fs::read(moved.join("nested/photo")).unwrap(), b"data");
+        assert_eq!(fs::read_link(moved.join("link")).unwrap(), outside);
+        assert_eq!(fs::read(&outside).unwrap(), b"original");
+        assert_eq!(fs::read(dest.path().join("album")).unwrap(), b"existing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_trash_directory_is_rejected() {
+        let d = crate::temp_dir::TempDir::new().unwrap();
+        let outside = d.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        let link = d.path().join("Trash");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(ensure_trash_dir(&link).is_err());
+        assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn collision_and_nonempty_undo_preserve_unselected_files() {
+        let tmp = crate::temp_dir::TempDir::new().unwrap();
+        let root = tmp.path();
+        let src = root.join("source");
+        let dst = root.join("destination");
+        fs::write(&src, "input").unwrap();
+        fs::write(&dst, "keep").unwrap();
+        assert!(staged_copy(&src, &dst).is_err());
+        assert!(rename_planned(&src, &dst).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"keep");
+        let dir = root.join("new-folder");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("added"), b"keep").unwrap();
+        assert!(undo_action(ActionKind::Mkdir, &dir, &dir).is_err());
+        assert!(dir.join("added").exists());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn protected_directories_and_mounts_reject_aliases() {
+        assert!(validate_safe_delete_path(Path::new("/usr/")).is_err());
+        let d = crate::temp_dir::TempDir::new().unwrap();
+        let link = d.path().join("alias");
+        std::os::unix::fs::symlink("/", &link).unwrap();
+        assert!(validate_safe_delete_path(&link.join("etc")).is_err());
+        #[cfg(target_os = "linux")]
+        assert!(
+            validate_safe_delete_path(Path::new("/proc/sys")).is_err()
+                || !crate::snapshot::mountpoints()
+                    .unwrap()
+                    .contains(&PathBuf::from("/proc/sys"))
+        );
+    }
 
     #[test]
     fn safe_delete_blocks_system_roots() {

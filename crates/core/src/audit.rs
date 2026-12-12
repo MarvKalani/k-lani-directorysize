@@ -389,11 +389,31 @@ pub struct ActionLogEntry {
     pub items: u32,
     pub source: PathBuf,
     pub destination: Option<PathBuf>,
+    // Stored locally, never returned as an MCP identifier.
+    undo_stamp: Option<String>,
+}
+
+fn undo_stamp(path: &Path) -> Option<String> {
+    let s = crate::snapshot::stamp(path).ok()?;
+    Some(s.undo_key())
 }
 
 impl ActionLogEntry {
     /// Lässt sich dieser Eintrag jetzt noch rückgängig machen (Dateien noch dort, wo das Log sie erwartet)?
     pub fn can_undo(&self) -> bool {
+        let target = if self.kind == ActionKind::Mkdir {
+            Some(&self.source)
+        } else {
+            self.destination.as_ref()
+        };
+        if let Some(expected) = &self.undo_stamp {
+            if target.and_then(|p| undo_stamp(p)).as_ref() != Some(expected) {
+                return false;
+            }
+        } else if matches!(self.kind, ActionKind::Copy | ActionKind::Mkdir) {
+            // Legacy rows cannot prove which object now occupies this name.
+            return false;
+        }
         let dest_there = self
             .destination
             .as_ref()
@@ -419,7 +439,15 @@ impl ActionLogEntry {
         source: PathBuf,
         destination: Option<PathBuf>,
     ) -> Self {
+        let undo_stamp = if kind == ActionKind::Mkdir {
+            undo_stamp(&source)
+        } else if kind.is_reversible() {
+            destination.as_deref().and_then(undo_stamp)
+        } else {
+            None
+        };
         Self {
+            undo_stamp,
             timestamp: format_utc_timestamp_now(),
             kind,
             bytes,
@@ -512,22 +540,37 @@ impl ActionLog {
             .open(path)
             .map_err(|e| e.to_string())?;
 
-        let src = sanitize_field(&entry.source.to_string_lossy());
-        let dst = entry
+        // A lossy path is unsafe for undo. Version only rows needing escapes,
+        // keeping ordinary TSV records readable by older versions.
+        let path_text = |p: &Path| {
+            p.to_str()
+                .map(str::to_owned)
+                .ok_or("Cannot log a non-UTF-8 path losslessly")
+        };
+        let mut src = path_text(&entry.source)?;
+        let mut dst = entry
             .destination
-            .as_ref()
-            .map(|p| sanitize_field(&p.to_string_lossy()))
+            .as_deref()
+            .map(path_text)
+            .transpose()?
             .unwrap_or_default();
+        let mut kind = entry.kind.as_str().to_owned();
+        if src.contains(['\t', '\n', '\r']) || dst.contains(['\t', '\n', '\r']) {
+            kind.insert_str(0, "ESC:");
+            src = crate::json::Json::str(src).to_string_compact();
+            dst = crate::json::Json::str(dst).to_string_compact();
+        }
 
         writeln!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
             entry.timestamp,
-            entry.kind.as_str(),
+            kind,
             entry.bytes,
             entry.items,
             src,
-            dst
+            dst,
+            entry.undo_stamp.as_deref().unwrap_or("")
         )
         .map_err(|e| e.to_string())
     }
@@ -576,17 +619,22 @@ impl ActionLog {
             .filter_map(|line| {
                 let mut cols = line.split('\t');
                 let timestamp = cols.next()?.to_string();
-                let kind = ActionKind::parse(cols.next()?)?;
+                let tag = cols.next()?;
+                let kind = ActionKind::parse(tag.strip_prefix("ESC:").unwrap_or(tag))?;
+                let decode = |s: &str| {
+                    if tag.starts_with("ESC:") {
+                        crate::json::parse(s).ok()?.as_str().map(PathBuf::from)
+                    } else {
+                        Some(PathBuf::from(s))
+                    }
+                };
                 let bytes: u64 = cols.next()?.parse().ok()?;
                 let items: u32 = cols.next()?.parse().ok()?;
-                let source = PathBuf::from(cols.next()?);
-                let dst_raw = cols.next().unwrap_or("");
-                let destination = if dst_raw.is_empty() {
-                    None
-                } else {
-                    Some(PathBuf::from(dst_raw))
-                };
+                let source = decode(cols.next()?)?;
+                let dst = decode(cols.next().unwrap_or(""))?;
+                let destination = (!dst.as_os_str().is_empty()).then_some(dst);
                 Some(ActionLogEntry {
+                    undo_stamp: cols.next().filter(|v| !v.is_empty()).map(str::to_owned),
                     timestamp,
                     kind,
                     bytes,
@@ -601,10 +649,6 @@ impl ActionLog {
     }
 }
 
-fn sanitize_field(s: &str) -> String {
-    s.replace(['\t', '\n', '\r'], " ")
-}
-
 fn format_utc_timestamp_now() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -616,6 +660,27 @@ fn format_utc_timestamp_now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_does_not_target_a_replacement_at_the_same_path() {
+        let d = crate::temp_dir::TempDir::new().unwrap();
+        let copy = d.path().join("copy");
+        fs::write(&copy, "old").unwrap();
+        let entry = ActionLogEntry::now(
+            ActionKind::Copy,
+            3,
+            1,
+            d.path().join("src"),
+            Some(copy.clone()),
+        );
+        let log = d.path().join("actions.log");
+        ActionLog::append_to_path(&log, &entry).unwrap();
+        let entry = ActionLog::read_recent_from_path(&log, 1).pop().unwrap();
+        assert!(entry.can_undo());
+        fs::rename(&copy, d.path().join("moved")).unwrap();
+        fs::write(&copy, "new").unwrap();
+        assert!(!entry.can_undo());
+    }
 
     #[test]
     fn audit_log_roundtrip_and_newest_first() {
@@ -645,7 +710,7 @@ mod tests {
         assert_eq!(recent[0].kind, ActionKind::Permanent);
         assert_eq!(recent[0].bytes, 1024 * 1024);
         assert_eq!(recent[0].items, 42);
-        assert_eq!(recent[0].source, PathBuf::from("/d/tmp/old build"));
+        assert_eq!(recent[0].source, PathBuf::from("/d/tmp/old\tbuild"));
         assert!(recent[0].destination.is_none());
 
         assert_eq!(recent[1].kind, ActionKind::Trash);

@@ -23,7 +23,7 @@ use render_overlays::{
 use render_panes::{draw_dual_frame, draw_frame};
 use std::collections::HashSet;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::Duration;
 use term::{
@@ -504,23 +504,47 @@ impl PaneState {
     }
 
     fn current_dir_path(&mut self) -> PathBuf {
-        current_dir_path_for_cursor(
-            &mut self.vm,
-            self.tab,
-            self.cursor,
-            &self.top_files_cache,
-            &self.root_path,
-        )
+        let current = self.cursor_node();
+        let Some((id, store)) = current.zip(self.vm.store()) else {
+            return self.root_path.clone();
+        };
+        let path = store.full_path(id);
+        if store.get(id).is_some_and(|n| n.is_dir()) {
+            path
+        } else {
+            path.parent().unwrap_or(&self.root_path).to_path_buf()
+        }
     }
 
     fn resolve_targets(&mut self) -> Vec<NodeId> {
-        resolve_action_targets(
-            &mut self.vm,
-            self.tab,
-            self.cursor,
-            &self.top_files_cache,
-            &self.marked,
-        )
+        if self.marked.is_empty() {
+            return self
+                .cursor_node()
+                .filter(|id| *id != NodeId::ROOT)
+                .into_iter()
+                .collect();
+        }
+        let visible: Vec<_> = match self.tab {
+            Tab::Details => self
+                .vm
+                .visible_rows()
+                .iter()
+                .map(|r| r.id)
+                .filter(|id| self.marked.contains(id))
+                .collect(),
+            Tab::Cleanup | Tab::TopFiles => ids!(self)
+                .iter()
+                .copied()
+                .filter(|id| self.marked.contains(id))
+                .collect(),
+            _ => return Vec::new(),
+        };
+        let Some(store) = self.vm.store() else {
+            return Vec::new();
+        };
+        let mut ids = store.dedup_selection(&visible);
+        ids.sort_unstable();
+        ids
     }
 
     fn refresh_dir_if_in_tree(&mut self, dir: &std::path::Path, scan_opts: &ScanOptions) {
@@ -957,59 +981,6 @@ fn sort_key_label(key: SortKey, lang: Lang) -> &'static str {
     }
 }
 
-fn resolve_action_targets(
-    vm: &mut ViewModel,
-    tab: Tab,
-    cursor: usize,
-    top_files: &[NodeId],
-    marked: &HashSet<NodeId>,
-) -> Vec<NodeId> {
-    if !marked.is_empty() {
-        let raw: Vec<NodeId> = marked.iter().copied().collect();
-        if let Some(store) = vm.store() {
-            let mut deduped = store.dedup_selection(&raw);
-            deduped.sort_unstable();
-            return deduped;
-        }
-        return Vec::new();
-    }
-    let single = match tab {
-        Tab::Details => vm.visible_rows().get(cursor).map(|r| r.id),
-        Tab::TopFiles | Tab::Cleanup => top_files.get(cursor).copied(),
-        _ => None,
-    };
-    match single {
-        Some(id) if id != NodeId::ROOT => vec![id],
-        _ => Vec::new(),
-    }
-}
-
-fn current_dir_path_for_cursor(
-    vm: &mut ViewModel,
-    tab: Tab,
-    cursor: usize,
-    top_files: &[NodeId],
-    fallback: &Path,
-) -> PathBuf {
-    let cur_id = match tab {
-        Tab::Details => vm.visible_rows().get(cursor).map(|r| r.id),
-        Tab::TopFiles | Tab::Cleanup => top_files.get(cursor).copied(),
-        _ => None,
-    };
-    if let (Some(id), Some(store)) = (cur_id, vm.store()) {
-        if let Some(n) = store.get(id) {
-            let p = store.full_path(id);
-            if n.is_dir() {
-                return p;
-            }
-            if let Some(par) = p.parent() {
-                return par.to_path_buf();
-            }
-        }
-    }
-    fallback.to_path_buf()
-}
-
 fn expand_tilde_path(raw: &str) -> PathBuf {
     dirsize_core::expand_tilde_path(raw)
 }
@@ -1032,4 +1003,34 @@ pub fn run_tui(
     _one_file_system: bool,
 ) -> Result<(), String> {
     Err("Interaktive TUI wird auf dieser Plattform nicht unterstützt.".into())
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    #[test]
+    fn cleanup_operations_follow_the_displayed_row_even_when_top_files_differ() {
+        let tmp = dirsize_core::temp_dir::TempDir::new().unwrap();
+        let root = tmp.path();
+        let cache = root.join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        std::fs::write(
+            cache.join("CACHEDIR.TAG"),
+            dirsize_core::cleanup::CACHEDIR_SIGNATURE,
+        )
+        .unwrap();
+        std::fs::write(root.join("original"), vec![1u8; 65536]).unwrap();
+        let mut pane =
+            PaneState::scan(root.into(), &ScanOptions::default(), DefaultSort::Size).unwrap();
+        pane.cleanup_rules = dirsize_core::cleanup::builtin_rules();
+        pane.tab = Tab::Cleanup;
+        pane.cursor = 0;
+        pane.sync_caches();
+        let expected = pane.vm.store().unwrap().find_node_by_path(&cache).unwrap();
+        assert_ne!(pane.top_files_cache[0], expected);
+        assert_eq!(pane.resolve_targets(), [expected]);
+        assert_eq!(pane.current_dir_path(), cache);
+        pane.marked.insert(pane.top_files_cache[0]);
+        assert!(pane.resolve_targets().is_empty());
+    }
 }

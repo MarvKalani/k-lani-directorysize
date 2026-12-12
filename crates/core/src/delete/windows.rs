@@ -62,13 +62,7 @@ fn check(hr: i32) -> io::Result<()> {
     }
 }
 
-pub(super) fn recycle(path: &Path) -> Result<dirsize_core::DeleteReport, String> {
-    dirsize_core::validate_safe_delete_path(path).map_err(|e| e.to_string())?;
-    shell_recycle(path).map_err(|e| e.to_string())?;
-    Ok(dirsize_core::DeleteReport::default())
-}
-
-fn shell_recycle(path: &Path) -> io::Result<()> {
+pub(super) fn shell_recycle(path: &Path) -> io::Result<()> {
     // Network paths have no reliable system Recycle Bin.
     let path = path.to_str().ok_or(io::ErrorKind::InvalidInput)?;
     let path = path.strip_prefix(r"\\?\").unwrap_or(path);
@@ -117,5 +111,9 @@ fn shell_recycle(path: &Path) -> io::Result<()> {
             return Err(io::ErrorKind::Interrupted.into());
         }
     }
-    Ok(())
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+        Ok(_) => Err(io::Error::other("Shell left the original in place")),
+    }
 }

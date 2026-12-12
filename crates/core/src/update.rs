@@ -419,14 +419,7 @@ impl InstallKind {
 
 /// Can new files be created in `dir`? Probes with a temporary file.
 pub fn dir_writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".k-dirsize-write-test-{}", std::process::id()));
-    match fs::write(&probe, b"") {
-        Ok(()) => {
-            let _ = fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
+    crate::temp_dir::TempDir::new_in(dir).is_ok()
 }
 
 // ---------------------------------------------------------------- swapping files
@@ -439,32 +432,32 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Puts `files` (name, content) into `dir`. Existing files are first renamed to `<name>.old`
 /// (Windows allows renaming a running program, not overwriting it), then the new versions,
-/// staged as `<name>.new`, are renamed into place. If any step fails, everything is put back.
+/// staged in a private directory, are renamed into place. If any step fails, everything is put back.
 pub fn swap_in(dir: &Path, files: &[(String, Vec<u8>)]) -> io::Result<()> {
-    // 1. Stage everything first; nothing visible changes yet.
-    let mut staged = Vec::new();
+    let staging = crate::temp_dir::TempDir::new_in(dir)?;
     for (name, data) in files {
-        let target = dir.join(name);
-        let new = with_suffix(&target, ".new");
-        if let Err(e) = write_file(&new, data, is_program(name)) {
-            for p in &staged {
-                let _ = fs::remove_file(p);
-            }
-            let _ = fs::remove_file(&new);
-            return Err(e);
+        if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name))
+            || name.contains(['/', '\\'])
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
-        staged.push(new);
+        let target = dir.join(name);
+        if fs::symlink_metadata(&target).is_ok_and(|m| !m.is_file()) {
+            return Err(io::Error::other(
+                "Refusing to replace non-file update target",
+            ));
+        }
+        write_file(&staging.path().join(name), data, is_program(name))?;
     }
     // 2. Move old files aside and the new ones in; undo on the first failure.
-    let mut done: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut done = Vec::new();
     let mut failure = None;
     for (name, _) in files {
         let target = dir.join(name);
-        let new = with_suffix(&target, ".new");
+        let new = staging.path().join(name);
         let old = with_suffix(&target, ".old");
         let moved_old = if target.exists() {
-            let _ = fs::remove_file(&old);
-            if let Err(e) = retry(|| fs::rename(&target, &old)) {
+            if let Err(e) = retry(|| crate::delete::rename_planned(&target, &old)) {
                 failure = Some(e);
                 break;
             }
@@ -472,36 +465,64 @@ pub fn swap_in(dir: &Path, files: &[(String, Vec<u8>)]) -> io::Result<()> {
         } else {
             None
         };
-        if let Err(e) = retry(|| fs::rename(&new, &target)) {
+        if let Err(e) = retry(|| crate::delete::rename_planned(&new, &target)) {
             if let Some(o) = &moved_old {
-                let _ = fs::rename(o, &target);
+                let _ = crate::delete::rename_planned(o, &target);
             }
             failure = Some(e);
             break;
         }
-        done.push((target, moved_old));
+        let installed = crate::snapshot::stamp(&target).ok();
+        done.push((target, moved_old, installed));
     }
     if let Some(e) = failure {
-        for (target, old) in done.into_iter().rev() {
-            let _ = fs::remove_file(&target);
+        for (target, old, installed) in done.into_iter().rev() {
+            if installed.is_some() && crate::snapshot::stamp(&target).ok() == installed {
+                let _ = fs::remove_file(&target);
+            }
             if let Some(o) = old {
-                let _ = fs::rename(o, &target);
+                let _ = crate::delete::rename_planned(&o, &target);
             }
         }
-        for p in &staged {
-            let _ = fs::remove_file(p);
-        }
         return Err(e);
+    }
+    // Only completed swaps own a backup. A failed rollback must never be
+    // mistaken for a disposable leftover at the next launch.
+    for (_, old, _) in done {
+        if let Some(old) = old {
+            if let Ok(stamp) = crate::snapshot::stamp(&old) {
+                let marker = with_suffix(&old, ".k-dirsize");
+                if let Ok(mut f) = fs::File::create_new(marker) {
+                    use std::io::Write;
+                    let _ = f.write_all(stamp.undo_key().as_bytes());
+                }
+            }
+        }
     }
     Ok(())
 }
 
-/// Removes `<name>.old` and `<name>.new` left over from an update (only these exact names).
 pub fn cleanup_leftovers(dir: &Path) {
     for (_, name) in package_files() {
         let target = dir.join(name);
-        let _ = fs::remove_file(with_suffix(&target, ".old"));
-        let _ = fs::remove_file(with_suffix(&target, ".new"));
+        let old = with_suffix(&target, ".old");
+        let marker = with_suffix(&old, ".k-dirsize");
+        if !fs::symlink_metadata(&target).is_ok_and(|m| m.is_file())
+            || !fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file() && m.len() < 256)
+        {
+            continue;
+        }
+        if let (Ok(stamp), Ok(expected)) =
+            (crate::snapshot::stamp(&old), fs::read_to_string(&marker))
+        {
+            if !stamp.dir
+                && !stamp.link
+                && stamp.undo_key() == expected
+                && fs::remove_file(&old).is_ok()
+            {
+                let _ = fs::remove_file(marker);
+            }
+        }
     }
 }
 
@@ -512,7 +533,10 @@ fn is_program(name: &str) -> bool {
 }
 
 fn write_file(path: &Path, data: &[u8], program: bool) -> io::Result<()> {
-    fs::write(path, data)?;
+    use std::io::Write;
+    let mut f = fs::File::create_new(path)?;
+    f.write_all(data)?;
+    f.sync_all()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -754,6 +778,22 @@ mod tests {
         cleanup_leftovers(&d);
         assert!(!d.join(&gui_old).exists());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unrelated_update_names_are_never_removed() {
+        let d = crate::temp_dir::TempDir::new().unwrap();
+        let name = package_files()[0].1;
+        let old = d.path().join(format!("{name}.old"));
+        let new = d.path().join(format!("{name}.new"));
+        fs::write(d.path().join(name), "original").unwrap();
+        fs::write(&old, "personal backup").unwrap();
+        fs::write(&new, "unrelated").unwrap();
+        cleanup_leftovers(d.path());
+        assert!(swap_in(d.path(), &[(name.into(), vec![1])]).is_err());
+        assert_eq!(fs::read(&old).unwrap(), b"personal backup");
+        assert_eq!(fs::read(&new).unwrap(), b"unrelated");
+        assert_eq!(fs::read(d.path().join(name)).unwrap(), b"original");
     }
 
     #[test]

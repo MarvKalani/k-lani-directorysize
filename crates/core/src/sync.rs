@@ -17,6 +17,7 @@
 //! No guarantee: k-dirsize cannot detect failing disks, faulty USB cables or bad memory.
 //! Verify important backups independently.
 
+use crate::snapshot::{stamp, Stamp};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -78,6 +79,10 @@ pub struct SyncPlan {
     pub items: Vec<SyncItem>,
     /// Folders that could not be read while comparing (their content is left out).
     pub read_errors: Vec<(PathBuf, String)>,
+    source_state: BTreeMap<PathBuf, Entry>,
+    target_state: BTreeMap<PathBuf, Entry>,
+    source_root: Option<Stamp>,
+    target_root: Option<Stamp>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -142,20 +147,13 @@ pub struct SyncReport {
     pub cancelled: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
+    stamp: Stamp,
     is_dir: bool,
     is_symlink: bool,
     len: u64,
     mtime: i64,
-}
-
-fn mtime_secs(m: &fs::Metadata) -> i64 {
-    m.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 /// Recursively lists `root` (symlinks are listed, never followed).
@@ -167,6 +165,11 @@ fn walk(
 ) -> Result<(BTreeMap<PathBuf, Entry>, Vec<PathBuf>), String> {
     let mut out = BTreeMap::new();
     let mut failed_dirs = Vec::new();
+    let root_device = stamp(root).map_err(|e| e.to_string())?.volume;
+    let mounts = crate::snapshot::mountpoints().map_err(|e| e.to_string())?;
+    if mounts.iter().any(|m| m != root && m.starts_with(root)) {
+        return Err(format!("Nested mount in sync tree: {}", root.display()));
+    }
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
@@ -184,21 +187,41 @@ fn walk(
                 continue;
             }
         };
-        for e in rd.flatten() {
+        for entry in rd {
+            let e = match entry {
+                Ok(e) => e,
+                Err(error) => {
+                    errors.push((dir.clone(), error.to_string()));
+                    failed_dirs.push(rel.clone());
+                    break;
+                }
+            };
             let name = e.file_name();
             if name.to_string_lossy().starts_with(TMP_PREFIX) {
                 continue; // leftovers of an interrupted run
             }
-            let Ok(meta) = fs::symlink_metadata(e.path()) else {
-                continue;
-            };
             let child = rel.join(&name);
-            let ft = meta.file_type();
+            let meta = match stamp(&e.path()) {
+                Ok(meta) => meta,
+                Err(err) => {
+                    errors.push((e.path(), err.to_string()));
+                    failed_dirs.push(child);
+                    continue;
+                }
+            };
+            if meta.volume != root_device {
+                return Err(format!("Cross-volume sync subtree: {}", e.path().display()));
+            }
             let entry = Entry {
-                is_dir: ft.is_dir(),
-                is_symlink: ft.is_symlink(),
-                len: if ft.is_file() { meta.len() } else { 0 },
-                mtime: mtime_secs(&meta),
+                is_dir: meta.dir,
+                is_symlink: meta.link,
+                len: if meta.dir || meta.link { 0 } else { meta.len },
+                mtime: meta
+                    .modified
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0),
+                stamp: meta,
             };
             if entry.is_dir {
                 stack.push(child.clone());
@@ -259,14 +282,27 @@ pub fn plan(
     if target.exists() && !target.is_dir() {
         return Err(format!("Ziel ist kein Ordner: {}", target.display()));
     }
+    if target
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+        && !target.exists()
+    {
+        return Err("Missing sync target must not contain '..'".into());
+    }
     let (cs, ct) = (canonical_or_abs(source), canonical_or_abs(target));
     if same_or_nested(&cs, &ct) {
         return Err("Quelle und Ziel dürfen nicht gleich sein oder ineinander liegen.".to_string());
     }
+    let source_root = Some(stamp(&cs).map_err(|e| e.to_string())?);
+    let target_root = match stamp(&ct) {
+        Ok(st) => Some(st),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
     let mut read_errors = Vec::new();
-    let (src, failed_src_dirs) = walk(source, cancel, &mut read_errors)?;
+    let (src, failed_src_dirs) = walk(&cs, cancel, &mut read_errors)?;
     let (dst, _) = if target.exists() {
-        walk(target, cancel, &mut read_errors)?
+        walk(&ct, cancel, &mut read_errors)?
     } else {
         (BTreeMap::new(), Vec::new())
     };
@@ -296,6 +332,13 @@ pub fn plan(
             })
         };
         if s.is_symlink {
+            // A skipped link cannot establish which children of an existing
+            // destination directory are redundant.
+            if d.is_some_and(|entry| entry.is_dir) {
+                push(&mut items, SyncAction::SkipTypeConflict, 0, false);
+                replaced_dirs.push(rel.clone());
+                continue;
+            }
             if cfg!(unix) {
                 if d.is_none() {
                     push(&mut items, SyncAction::CopyNew, 0, false);
@@ -380,8 +423,12 @@ pub fn plan(
         }
     }
     Ok(SyncPlan {
-        source: source.to_path_buf(),
-        target: target.to_path_buf(),
+        source: cs,
+        target: ct,
+        source_root,
+        target_root,
+        source_state: src,
+        target_state: dst,
         mode: Some(mode),
         items,
         read_errors,
@@ -398,6 +445,35 @@ fn dir_bytes(map: &BTreeMap<PathBuf, Entry>, rel: &Path, e: &Entry) -> u64 {
         .sum()
 }
 
+// A nested edit does not necessarily change the top-level directory mtime.
+fn target_unchanged(plan: &SyncPlan, item: &SyncItem, cancel: &AtomicBool) -> bool {
+    let path = plan.target.join(&item.rel);
+    let Some(old) = plan.target_state.get(&item.rel) else {
+        return false;
+    };
+    if stamp(&path).as_ref().ok() != Some(&old.stamp) {
+        return false;
+    }
+    if !old.is_dir {
+        return true;
+    }
+    let mut errors = Vec::new();
+    let Ok((current, _)) = walk(&path, cancel, &mut errors) else {
+        return false;
+    };
+    if !errors.is_empty() || cancel.load(Ordering::Relaxed) {
+        return false;
+    }
+    let expected = plan
+        .target_state
+        .range(item.rel.clone()..)
+        .skip(1)
+        .take_while(|(rel, _)| rel.starts_with(&item.rel));
+    expected
+        .map(|(rel, entry)| (rel.strip_prefix(&item.rel).unwrap(), entry))
+        .eq(current.iter().map(|(rel, entry)| (rel.as_path(), entry)))
+}
+
 /// Carries out `plan`. `trash` removes an extra item from the target (normally the system
 /// trash) and returns where it went. Stops early when `cancel` is set.
 pub fn execute(
@@ -407,6 +483,41 @@ pub fn execute(
     trash: &dyn Fn(&Path) -> Result<Option<PathBuf>, String>,
 ) -> SyncReport {
     let mut rep = SyncReport::default();
+    if cancel.load(Ordering::Relaxed) {
+        rep.cancelled = true;
+        return rep;
+    }
+    // A mirror plan is authoritative only for a complete and still current scan.
+    if !plan.read_errors.is_empty() {
+        rep.errors.clone_from(&plan.read_errors);
+        return rep;
+    }
+    for (root, expected, state) in [
+        (&plan.source, &plan.source_root, &plan.source_state),
+        (&plan.target, &plan.target_root, &plan.target_state),
+    ] {
+        let valid = match (stamp(root), expected) {
+            (Ok(actual), Some(old)) if old == &actual && actual.dir => {
+                walk(root, cancel, &mut rep.errors)
+                    .is_ok_and(|(current, _)| current == *state && rep.errors.is_empty())
+            }
+            (Err(e), None) => {
+                e.kind() == io::ErrorKind::NotFound && canonical_or_abs(root) == *root
+            }
+            _ => false,
+        };
+        if cancel.load(Ordering::Relaxed) {
+            rep.cancelled = true;
+            return rep;
+        }
+        if !valid {
+            rep.errors.push((
+                root.clone(),
+                "Sync plan is stale or incomplete. Compare again.".into(),
+            ));
+            return rep;
+        }
+    }
     let set_current = |p: &Path| {
         if let Ok(mut c) = progress.current.lock() {
             *c = p.display().to_string();
@@ -429,10 +540,25 @@ pub fn execute(
         })
         .collect();
     for it in &conflicts {
+        if cancel.load(Ordering::Relaxed) {
+            rep.cancelled = true;
+            return rep;
+        }
         let p = plan.target.join(&it.rel);
+        if !plan.source_state.get(&it.rel).is_some_and(|entry| {
+            stamp(&plan.source.join(&it.rel)).as_ref().ok() == Some(&entry.stamp)
+        }) || !target_unchanged(plan, it, cancel)
+        {
+            rep.errors
+                .push((p, "Sync conflict changed. Compare again.".into()));
+            return rep;
+        }
         match trash(&p) {
             Ok(dest) => rep.trashed.push((p, dest)),
-            Err(e) => rep.errors.push((p, e)),
+            Err(e) => {
+                rep.errors.push((p, e));
+                return rep;
+            }
         }
     }
 
@@ -446,14 +572,30 @@ pub fn execute(
         match it.action {
             SyncAction::CreateDir => {
                 set_current(&dst);
-                match fs::create_dir_all(&dst) {
+                match fs::create_dir(&dst) {
                     Ok(()) => rep.created_dirs += 1,
                     Err(e) => rep.errors.push((dst, e.to_string())),
                 }
             }
             SyncAction::CopyNew | SyncAction::Overwrite => {
                 set_current(&src);
-                let res = copy_one(&src, &dst, progress, cancel);
+                let expected_target = if it.action == SyncAction::Overwrite {
+                    plan.target_state.get(&it.rel).map(|e| &e.stamp)
+                } else {
+                    None
+                };
+                let Some(expected_source) = plan.source_state.get(&it.rel) else {
+                    rep.errors.push((src, "Source missing from plan".into()));
+                    return rep;
+                };
+                let res = copy_one(
+                    &src,
+                    &dst,
+                    progress,
+                    cancel,
+                    &expected_source.stamp,
+                    expected_target,
+                );
                 match res {
                     Ok(n) => {
                         rep.copied_bytes += n;
@@ -472,6 +614,9 @@ pub fn execute(
             }
             _ => continue,
         }
+        if !rep.errors.is_empty() {
+            return rep;
+        }
         progress.items_done.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -485,8 +630,12 @@ pub fn execute(
             return rep;
         }
         let p = plan.target.join(&it.rel);
-        if fs::symlink_metadata(&p).is_err() {
-            continue;
+        if !matches!(fs::symlink_metadata(plan.source.join(&it.rel)),Err(e) if e.kind()==io::ErrorKind::NotFound)
+            || !target_unchanged(plan, it, cancel)
+        {
+            rep.errors
+                .push((p, "Sync target changed. Compare again.".into()));
+            return rep;
         }
         set_current(&p);
         match trash(&p) {
@@ -540,17 +689,16 @@ fn copy_one(
     dst: &Path,
     progress: &SyncProgress,
     cancel: &AtomicBool,
+    expected_source: &Stamp,
+    expected_target: Option<&Stamp>,
 ) -> io::Result<u64> {
     let meta = fs::symlink_metadata(src)?;
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent)?;
+    if stamp(src)? != *expected_source || (!meta.is_file() && !meta.is_symlink()) {
+        return Err(io::Error::other("Source changed or unsupported file type"));
     }
     #[cfg(unix)]
     if meta.file_type().is_symlink() {
         let target = fs::read_link(src)?;
-        if fs::symlink_metadata(dst).is_ok() {
-            return Ok(0);
-        }
         std::os::unix::fs::symlink(target, dst)?;
         return Ok(0);
     }
@@ -600,26 +748,25 @@ fn copy_one(
             progress.bytes_done.fetch_add(n as u64, Ordering::Relaxed);
         }
         w.flush()?;
+        w.sync_all()?;
         if let Ok(mt) = meta.modified() {
             let _ = w.set_modified(mt);
         }
         drop(w);
         let _ = fs::set_permissions(&tmp, meta.permissions());
-        if let Err(e) = fs::rename(&tmp, dst) {
-            // A read-only target cannot be replaced on Windows: lift the flag and retry
-            // (symlink_metadata verhindert das Verändern von Rechten hinter einem Symlink).
-            let dst_meta = fs::symlink_metadata(dst)?;
-            if dst_meta.file_type().is_symlink() {
-                return Err(e);
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if total != expected_source.len || stamp(src)? != *expected_source {
+            return Err(io::Error::other("Source changed during copy"));
+        }
+        if let Some(expected) = expected_target {
+            if stamp(dst)? != *expected {
+                return Err(io::Error::other("Destination changed during copy"));
             }
-            let mut perm = dst_meta.permissions();
-            if !perm.readonly() {
-                return Err(e);
-            }
-            #[allow(clippy::permissions_set_readonly_false)]
-            perm.set_readonly(false);
-            fs::set_permissions(dst, perm)?;
             fs::rename(&tmp, dst)?;
+        } else {
+            crate::delete::rename_planned(&tmp, dst)?;
         }
         Ok(total)
     })();
@@ -850,5 +997,92 @@ mod tests {
             .iter()
             .any(|i| i.action == SyncAction::TrashExtra && i.rel == Path::new("extra.txt")));
         let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod data_safety {
+    use super::*;
+    use crate::temp_dir::TempDir;
+
+    #[test]
+    fn stale_mirror_or_failed_conflict_never_removes_extras() {
+        let tmp = TempDir::new().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        fs::create_dir_all(a.join("new")).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(a.join("new/content"), b"source").unwrap();
+        fs::write(b.join("extra"), b"keep").unwrap();
+        fs::write(b.join("new"), b"conflict").unwrap();
+        let cancel = AtomicBool::new(false);
+        let p = plan(&a, &b, SyncMode::Mirror, &cancel).unwrap();
+        let result = execute(&p, &SyncProgress::default(), &cancel, &|path| {
+            assert_eq!(path, p.target.join("new"));
+            Err("busy".into())
+        });
+        assert!(!result.errors.is_empty());
+        assert_eq!(fs::read(b.join("new")).unwrap(), b"conflict");
+        assert_eq!(fs::read(b.join("extra")).unwrap(), b"keep");
+        fs::write(a.join("extra"), b"arrived").unwrap();
+        let result = execute(&p, &SyncProgress::default(), &cancel, &|_| {
+            panic!("stale plan applied")
+        });
+        assert!(!result.errors.is_empty());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn skipped_link_does_not_make_an_existing_folder_disposable() {
+        let d = TempDir::new().unwrap();
+        let a = d.path().join("a");
+        let b = d.path().join("b");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir_all(b.join("album")).unwrap();
+        std::os::unix::fs::symlink("missing", a.join("album")).unwrap();
+        fs::write(b.join("album/only-copy"), "keep").unwrap();
+        let cancel = AtomicBool::new(false);
+        let plan = plan(&a, &b, SyncMode::Mirror, &cancel).unwrap();
+        assert_eq!(plan.counts().trash_items, 0);
+        let result = execute(&plan, &SyncProgress::default(), &cancel, &|_| {
+            panic!("unexpected removal")
+        });
+        assert!(result.errors.is_empty());
+        assert_eq!(fs::read(b.join("album/only-copy")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn mirror_rechecks_nested_changes_after_the_first_move() {
+        let d = TempDir::new().unwrap();
+        let a = d.path().join("a");
+        let b = d.path().join("b");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir_all(b.join("z/nested")).unwrap();
+        fs::write(b.join("a"), b"extra").unwrap();
+        let cancel = AtomicBool::new(false);
+        let plan = plan(&a, &b, SyncMode::Mirror, &cancel).unwrap();
+        let result = execute(&plan, &SyncProgress::default(), &cancel, &|path| {
+            assert_eq!(path, plan.target.join("a"));
+            fs::rename(path, d.path().join("trash")).unwrap();
+            fs::write(b.join("z/nested/late"), b"keep").unwrap();
+            Ok(None)
+        });
+        assert_eq!(result.errors.len(), 1);
+        assert_eq!(fs::read(b.join("z/nested/late")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn never_overwrite_data_added_after_preview() {
+        let d = TempDir::new().unwrap();
+        let a = d.path().join("a");
+        let b = d.path().join("b");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(a.join("new"), b"new").unwrap();
+        let cancel = AtomicBool::new(false);
+        let p = plan(&a, &b, SyncMode::Update, &cancel).unwrap();
+        fs::write(b.join("new"), b"other").unwrap();
+        let r = execute(&p, &SyncProgress::default(), &cancel, &|_| panic!());
+        assert!(!r.errors.is_empty());
+        assert_eq!(fs::read(b.join("new")).unwrap(), b"other");
     }
 }
