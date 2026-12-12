@@ -46,6 +46,8 @@ Windows is not code-signed yet: on first start click *More info → Run anyway*.
 
 In this scan, `/usr/lib` accounts for 19.4 GB of the 32.5 GB used by `/usr`. Hover over a segment to inspect it, click a folder to explore its contents, or click the center to go back.
 
+**Linux benchmarks.** On a Ryzen 5 7600X with warm filesystem caches, DirectorySize showed the size tree for 540,792 entries in `/usr` in 246 ms and the ring in 308 ms including the click (medians, five launches under Xvfb). [Compare with Baobab, Filelight, QDirStat and command-line tools, or run the tests yourself](docs/LINUX-PERFORMANCE.md).
+
 ## What it does
 
 **Find what takes the space.** A fast scan of a folder or a whole drive shows the folder tree with sizes and share bars, the 100 biggest files and the space per file type. The ring chart shows up to six folder levels. Each branch keeps its color as you follow it outward. On Windows, scanning a whole NTFS drive as administrator reads its file table directly.
