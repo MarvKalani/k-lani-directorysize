@@ -11,7 +11,9 @@ use crate::{NodeId, TreeStore};
 use std::collections::{HashMap, HashSet};
 
 mod installers;
+pub mod safety;
 pub use installers::{DownloadCandidates, InstallerReason};
+pub use safety::Risk;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -186,10 +188,10 @@ pub fn builtin_rules() -> Vec<Rule> {
             Build,
             RustTarget,
             0,
-            "Rust-Build-Ordner (target)",
-            "Rust build folder (target)",
-            "Rust-Build-Ordner: wird beim nächsten `cargo build` neu erzeugt. Das kann je nach Projekt einige Minuten dauern.",
-            "Rust build folder: `cargo build` creates it again. Depending on the project that can take a few minutes.",
+            "Rust · inkrementeller Compiler-Cache",
+            "Rust · incremental compiler cache",
+            "Nur geprüfte incremental-Ordner. Der nächste Build dauert länger. Programme und Konfigurationen bleiben erhalten.",
+            "Only verified incremental directories. The next build may be slower. Programs and settings stay in place.",
         ),
         Rule::builtin(
             "node-modules",
@@ -384,8 +386,8 @@ pub fn builtin_rules() -> Vec<Rule> {
             0,
             "Als Cache markierte Ordner (CACHEDIR.TAG)",
             "Folders marked as cache (CACHEDIR.TAG)",
-            "Das Programm hat diesen Ordner selbst als Cache markiert und legt ihn bei Bedarf neu an.",
-            "The program marked this folder as a cache itself and creates it again when needed.",
+            "Eine Cache-Markierung belegt nicht, dass alle Inhalte ersetzbar sind. Vor dem Löschen prüfen.",
+            "A cache tag does not prove that all files can be replaced. Check the contents first.",
         ),
         Rule::builtin(
             "trash", Leftovers, SystemTrash, 0,
@@ -547,6 +549,7 @@ pub fn active_rules(disabled: &[String], custom: &[CustomRule]) -> Vec<Rule> {
 /// Ein Fund.
 #[derive(Clone, Debug)]
 pub struct Finding {
+    pub risk: Risk,
     pub installer_reason: Option<InstallerReason>,
     pub node: NodeId,
     /// Index in die übergebenen Regeln.
@@ -601,7 +604,31 @@ fn trash_path(home: &Path) -> PathBuf {
 
 pub fn find(store: &TreeStore, rules: &[Rule], home: Option<&Path>, now_secs: i64) -> Vec<Finding> {
     let downloads = DownloadCandidates::collect(store, rules, home).inspect();
-    find_with_downloads(store, rules, home, now_secs, downloads)
+    let mut findings = find_with_downloads(store, rules, home, now_secs, downloads);
+    let exclusions = load_ignored();
+    findings.retain(|f| !overlaps_ignored(&store.full_path(f.node), &exclusions));
+    findings
+}
+
+/// An excluded child must also prevent suggesting its entire parent.
+pub fn overlaps_ignored(path: &Path, ignored: &[PathBuf]) -> bool {
+    ignored
+        .iter()
+        .any(|p| path.starts_with(p) || p.starts_with(path))
+}
+pub fn ignored_from_config(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .filter_map(|line| {
+            let parsed = crate::json::parse(line.trim().strip_prefix("cleanup_ignore=")?).ok()?;
+            let path = PathBuf::from(parsed.as_str()?);
+            path.is_absolute().then_some(path)
+        })
+        .collect()
+}
+pub fn load_ignored() -> Vec<PathBuf> {
+    crate::settings_conf_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map_or_else(Vec::new, |s| ignored_from_config(&s))
 }
 
 pub fn find_with_downloads(
@@ -666,6 +693,35 @@ pub fn find_with_downloads(
         if n.is_deleted() || is_symlink(store, id) {
             continue;
         }
+        // A disabled category is a boundary. Never rediscover its contents via a tag.
+        if n.is_dir() {
+            if store.name_bytes(id) == b"target" && is_rust_target(store, id) {
+                if let Some(ri) = rules
+                    .iter()
+                    .position(|r| matches!(r.matcher, Matcher::RustTarget))
+                {
+                    for profile in safety::profiles(store, id) {
+                        for cache in store
+                            .children(profile)
+                            .filter(|c| store.name_bytes(*c) == b"incremental")
+                        {
+                            if store
+                                .get(cache)
+                                .is_some_and(|c| c.is_dir() && !c.is_symlink() && c.file_count > 0)
+                            {
+                                found.push((cache, ri));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if child_file(store, id, "pyvenv.cfg").is_some()
+                && !rules.iter().any(|r| r.id == "python-venv")
+            {
+                continue;
+            }
+        }
         if let Some(ri) = match_node(store, id, rules) {
             taken.insert(id);
             found.push((id, ri));
@@ -677,6 +733,7 @@ pub fn find_with_downloads(
     }
 
     // 3. Funde, die in einem anderen Fund liegen (feste Orte), entfernen.
+    let activity = safety::Activity::current();
     let found_set: HashSet<NodeId> = found.iter().map(|(id, _)| *id).collect();
     let mut out: Vec<Finding> = found
         .into_iter()
@@ -692,11 +749,19 @@ pub fn find_with_downloads(
                 return None;
             }
             let last_modified = newest_mtime(store, id);
+            let risk = safety::risk(store, id, &rules[ri], last_modified, now_secs, &activity);
+            if risk == Risk::Protected
+                || (matches!(rules[ri].matcher, Matcher::RustTarget) && risk == Risk::Review)
+            {
+                return None;
+            }
+            let bytes = store.reclaimable_sizes(&[id])[0];
             let f = Finding {
+                risk,
                 node: id,
                 installer_reason: installer_reasons.remove(&id),
                 rule: ri,
-                bytes: n.allocated_size,
+                bytes,
                 last_modified,
             };
             let rule = &rules[ri];
@@ -730,7 +795,14 @@ pub fn match_node(store: &TreeStore, id: NodeId, rules: &[Rule]) -> Option<usize
             Matcher::CacheDirTag => {
                 n.is_dir()
                     && has_valid_cachedir_tag(store, id)
-                    && !(name == "target" && is_rust_target(store, id))
+                    && child_file(store, id, "pyvenv.cfg").is_none()
+                    && child_file(store, id, ".rustc_info.json").is_none()
+                    && !(name == "node_modules" && has_sibling_file(store, id, "package.json"))
+                    && !cargo_cache_tag(&store.full_path(id))
+                    && !store
+                        .ancestors(id)
+                        .iter()
+                        .any(|&a| store.name_bytes(a) == b"target" && is_rust_target(store, a))
             }
             Matcher::Pattern { pattern, sibling } => {
                 wildcard_match(pattern, &name)
@@ -754,8 +826,13 @@ pub fn classify(
     rules: &[Rule],
     home: Option<&Path>,
 ) -> Option<usize> {
+    if safety::cache_target(&store.full_path(id)).is_some() {
+        return rules
+            .iter()
+            .position(|r| matches!(r.matcher, Matcher::RustTarget));
+    }
     if let Some(ri) = match_node(store, id, rules) {
-        return Some(ri);
+        return (!matches!(rules[ri].matcher, Matcher::RustTarget)).then_some(ri);
     }
     let home = home?;
     let path = store.full_path(id);
@@ -1001,9 +1078,10 @@ mod tests {
         );
 
         let got = t.ids(&rules, None);
+        assert!(is_rust_target(&t.store, tg));
         assert!(
-            got.contains(&("proj/target".into(), "rust-target".into())),
-            "{got:?}"
+            !got.iter().any(|(path, _)| path == "proj/target"),
+            "A marker cannot authorize arbitrary contents"
         );
         assert!(!got.iter().any(|(p, _)| p == "notes/target"), "{got:?}");
         assert!(!got.iter().any(|(p, _)| p == "odd/target"), "{got:?}");
@@ -1022,7 +1100,8 @@ mod tests {
         let tg = t.mkdir(p, "target");
         t.write(tg, ".rustc_info.json", "{}");
         let got = t.ids(&builtin_rules(), None);
-        assert_eq!(got, vec![("proj/target".into(), "rust-target".into())]);
+        assert!(is_rust_target(&t.store, tg));
+        assert!(got.is_empty(), "An empty target has no compiler cache");
     }
 
     #[test]
@@ -1221,5 +1300,23 @@ mod tests {
         let ri = classify(&t.store, app, &rules, Some(&home)).unwrap();
         assert_eq!(rules[ri].id, "app-caches");
         assert!(classify(&t.store, caches, &rules, Some(&home)).is_none());
+    }
+}
+#[cfg(test)]
+mod exceptions {
+    use super::*;
+    #[test]
+    fn exception_is_path_bound_and_protects_parents_and_children() {
+        let base = std::env::temp_dir().join("test ä");
+        let p = base.join("archive");
+        let config = format!(
+            "cleanup_ignore={}",
+            crate::json::Json::str(p.to_str().unwrap()).to_string_compact()
+        );
+        assert!(ignored_from_config("cleanup_disabled=trash").is_empty());
+        let list = ignored_from_config(&config);
+        assert!(overlaps_ignored(&base, &list));
+        assert!(overlaps_ignored(&p.join("nested"), &list));
+        assert!(!overlaps_ignored(&base.join("renamed"), &list));
     }
 }

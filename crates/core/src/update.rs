@@ -237,67 +237,130 @@ const K512: [u64; 80] = [
 
 /// SHA-512 of `data`.
 pub fn sha512(data: &[u8]) -> [u8; 64] {
-    let mut h: [u64; 8] = [
-        0x6a09e667f3bcc908,
-        0xbb67ae8584caa73b,
-        0x3c6ef372fe94f82b,
-        0xa54ff53a5f1d36f1,
-        0x510e527fade682d1,
-        0x9b05688c2b3e6c1f,
-        0x1f83d9abfb41bd6b,
-        0x5be0cd19137e2179,
-    ];
-    let bit_len = (data.len() as u128) * 8;
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 128 != 112 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
+    sha512_reader(data).expect("reading a byte slice cannot fail")
+}
 
+/// Hash large files without buffering their contents. A reader can also report
+/// progress or cancel by returning a read error.
+pub fn sha512_reader(mut input: impl std::io::Read) -> std::io::Result<[u8; 64]> {
+    let mut hash = Sha512::default();
+    let mut data = [0u8; 8192];
+    loop {
+        let n = input.read(&mut data)?;
+        if n == 0 {
+            return Ok(hash.finish());
+        }
+        hash.update(&data[..n]);
+    }
+}
+
+/// Incremental SHA-512 so a byte comparison can also record the exact content
+/// it verified without reopening the file or making a second pass.
+pub struct Sha512 {
+    h: [u64; 8],
+    length: u128,
+    buf: [u8; 128],
+    used: usize,
+}
+impl Default for Sha512 {
+    fn default() -> Self {
+        Self {
+            h: [
+                0x6a09e667f3bcc908,
+                0xbb67ae8584caa73b,
+                0x3c6ef372fe94f82b,
+                0xa54ff53a5f1d36f1,
+                0x510e527fade682d1,
+                0x9b05688c2b3e6c1f,
+                0x1f83d9abfb41bd6b,
+                0x5be0cd19137e2179,
+            ],
+            length: 0,
+            buf: [0; 128],
+            used: 0,
+        }
+    }
+}
+impl Sha512 {
+    pub fn update(&mut self, mut bytes: &[u8]) {
+        self.length += bytes.len() as u128;
+        if self.used > 0 {
+            let n = (128 - self.used).min(bytes.len());
+            self.buf[self.used..self.used + n].copy_from_slice(&bytes[..n]);
+            self.used += n;
+            if self.used < 128 {
+                return;
+            }
+            compress(&mut self.h, &self.buf);
+            bytes = &bytes[n..];
+        }
+        let (blocks, tail) = bytes.as_chunks::<128>();
+        for block in blocks {
+            compress(&mut self.h, block);
+        }
+        self.buf[..tail.len()].copy_from_slice(tail);
+        self.used = tail.len();
+    }
+    pub fn finish(self) -> [u8; 64] {
+        let Self {
+            mut h,
+            mut buf,
+            used,
+            length,
+        } = self;
+        buf[used..].fill(0);
+        buf[used] = 0x80;
+        if used >= 112 {
+            compress(&mut h, &buf);
+            buf.fill(0);
+        }
+        buf[112..].copy_from_slice(&(length * 8).to_be_bytes());
+        compress(&mut h, &buf);
+        let mut out = [0u8; 64];
+        for (i, v) in h.iter().enumerate() {
+            out[i * 8..i * 8 + 8].copy_from_slice(&v.to_be_bytes());
+        }
+        out
+    }
+}
+
+fn compress(h: &mut [u64; 8], block: &[u8; 128]) {
     let mut w = [0u64; 80];
-    for block in msg.as_chunks::<128>().0 {
-        for (i, word) in w.iter_mut().take(16).enumerate() {
-            *word = u64::from_be_bytes(block[i * 8..i * 8 + 8].try_into().unwrap());
-        }
-        for i in 16..80 {
-            let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
-            let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..80 {
-            let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
-            let ch = (e & f) ^ (!e & g);
-            let t1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K512[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
-            *x = x.wrapping_add(y);
-        }
+    for (i, word) in w.iter_mut().take(16).enumerate() {
+        *word = u64::from_be_bytes(block[i * 8..i * 8 + 8].try_into().unwrap());
     }
-    let mut out = [0u8; 64];
-    for (i, v) in h.iter().enumerate() {
-        out[i * 8..i * 8 + 8].copy_from_slice(&v.to_be_bytes());
+    for i in 16..80 {
+        let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
+        let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
     }
-    out
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
+    for i in 0..80 {
+        let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
+        let ch = (e & f) ^ (!e & g);
+        let t1 = hh
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(K512[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let t2 = s0.wrapping_add(maj);
+        hh = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
+    }
+    for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+        *x = x.wrapping_add(y);
+    }
 }
 
 // ---------------------------------------------------------------- package contents
@@ -814,5 +877,26 @@ mod tests {
         assert!(!d.join("k-dirsize-gui.new").exists());
         assert!(!d.join("k-dirsize.new").exists());
         let _ = fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod streaming_tests {
+    #[test]
+    fn sha512_padding_boundaries_and_short_reads() {
+        struct Slow<'a>(&'a [u8]);
+        impl std::io::Read for Slow<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = buf.len().min(7);
+                self.0.read(&mut buf[..n])
+            }
+        }
+        for n in [0, 1, 111, 112, 127, 128, 129, 255, 256, 257, 100001] {
+            let bytes = vec![42; n];
+            assert_eq!(
+                super::sha512_reader(Slow(&bytes)).unwrap(),
+                super::sha512(&bytes)
+            );
+        }
     }
 }

@@ -35,9 +35,9 @@ def measure(tool, output, ring):
             if sum(pixels[90:]) > threshold:
                 if ring:
                     # Include the click and the transition from the default size tree.
-                    sp.run(['xdotool', 'mousemove', '460', '60', 'mousedown', '1',
+                    sp.run(['xdotool', 'mousemove', '146', '60', 'mousedown', '1',
                             'sleep', '0.02', 'mouseup', '1'], check=True)
-                    box, threshold = (380, 190, 850, 680), 40000
+                    box, threshold = (115, 190, 570, 680), 40000
                     ring = False
                     last = now
                     continue
@@ -73,6 +73,10 @@ def run(output, count, ring):
             rng.shuffle(order)
             for tool in order:
                 name = 'k-dirsize-ring' if ring else tool
+                if ring:
+                    # Only the temporary directory created below is passed as the root.
+                    config = Path(os.environ["XDG_CONFIG_HOME"]) / 'k-dirsize/settings.conf'
+                    config.write_text('update_check=false\nresult_layout=tree\nstart_view=folders\nlang=en\n')
                 values = measure(tool, output / f'{name}-{i}.png', ring)
                 writer.writerow([i, name, *values])
                 stream.flush()
@@ -86,12 +90,13 @@ if __name__ == '__main__':
     args = parser.parse_args()
     args.frames.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory() as home:
-        env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home+'/config',
+        env = dict(os.environ, MESA_SHADER_CACHE_DISABLE='true', HOME=home, XDG_CONFIG_HOME=home+'/config',
                    XDG_DATA_HOME=home+'/data', XDG_CACHE_HOME=home+'/cache',
                    XDG_RUNTIME_DIR=home, LC_ALL='C.UTF-8', GSETTINGS_BACKEND='memory',
                    XDG_SESSION_TYPE='x11', QT_QPA_PLATFORM='xcb', GDK_BACKEND='x11')
         for key in ['WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'DISPLAY']:
             env.pop(key, None)
+        (Path(home) / 'config/k-dirsize').mkdir(parents=True)
         # Run the driver only inside a dedicated X server and D-Bus session.
         driver = ("import runpy,sys,pathlib; runpy.run_path(sys.argv[1])['run']("
                   "pathlib.Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4]=='True')")

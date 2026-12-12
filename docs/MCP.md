@@ -2,6 +2,20 @@
 
 `k-dirsize mcp` speaks the [Model Context Protocol](https://modelcontextprotocol.io) over stdio. An AI agent can ask *"why is my disk full?"* and gets structured answers in about a second instead of parsing `du` output. The scanned tree stays in memory, so follow-up questions about subfolders need no rescan.
 
+## Delegate a cleanup from the desktop
+
+Open **Cleanup → Connect an AI assistant (MCP)**. Check the directory, copy the server configuration into a trusted MCP client, reconnect and paste the request. The companion CLI must be alongside the GUI for this shortcut. Copying does not start a client, upload a scan or authorize a remote service. The client decides what it sends to its model provider. File names, paths, activity history and disk information can be sensitive.
+
+Start read-only. For example, ask the assistant to explain which large folders are rebuildable, which need a package manager and which should be left alone. Check unfamiliar names independently.
+
+To delegate Cargo cleanup only, enable the checkbox before copying the configuration. The equivalent invocation is:
+
+```sh
+k-dirsize mcp --root /absolute/path/to/work --allow-cargo-trash
+```
+
+This grant is valid for the lifetime of the server. It requires a root and cannot be combined with either broader write flag. The agent can preview and apply eligible Rust compiler cache plans **without another desktop confirmation** under the configured roots. The server verifies the manifest and checks the Cargo lock again before acting. There is no general move tool or permanent removal under this grant. Limit the scope and exclude any directories that need to stay intact. The drive inventory remains visible. Remove the flag from the client configuration and restart the server to revoke it. Changing the checkbox does not modify existing clients.
+
 ## Setup
 
 Claude Code:
@@ -46,23 +60,29 @@ If you downloaded a release instead, use the full path to `k-dirsize` (`k-dirsiz
 
 ## Cleanup in one tool
 
-Connecting and listing tools sends only the schema. No filesystem walk or manifest is generated until a tool is called. `cleanup` defaults to a read-only preview. File identities and the manifest stay in the server process. Keep the same stdio session for follow-up calls. The four most recently created plans are retained; an expired ID requires a fresh preview.
+Connecting and listing tools sends only the schema. No filesystem walk or manifest is generated until a tool is called. `cleanup` defaults to a read-only preview. File identities and the manifest stay in the server process. Keep the same stdio session for follow-up calls. The four most recently used plans are retained; an expired ID requires a fresh preview.
 
 | Call | Effect |
 |---|---|
-| `{"kind":"cargo_target","path":"/work"}` | Find actual `target` directories next to a Cargo manifest with a Cargo marker. Respect scan exclusions. |
+| `{"kind":"suggestions","path":"/work"}` | Read-only list using the saved cleanup rules. Returns `[path,MB,risk,rule]`, no actionable IDs. Each call rescans. |
+| `{"kind":"cargo_target","path":"/work"}` | Explicitly inspect Rust incremental caches. Only low-risk caches enter the plan. Honors scan and cleanup path exclusions. |
 | `{"kind":"trash"}` | Preview the current user's accessible system bins. An optional absolute `path` limits discovery to bins below it. |
-| `{"action":"apply","plan_id":"p_…","include_only":[1,8],"exclude_patterns":["*.mp3"]}` | Apply that selection to the stored manifest. Cargo moves require `--allow-trash`; irreversible bin removal requires the separate `--allow-empty-trash` flag. |
+| `{"action":"apply","plan_id":"p_…","include_only":[1,8],"exclude_patterns":["*.mp3"]}` | Apply that selection to the stored manifest. Cargo moves require `--allow-cargo-trash` or `--allow-trash`; irreversible bin removal requires the separate `--allow-empty-trash` flag. |
 | `{"action":"empty_trash","exclude_patterns":["*.mp3"]}` | With `--allow-empty-trash`, capture and empty the eligible bin contents in one call. Each direct call captures a new plan. |
+
+The desktop, TUI and `suggestions` use the configured rules. Rust suggestions are opt-in. The dedicated `cargo_target` request explicitly asks for a Rust check independently of the desktop choice. The `risk` field uses `low`, `rebuild` or `review`. Protected locations do not become suggestions. A generic cache tag alone never permits automatic cleanup. The general-purpose `--allow-trash` grant is broader than a cleanup plan. Direct requests for recognized Cargo targets or their children must use a cleanup plan instead.
+
+A Cargo plan targets only `target/[<triple>/]{debug,release}/incremental` under a recognized Cargo project. It checks crate and session names, recognized compiler outputs, and a dependency graph. A recent modification (under 24 hours), unknown contents, symbolic links, missing or busy Cargo locks, detected active use or a backup location prevent automatic selection. On Linux, visible process handles provide an extra best-effort check. Build executables, `deps`, SDKs, release packages and adjacent settings are outside this scope. The next build may take longer. The optional `withheld` counts describe rejected cache directories, not files that will be removed. The trash operation remains separate and can permanently remove files with its own grant.
 
 A default preview lists up to ten candidate roots, largest first, with one base path. Use `format:"list"` for `[id,relative_path,allocated_mb,entry_count]` rows, or `"tree"` for shared directory prefixes under `p`. The default `"auto"` chooses the shorter serialized representation. Very deep trees combine the suffix into a slash-separated key after 47 levels. IDs refer to individual paths within the manifest and are the same in either format.
 
-- Ordinary plans skip each candidate whose selected contents occupy less than 1 MB after exclusions. The threshold applies to a whole Cargo target or top-level trash item, so many small files can qualify together. Direct `empty_trash` includes small items as well. Sizes use 1 MB = 1,000,000 bytes, truncated toward zero. `total_mb` is calculated from the combined allocation before rounding; expanded children and direct-empty receipts can show 0 MB.
+- Ordinary plans skip each candidate whose selected contents occupy less than 1 MB after exclusions. The threshold applies separately to each incremental cache or top-level trash item after filtering. Small children can qualify together. A hard-linked file counts toward that threshold only if the candidate contains all of its names. Direct `empty_trash` includes small items as well. Sizes use 1 MB = 1,000,000 bytes, truncated toward zero. `total_mb` is calculated from the combined allocation before rounding; expanded children and direct-empty receipts can show 0 MB.
+- Hard links count once in the estimate when every name on the volume is included in the selected candidates. A surviving name, even outside the scan, keeps the allocation. Applied totals count only successful operations. Moving a cache to trash defers reclamation until its contents are permanently removed.
 - `limit:0` returns just totals and an empty page. `limit` can be 0–100. Pass `next_cursor` back as `cursor` with the returned plan ID. `expand:ID` previews that directory's immediate selected children and their IDs. Totals describe the whole selection; pages and expansions only change the view.
 - `include_only` omitted selects the whole plan; `[]` selects nothing. `exclude_ids` and `exclude_patterns` take precedence. IDs select a subtree. Up to 128 case-insensitive basename patterns with `*` and `?` apply at every depth. Unknown IDs reject the request before any removal. Excluded files and their parent directories are retained.
 - For a dry run of a selection, call `preview` with the plan ID and filters. A narrowed preview returns a new plan ID with those exclusions bound. Use **that returned ID** for `apply`. Applying affects the entire selected plan, including entries outside the displayed page.
 - A candidate whose contents or identity changed since preview is skipped. New top-level trash arrivals are outside the plan. Mutation results append a status to each row: `trashed`, `removed`, `changed`, `skipped`, or `partial`. Applied totals count successful entries and report their estimated allocated space in whole MB. When available, the signed `observed_free_delta_mb` reports free-space change in whole MB across affected volumes, including concurrent system activity. Moving a build to trash keeps its data recoverable. A busy filesystem is not a transaction: concurrent changes during apply can produce a partial result. On Unix a build move that would require a cross-volume copy is skipped.
-- Retry `apply` with the same plan ID for its cached receipt, also available in pages. Reusing an applied ID with conflicting filters is an error. Start a new preview to retry failed entries. A request exceeding one million snapshot entries or a candidate depth of 256 fails before applying.
+- Retry `apply` with the same plan ID for its cached receipt, also available in pages. Reusing an applied ID with conflicting filters is an error. Start a new preview to retry failed entries. There is no fixed one-million-entry ceiling. Manifests use a storage budget based on available memory (one eighth on Linux when available, otherwise 512 MiB) and account for path lengths. Exceeding the budget or nesting deeper than 256 levels fails before applying.
 - Freedesktop bins use verified payload and `.trashinfo` pairs; macOS also supports Finder trash. Windows uses the current token's SID and matching Recycle Bin payload/metadata pairs on discovered drives. Trash paths in the output use a virtual `trash:/` base. Under `--root`, both payload and any companion metadata must be in scope. Inaccessible or unrecognized items are left in place. Symlinks are treated as entries; their targets are never traversed by the manifest.
 
 ## MCP Registry release

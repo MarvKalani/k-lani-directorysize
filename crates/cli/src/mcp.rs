@@ -53,6 +53,7 @@ struct CachedScan {
 }
 
 struct Server {
+    allow_cargo_trash: bool,
     allow_trash: bool,
     allow_empty_trash: bool,
     cleanup_plans: cleanup::Plans,
@@ -101,12 +102,14 @@ fn read_bounded_line<R: BufRead>(
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    let mut allow_cargo_trash = false;
     let mut allow_trash = false;
     let mut allow_empty_trash = false;
     let mut allowed_roots = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--allow-cargo-trash" => allow_cargo_trash = true,
             "--allow-trash" => allow_trash = true,
             "--allow-empty-trash" => allow_empty_trash = true,
             "--root" => {
@@ -126,9 +129,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
+    if allow_cargo_trash && (allowed_roots.is_empty() || allow_trash || allow_empty_trash) {
+        return Err(
+            "--allow-cargo-trash requires --root and cannot be combined with broader grants".into(),
+        );
+    }
     // Same switch as GUI/TUI: off = this session only (kept in memory of this process).
     ActionLog::set_persistent(dirsize_core::audit_log_enabled_from_config());
     let mut server = Server {
+        allow_cargo_trash,
         allow_trash,
         allow_empty_trash,
         cleanup_plans: Default::default(),
@@ -548,7 +557,7 @@ impl Server {
             ),
         ];
         tools.push(cleanup::definition(
-            self.allow_trash,
+            self.allow_trash || self.allow_cargo_trash,
             self.allow_empty_trash,
         ));
         if self.allow_trash {
@@ -898,6 +907,21 @@ impl Server {
     fn trash_one(&mut self, raw: &str) -> Result<(PathBuf, u64, Option<PathBuf>), String> {
         let path = resolve_no_follow(raw)?;
         self.check_allowed(&path)?;
+        // The general trash tool must not bypass Cargo's manifest and idle checks.
+        if path
+            .ancestors()
+            .any(dirsize_core::cleanup::safety::cargo_root)
+        {
+            return Err("Cargo output requires an eligible cleanup plan".into());
+        }
+        if dirsize_core::cleanup::safety::protected_path(&path)
+            || dirsize_core::cleanup::overlaps_ignored(
+                &path,
+                &dirsize_core::cleanup::load_ignored(),
+            )
+        {
+            return Err("protected or excluded path".into());
+        }
         if self.allowed_roots.contains(&path) {
             return Err("refusing to trash a configured --root".into());
         }
@@ -1303,6 +1327,7 @@ mod tests {
     fn server() -> Server {
         Server {
             allow_trash: false,
+            allow_cargo_trash: false,
             allow_empty_trash: false,
             cleanup_plans: Default::default(),
             allowed_roots: Vec::new(),

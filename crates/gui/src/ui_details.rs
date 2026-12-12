@@ -1216,7 +1216,7 @@ impl DirectorySizeApp {
                 } else {
                     Color32::TRANSPARENT
                 };
-                egui::Frame::new().fill(fill).show(ui, |ui| {
+                let top_row = egui::Frame::new().fill(fill).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if reviewed_toggle(ui, self.analysis.reviewed.contains(&fid))
                             .on_hover_text(if lang == Lang::De {
@@ -1332,6 +1332,9 @@ impl DirectorySizeApp {
                         });
                     })
                 });
+                if top_row.response.contains_pointer() {
+                    picked_file = Some(fid);
+                }
             }
         });
         self.top_scroll = top_out.state.clamped_offset().y;
@@ -1815,8 +1818,10 @@ impl DirectorySizeApp {
         };
         match a {
             HdrAction::Sort(key, descending) => {
+                self.selection_anchor = None;
                 let _ = vm.dispatch(Command::SetSort { key, descending });
                 if let Some(sp) = self.secondary_pane.as_mut().filter(|_| right) {
+                    sp.anchor = None;
                     sp.scroll_to_sel = sp.selected.is_some();
                 }
             }

@@ -704,6 +704,7 @@ impl DirectorySizeApp {
         let other_label = lang.text("Weitere kleine Einträge", "Other small entries");
         let up_possible = self.nav_dir != NodeId::ROOT;
         let mut target: Option<NodeId> = None;
+        let mut more = None;
         let mut path_hover: Option<usize> = None;
 
         ui.add_space(6.0);
@@ -1008,10 +1009,11 @@ impl DirectorySizeApp {
             }
 
             if let Some(a) = mouse.and_then(hit).map(|i| &rings.face.arcs[i]) {
-                if a.is_dir {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    if response.clicked() {
-                        target = a.id;
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                if response.clicked() {
+                    target = a.id;
+                    if target.is_none() {
+                        more = Some((a.parent, None, a.bytes));
                     }
                 }
             } else if in_hole && up_possible {
@@ -1191,10 +1193,13 @@ impl DirectorySizeApp {
                         FontId::proportional(12.),
                         pal.text_secondary,
                     );
-                    if a.is_dir {
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if resp.clicked() {
-                            target = a.id;
+                    if resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        target = a.id;
+                        if target.is_none() {
+                            more = Some((a.parent, None, a.bytes));
                         }
                     }
                 }
@@ -1203,16 +1208,21 @@ impl DirectorySizeApp {
                         .iter()
                         .map(|&i| rings.face.arcs[i].bytes)
                         .sum();
-                    ui.label(
-                        RichText::new(format!(
-                            "+ {} {} · {}",
-                            top.len() - LEGEND_ROWS,
-                            lang.text("weitere", "more"),
-                            fmt(rest)
-                        ))
-                        .size(12.)
-                        .color(pal.text_muted),
-                    );
+                    if ui
+                        .button(
+                            RichText::new(format!(
+                                "+ {} {} · {}",
+                                top.len() - LEGEND_ROWS,
+                                lang.text("weitere", "more"),
+                                fmt(rest)
+                            ))
+                            .size(12.)
+                            .color(pal.text_secondary),
+                        )
+                        .clicked()
+                    {
+                        more = Some((scope, Some(LEGEND_ROWS), rest));
+                    }
                 }
                 // At the outermost ring the children have no drawn arc. Keep their list usable.
                 if top.is_empty() {
@@ -1260,7 +1270,7 @@ impl DirectorySizeApp {
                                 store.full_path(id)
                             ]));
                         }
-                        if resp.clicked() && row.is_dir {
+                        if resp.clicked() {
                             target = Some(id);
                         }
                     }
@@ -1272,13 +1282,135 @@ impl DirectorySizeApp {
         let path = path_hover
             .and_then(|i| rings.face.arcs.get(i))
             .and_then(|a| a.id)
+            .or_else(|| {
+                self.vm
+                    .selected()
+                    .filter(|id| store.get(*id).is_some_and(|n| !n.is_dir()))
+            })
             .map(|id| store.full_path(id).display().to_string())
             .unwrap_or_else(|| store.full_path(self.nav_dir).display().to_string());
         ui.add(egui::Label::new(RichText::new(&path).size(11.5).color(pal.text_muted)).truncate())
             .on_hover_text(path);
-        if let Some(id) = target {
-            self.navigate_to_dir(id, true);
+        if let Some((parent, limit, bytes)) = more {
+            let shown: HashSet<_> = rings
+                .face
+                .arcs
+                .iter()
+                .filter(|a| a.parent == parent)
+                .take(limit.unwrap_or(usize::MAX))
+                .filter_map(|a| a.id)
+                .collect();
+            let mut rows: Vec<_> = store
+                .children(parent)
+                .filter(|id| !shown.contains(id))
+                .filter_map(|id| {
+                    let n = store.get(id)?;
+                    let b = if key.2 == SizeMode::Allocated {
+                        n.allocated_size
+                    } else {
+                        n.logical_size
+                    };
+                    (!n.is_deleted() && !store.is_excluded(id)).then_some((id, b))
+                })
+                .collect();
+            rows.sort_unstable_by_key(|(id, b)| (std::cmp::Reverse(*b), id.0));
+            self.analysis.more = Some(More {
+                key,
+                rows,
+                bytes,
+                query: String::new(),
+                parent,
+            });
         }
+        if let Some(id) = target {
+            if store.get(id).is_some_and(|n| n.is_dir()) {
+                self.navigate_to_dir(id, true);
+            } else {
+                self.select_single(id);
+            }
+        }
+    }
+}
+
+pub(super) struct More {
+    key: (u64, NodeId, SizeMode),
+    parent: NodeId,
+    rows: Vec<(NodeId, u64)>,
+    bytes: u64,
+    query: String,
+}
+
+impl DirectorySizeApp {
+    pub(super) fn show_more(&mut self, ui: &mut egui::Ui, lang: Lang) -> bool {
+        let Some(m) = self.analysis.more.as_mut() else {
+            return false;
+        };
+        let Some(s) = self.vm.store() else {
+            return false;
+        };
+        if m.key != (s.generation(), self.nav_dir, self.vm.size_mode()) {
+            self.analysis.more = None;
+            return false;
+        }
+        if ui
+            .button(lang.text("← Zum Ring", "← Back to ring"))
+            .clicked()
+        {
+            self.analysis.more = None;
+            return true;
+        }
+        ui.label(s.full_path(m.parent).display().to_string());
+        let fmt = |b| format_size_locale(b, self.settings.size_unit_style, lang);
+        let own = m.bytes.saturating_sub(m.rows.iter().map(|r| r.1).sum());
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut m.query)
+                    .hint_text(lang.text("Einträge suchen", "Find entries")),
+            );
+            ui.strong(format!(
+                "{} {} · {}",
+                m.rows.len(),
+                lang.text("Einträge", "entries"),
+                fmt(m.bytes)
+            ));
+            if own > 0 {
+                ui.weak(format!(
+                    "{} {}",
+                    fmt(own),
+                    lang.text("Ordner selbst / Rest", "directory itself / remainder")
+                ));
+            }
+        });
+        let q = m.query.to_lowercase();
+        let hits: Vec<_> = m
+            .rows
+            .iter()
+            .filter(|(id, _)| q.is_empty() || s.name_lossy(*id).to_lowercase().contains(&q))
+            .collect();
+        let mut click = None;
+        ScrollArea::vertical()
+            .id_salt(("ring-more", m.parent))
+            .show_rows(ui, 24., hits.len(), |ui, range| {
+                for i in range {
+                    let &(id, b) = hits[i];
+                    let label = format!("{}   {}", fmt(b), s.full_path(id).display());
+                    if ui
+                        .selectable_label(self.vm.selected() == Some(id), label)
+                        .clicked()
+                    {
+                        click = Some(id);
+                    }
+                }
+            });
+        if let Some(id) = click {
+            if s.get(id).is_some_and(|n| n.is_dir()) {
+                self.analysis.more = None;
+                self.navigate_to_dir(id, true);
+            } else {
+                self.select_single(id);
+            }
+        }
+        true
     }
 }
 

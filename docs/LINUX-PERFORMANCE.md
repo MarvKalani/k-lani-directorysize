@@ -6,7 +6,7 @@ These are measurements from one machine on 2026-12-12. The desktop, terminal and
 
 ## Desktop on a warm /usr
 
-Time starts before launching a fresh process with `/usr` as its argument and ends on the first captured frame showing the result. Five launches per row after one warm-up, in shuffled order. The extra DirectorySize ring test ran separately and includes waiting for the tree, an automated click on **Disk analysis** and drawing the ring.
+Time starts before launching a fresh process with `/usr` as its argument and ends on the first captured frame showing the result. Five launches per row after one warm-up, in shuffled order. The extra DirectorySize ring test ran separately and includes waiting for the tree, an automated click on **Disk analysis** and drawing the ring. That build used the older navigation. To reproduce it exactly, use the benchmark script from commit `447ef2b`. The updated driver targets the dedicated Ring tab.
 
 | App and first result | Median | Min–max | CPU time | Peak RSS |
 | --- | ---: | ---: | ---: | ---: |

@@ -461,10 +461,26 @@ impl DirectorySizeApp {
                     );
                     for (view, label) in [
                         (MainView::Details, details),
+                        (MainView::Ring, "Ring"),
                         (MainView::TopFiles, tr.tab_top_files),
                         (MainView::Extensions, tr.tab_extensions),
                     ] {
-                        ui.selectable_value(&mut self.main_view, view, label);
+                        if ui
+                            .selectable_value(&mut self.main_view, view, label)
+                            .changed()
+                            && matches!(view, MainView::Ring | MainView::Details)
+                            && matches!(
+                                self.settings.start_view,
+                                StartView::Ring | StartView::Folders
+                            )
+                        {
+                            self.settings.start_view = if view == MainView::Ring {
+                                StartView::Ring
+                            } else {
+                                StartView::Folders
+                            };
+                            self.save_settings();
+                        }
                     }
                     ui.separator();
                     ui.label(
@@ -475,7 +491,7 @@ impl DirectorySizeApp {
                     ui.selectable_value(
                         &mut self.main_view,
                         MainView::Analysis,
-                        lang.text("Speicheranalyse", "Disk analysis"),
+                        lang.text("Duplikate & Berichte", "Duplicates & reports"),
                     );
                     if ui
                         .add_enabled(
@@ -489,6 +505,7 @@ impl DirectorySizeApp {
                     {
                         self.open_photo_comparison(ui.ctx());
                     }
+                    ui.selectable_value(&mut self.main_view, MainView::Hardlinks, "Hardlinks");
                 });
             });
     }
@@ -1256,7 +1273,22 @@ impl DirectorySizeApp {
 
                 self.ensure_valid_nav_dir();
                 self.show_tab_bar(ui);
-                self.show_right_header(ui);
+                if self.main_view == MainView::Ring {
+                    self.show_tree_heading(ui);
+                } else if self.main_view == MainView::Details && !self.search_panel_active() {
+                    self.show_right_header(ui);
+                } else if matches!(
+                    self.main_view,
+                    MainView::TopFiles | MainView::Extensions | MainView::Analysis
+                ) {
+                    self.show_folder_navigation(ui, false, true);
+                }
+                if matches!(self.main_view, MainView::Details | MainView::Ring)
+                    && self.nav_dir == NodeId::ROOT
+                    && !self.vm.is_busy()
+                {
+                    self.show_space_check(ui);
+                }
                 ui.add_space(4.0);
 
                 match self.main_view {
@@ -1289,8 +1321,12 @@ impl DirectorySizeApp {
                             );
                             left_ui.set_clip_rect(first.intersect(ui.clip_rect()));
                             ui_secondary::pane_frame(self.palette).show(&mut left_ui, |ui| {
-                                self.show_commander_toolbar(ui, false);
-                                self.show_details_table(ui);
+                                if !self.panels[0].open {
+                                    self.show_commander_toolbar(ui, false);
+                                }
+                                if !self.show_search_panel(ui, false) {
+                                    self.show_details_table(ui);
+                                }
                             });
 
                             let mut right_ui = ui.new_child(
@@ -1312,12 +1348,22 @@ impl DirectorySizeApp {
                             }) {
                                 // Klicks auf Dialoge/Popups über den Panels zählen nicht.
                                 let on_panels = ui.ctx().layer_id_at(p) == Some(ui.layer_id());
+                                if on_panels
+                                    && (second.contains(p) || first.contains(p))
+                                    && self.right_active != second.contains(p)
+                                {
+                                    self.selection_anchor = None;
+                                    if let Some(sp) = self.secondary_pane.as_mut() {
+                                        sp.anchor = None;
+                                    }
+                                }
                                 if on_panels && second.contains(p) {
                                     self.right_active = true;
                                 } else if on_panels && first.contains(p) {
                                     self.right_active = false;
                                 }
                             }
+                            self.drag_between(ui, first, second);
                             let active_rect = if self.right_active { second } else { first };
                             ui.painter().rect_stroke(
                                 active_rect,
@@ -1344,6 +1390,15 @@ impl DirectorySizeApp {
                             self.show_details_table(ui);
                         }
                     }
+                    MainView::Ring => {
+                        let lang = self.settings.lang;
+                        if !self.show_more(ui, lang) {
+                            ScrollArea::vertical()
+                                .id_salt("ring-page")
+                                .show(ui, |ui| self.show_rings(ui, lang));
+                        }
+                    }
+                    MainView::Hardlinks => self.show_hardlinks(ui),
                     MainView::Analysis => {
                         ScrollArea::vertical()
                             .id_salt("analysis-page")
@@ -1389,7 +1444,7 @@ impl DirectorySizeApp {
             history_tip(history, lang, true),
         );
         let (can_back, can_fwd, can_up) = (
-            history.can_back(),
+            history.can_back() || self.panels[usize::from(right)].returning,
             history.can_forward(),
             nav_dir != NodeId::ROOT,
         );
@@ -1560,6 +1615,7 @@ impl DirectorySizeApp {
                     if right {
                         let sp = self.secondary_pane.as_mut().unwrap();
                         sp.marked.clear();
+                        sp.anchor = None;
                         sp.selected = None;
                     } else {
                         self.multi_selected.clear();
@@ -1821,7 +1877,11 @@ impl DirectorySizeApp {
     /// Optionale Commander-Funktionsleiste (nur sichtbar bei Split oder aktivierten MC-Modulen).
     pub(super) fn show_mc_bar(&mut self, ui: &mut egui::Ui) {
         let mc = self.settings.mc_features;
-        if !self.dual_pane || self.main_view != MainView::Details || self.vm.store().is_none() {
+        if !self.dual_pane
+            || self.main_view != MainView::Details
+            || self.vm.store().is_none()
+            || self.search_panel_active()
+        {
             return;
         }
         let pal = self.palette;

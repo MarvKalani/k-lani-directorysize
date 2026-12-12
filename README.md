@@ -50,13 +50,29 @@ In this scan, `/usr/lib` accounts for 19.4 GB of the 32.5 GB used by `/usr`. Hov
 
 ## What it does
 
-**Find what takes the space.** A fast scan of a folder or a whole drive shows the folder tree with sizes and share bars, the 100 biggest files and the space per file type. The ring chart shows up to six folder levels. Each branch keeps its color as you follow it outward. On Windows, scanning a whole NTFS drive as administrator reads its file table directly.
+**Find what takes the space.** Switch between the size tree and the ring without rescanning. Click a group of small entries to search its contents. A fast scan of a folder or a whole drive shows the folder tree with sizes and share bars, the 100 biggest files and the space per file type. The ring chart shows up to six folder levels. Each branch keeps its color as you follow it outward. On Windows, scanning a whole NTFS drive as administrator reads its file table directly.
 
 **Where is the rest?** After scanning a whole drive, k-dirsize compares the space the drive reports as used with what it found in folders and explains the gap: folders without access, snapshots, System Restore, file system overhead, deleted files still held open.
 
 **What is this, can it go?** Well-known big folders and files such as `WinSxS`, `hiberfil.sys`, Docker data, iPhone backups or downloaded AI models get a colored mark: green can go, amber only with the right tool (the command is shown), blue keep.
 
-**Free space safely.** Cleanup shows the trash, explicitly marked caches, and installer downloads with a newer matching file or a confirmed installation. Developer rules for build output and dependencies are opt-in. Duplicate files are found by content; a copy can be replaced by a hard link. **Photo comparison** opens inside the desktop app and defaults to byte-identical files, including metadata. Below 100%, the slider compares visual fingerprints against the reference photo. Choose a folder to see how much duplicate space it can reclaim, including subfolders. For exact copies, review the originals and either move the copies to trash or keep their paths as hard links on the same volume. The old copies remain recoverable until the trash is emptied. Collect items from any view in the delete basket, check the total, then move them to the trash; `Ctrl+Z` brings them back.
+**Free space safely.** Cleanup separates low-risk entries from rebuildable and uncertain items. A cache tag alone never enables bulk selection. The list includes the trash, caches and installer downloads with a newer matching file or a confirmed installation. Developer rules for build output and dependencies are opt-in. Duplicate files are found by content; a copy can be replaced by a hard link. Collect items from any view in the delete basket, check the total, then move them to the trash; `Ctrl+Z` brings them back.
+
+**Compare photos.** Start with byte-identical files, including metadata. Protect archive folders or prefer a source for this comparison and select individual copies, a range with Shift-click, or all eligible copies in a folder. Review which paths stay and how much space you could recover. Move confirmed copies to trash or replace them with hard links on the same volume. Linked paths share file contents and permissions.
+
+For visually similar photos, adjust the similarity threshold and search groups by name or path. The percentage measures a brightness pattern against the reference photo. Different files can score 100%. Choose each photo you want to add to the basket. Use synchronized zoom to inspect details. The read-only A/B view compares two separate folders by file content. Reviewed groups and preview size can be resumed. Deletion selections are never restored from disk.
+
+**Understand reclaimable space.** The scan counts each hard-linked file once. Cleanup estimates each suggestion separately. The basket considers the combined selection and counts a shared file only when all its names are selected. Moving files to trash keeps the data until permanent deletion.
+
+**Manage hard links.** See how many names a file has, where they appear in the scan, and how much space separate copies might use. Detach one path before editing it independently. Compare duplicates byte for byte, optionally filter for NuGet-style package paths, and review the exact names before linking. Choose one or more backup folders to write and verify independent copies before linking. Put backups on physically separate devices for protection against drive failure.
+
+**Choose how files share space.** The Hardlinks view defaults to copy-on-write. It verifies an independent filesystem clone before replacing a duplicate and stops if cloning fails. It never falls back to a hard link. Linux uses FICLONE, macOS uses the native clone operation and Windows requests block cloning on compatible volumes. Shared blocks do not protect against drive failure.
+
+For hard links, choose writable or read-only. Write protection affects the source and all linked names. It can block updates and applications can remove it. Keep the local action log to restore the previous permissions. Before updating, unlock the group, then use **Detach folder** to review the scanned paths and required space. **Exclude folder** prevents future linking from or into that directory. It leaves existing links in place.
+
+**Check linked content.** The Hardlinks view can compare one shared file or all filtered groups with their original SHA-512 checksums. For older links, record a trusted starting point first. A detected mismatch stays visible even if the bytes later match again. Checks run on demand and cannot detect a change that was reversed between checks. To recover a file, choose the backup folder and a destination. The recovered bytes must match both the backup checksum and the original reference. Recovery creates a new file without overwriting existing names. Clearing the local action log removes references and permission records.
+
+**Updates matter.** If an updater writes directly to a hard-linked DLL, every linked name sees that update. Only link files that should keep sharing contents and permissions. Package names and versions are hints. They cannot guarantee how third-party software will write to a file.
 
 **Work with files.** Two panes (`F9`) to compare, copy and move, rename, select by pattern, pack and unpack archives, preview pictures and text, edit in the built-in editor, open a terminal in the folder. Back and forward return to the same view, item and scroll position.
 
@@ -74,6 +90,7 @@ In this scan, `/usr/lib` accounts for 19.4 GB of the 32.5 GB used by `/usr`. Hov
 | What is this, can it go? | ✓ | `i` | MCP |
 | Cleanup finds | ✓ | ✓ | |
 | Duplicate files | ✓ | | `duplicates`, `dedupe` |
+| Hard links and independent backups | ✓ | | `hardlinks`, `verify-link`, `remember-link`, `detach`, `backup-links`, `verify-backup` |
 | Similar photos | ✓ | | |
 | Trash with undo, delete basket | ✓ | trash, undo | |
 | Two panes, editor, archives | ✓ | ✓ | |
@@ -123,7 +140,7 @@ It shows a preview and asks before changing anything. Files are written under a 
 claude mcp add k-dirsize -- k-dirsize mcp
 ```
 
-Your agent can then answer *"why is my disk full?"*: drives and free space, biggest folders, files and file types, search, where the rest of a drive went and what well-known folders are. Read-only by default. The `cleanup` tool previews Cargo build folders and trash in compact pages; apply a plan by ID with optional inclusions or exclusions. Enable moves with `--allow-trash` and bin emptying separately with `--allow-empty-trash`. [Tools and setup for other clients](docs/MCP.md)
+Your agent can then answer *"why is my disk full?"*: drives and free space, biggest folders, files and file types, search, where the rest of a drive went and what well-known folders are. Read-only by default. The `cleanup` tool offers read-only suggestions and separate plans for idle Rust incremental caches and trash. Cargo plans leave applications and settings outside the compiler cache untouched. Use **Cleanup → Connect an AI assistant (MCP)** for a directory-scoped client setup. Grant Cargo-only moves with `--root <DIR> --allow-cargo-trash`. Enable broader moves with `--allow-trash` and bin emptying separately with `--allow-empty-trash`. [Tools and setup for other clients](docs/MCP.md)
 
 ## Support
 

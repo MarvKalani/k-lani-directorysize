@@ -931,6 +931,14 @@ fn format_iso8601_utc_now() -> String {
     crate::format::format_utc_datetime(secs, 'T')
 }
 
+/// Swap the staging file and the selected name without first removing either.
+/// Used to check the displaced inode before allowing the staging area to go away.
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+pub fn exchange_files(a: &Path, b: &Path) -> std::io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    Ok(renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

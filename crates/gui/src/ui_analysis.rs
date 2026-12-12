@@ -9,6 +9,8 @@ use std::sync::{mpsc, Arc};
 
 #[derive(Default)]
 pub(super) struct Analysis {
+    pub links: ui_hardlinks::Workspace,
+    pub more: Option<ui_rings::More>,
     pub rings: Option<super::ui_rings::Rings>,
     pub similar: super::ui_similar::Similar,
     pub reviewed: HashSet<NodeId>,
@@ -186,10 +188,7 @@ impl DirectorySizeApp {
 
     pub(super) fn show_analysis(&mut self, ui: &mut egui::Ui) {
         let lang = self.settings.lang;
-        self.show_space_check(ui);
-        egui::CollapsingHeader::new(lang.text("Ordner als Ringdiagramm", "Folder ring chart"))
-            .default_open(true)
-            .show(ui, |ui| self.show_rings(ui, lang));
+
         let Some(store) = self.vm.store() else { return };
         let scope = store.full_path(self.nav_dir);
         if self.analysis.scope.as_ref() != Some(&scope) {

@@ -663,8 +663,20 @@ impl DirectorySizeApp {
                     .and_then(|_| extract_archive(&arc, &dst))
                 {
                     Ok(()) => {
-                        self.refresh_main_for_paths(std::slice::from_ref(&dst));
+                        if let Some(parent) = dst.parent() {
+                            self.select_after_extract = Some(dst.clone());
+                            self.refresh_main_for_paths(&[parent.to_path_buf()]);
+                        }
                         self.refresh_secondary_if_open();
+                        if let Some(sp) = self
+                            .secondary_pane
+                            .as_mut()
+                            .filter(|sp| dst.parent() == Some(sp.current_dir_path().as_path()))
+                        {
+                            sp.selected = sp.vm.store().and_then(|s| s.find_node_by_path(&dst));
+                            sp.marked.clear();
+                            sp.scroll_to_sel = true;
+                        }
                         self.status_toast = Some((format!("-> {}", dst.display()), false));
                     }
                     Err(e) => self.status_toast = Some((e, true)),
@@ -705,6 +717,7 @@ impl DirectorySizeApp {
         let unit_style = self.settings.size_unit_style;
         let mut open = true;
         let mut jump_to: Option<NodeId> = None;
+        let mut send = false;
 
         {
             let sm = self.search_modal.as_mut().unwrap();
@@ -741,7 +754,7 @@ impl DirectorySizeApp {
                         };
                         sm.results = store
                             .map(|store| {
-                                search_store(store, &sm.query, 250)
+                                search_store(store, &sm.query, usize::MAX)
                                     .into_iter()
                                     .filter_map(|id| {
                                         let sz = store.get(id)?.allocated_size;
@@ -761,12 +774,23 @@ impl DirectorySizeApp {
                         .color(pal.text_secondary),
                     );
                 });
+                if self.dual_pane
+                    && !sm.results.is_empty()
+                    && ui
+                        .button(lang.text(
+                            "Alle Treffer im aktiven Panel zeigen",
+                            "Show all hits in active pane",
+                        ))
+                        .clicked()
+                {
+                    send = true;
+                }
                 ui.separator();
                 ScrollArea::vertical()
                     .id_salt("gui_search_results_scroll")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for (nid, sz, p) in &sm.results {
+                    .show_rows(ui, 23., sm.results.len(), |ui, range| {
+                        for (nid, sz, p) in &sm.results[range] {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(format!(
@@ -784,8 +808,10 @@ impl DirectorySizeApp {
                                                 .size(12.0)
                                                 .color(pal.text_primary),
                                         )
-                                        .frame(false),
+                                        .frame(false)
+                                        .truncate(),
                                     )
+                                    .on_hover_text(p.display().to_string())
                                     .clicked()
                                 {
                                     jump_to = Some(*nid);
@@ -796,6 +822,13 @@ impl DirectorySizeApp {
             });
         }
 
+        if send {
+            let sm = self.search_modal.take().unwrap();
+            let right = sm.right;
+            self.panels[usize::from(right)] = ui_transfer::SearchPanel::from_search(sm);
+            self.right_active = right;
+            return;
+        }
         if let Some(nid) = jump_to {
             if self.search_modal.as_ref().is_some_and(|s| s.right) {
                 if let Some(sp) = self.secondary_pane.as_mut() {

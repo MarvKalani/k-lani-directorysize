@@ -8,6 +8,7 @@ pub(super) struct SecondaryPane {
     pub(super) selected: Option<NodeId>,
     /// Mehrfachauswahl im Ziel-Panel (Strg/Cmd+Klick) für Kopieren/Verschieben/Papierkorb nach links.
     pub(super) marked: HashSet<NodeId>,
+    pub(super) anchor: Option<NodeId>,
     /// Nach Tastaturnavigation die Auswahl in den sichtbaren Bereich scrollen.
     pub(super) scroll_to_sel: bool,
     /// Scroll-Offset & Höhe des sichtbaren Bereichs aus dem letzten Frame.
@@ -98,6 +99,7 @@ impl SecondaryPane {
             root_path: path,
             nav_dir: NodeId::ROOT,
             selected: None,
+            anchor: None,
             marked: HashSet::new(),
             scroll_to_sel: false,
             scroll_y: 0.0,
@@ -123,6 +125,7 @@ impl SecondaryPane {
             root_path,
             nav_dir: dir,
             selected: None,
+            anchor: None,
             marked: HashSet::new(),
             scroll_to_sel: false,
             scroll_y: 0.0,
@@ -152,6 +155,7 @@ impl SecondaryPane {
         } else {
             None
         };
+        self.anchor = None;
         self.marked.clear();
         self.scroll_to_sel = select_first;
     }
@@ -209,6 +213,7 @@ impl SecondaryPane {
             });
             self.nav_dir = id;
             self.selected = came_from.or_else(|| self.vm.children_rows(id).first().map(|r| r.id));
+            self.anchor = None;
             self.marked.clear();
             self.scroll_to_sel = true;
         }
@@ -232,6 +237,7 @@ impl SecondaryPane {
                     self.record_visit(NavPoint::at(&self.root_path.clone(), to));
                 }
                 self.nav_dir = par;
+                self.anchor = None;
                 self.marked.clear();
                 self.selected = Some(child);
                 self.scroll_to_sel = true;
@@ -515,10 +521,19 @@ impl DirectorySizeApp {
         let mut open_ext_path: Option<PathBuf> = None;
         let mut reveal_path: Option<PathBuf> = None;
         let mut sec_op: Option<SecondaryOp> = None;
+        let mut unpack = None;
+        let target_folder = self.current_nav_dir_path();
         self.sec_pane_rect = Some(ui.available_rect_before_wrap());
 
         pane_frame(pal).show(ui, |ui| {
+            if self.panels[1].open {
+                self.show_search_panel(ui, true);
+                return;
+            }
             self.show_commander_toolbar(ui, true);
+            if self.show_search_panel(ui, true) {
+                return;
+            }
             let columns = self.show_file_header(ui, true);
             let sp = self.secondary_pane.as_mut().unwrap();
             let rows = sp.vm.children_rows(sp.nav_dir);
@@ -546,8 +561,16 @@ impl DirectorySizeApp {
                     let is_sel = sp.selected == Some(row.id) || is_marked;
                     let (rect, resp) = ui.allocate_exact_size(
                         Vec2::new(columns.width().max(ui.available_width()), ROW_HEIGHT),
-                        Sense::click(),
+                        Sense::click_and_drag(),
                     );
+                    if resp.drag_started_by(egui::PointerButton::Primary) {
+                        resp.dnd_set_drag_payload(ui_transfer::RightDrag(
+                            sp.action_ids(row.id)
+                                .iter()
+                                .map(|id| store.full_path(*id))
+                                .collect(),
+                        ));
+                    }
                     let painter = ui.painter_at(rect);
                     let bg = if is_sel {
                         pal.bg_row_selected
@@ -626,7 +649,22 @@ impl DirectorySizeApp {
                         }
                     } else if resp.clicked() {
                         let multi = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
-                        if multi {
+                        let shift = ui.input(|i| i.modifiers.shift);
+                        if !shift {
+                            sp.anchor = Some(row.id);
+                        }
+                        if shift {
+                            let start = sp
+                                .anchor
+                                .and_then(|id| rows.iter().position(|r| r.id == id))
+                                .unwrap_or(idx);
+                            if !multi {
+                                sp.marked.clear();
+                            }
+                            sp.marked
+                                .extend(rows[start.min(idx)..=start.max(idx)].iter().map(|r| r.id));
+                            select_id = Some(row.id);
+                        } else if multi {
                             if sp.marked.is_empty() {
                                 sp.marked.extend(sp.selected);
                             }
@@ -646,6 +684,19 @@ impl DirectorySizeApp {
                     resp.context_menu(|ui| {
                         let act_ids = sp.action_ids(row.id);
                         let n_act = act_ids.len();
+                        let source = store.full_path(row.id);
+                        if n_act == 1
+                            && act_ids[0] == row.id
+                            && !row.is_dir
+                            && is_supported_archive(&source)
+                            && ui
+                                .button(lang.text("Archiv entpacken …", "Extract archive…"))
+                                .clicked()
+                        {
+                            unpack = Some(source);
+                            ui.close();
+                        }
+
                         let cnt_pfx = if n_act > 1 {
                             format!("{n_act}× ")
                         } else {
@@ -805,6 +856,16 @@ impl DirectorySizeApp {
             if let Err(e) = open_in_file_manager(&p) {
                 self.status_toast = Some((e, true));
             }
+        }
+        if let Some(arc) = unpack {
+            self.prompt_modal = Some(GuiPromptModal {
+                title: lang.text("Archiv entpacken", "Extract archive").to_owned(),
+                label: format!("{} →", arc.display()),
+                input: ui_transfer::new_folder(&target_folder, &arc)
+                    .display()
+                    .to_string(),
+                kind: GuiPromptKind::ExtractArchive(arc),
+            });
         }
         if let Some(op) = sec_op {
             self.run_secondary_op(op);

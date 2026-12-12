@@ -18,37 +18,52 @@ pub(super) struct Plan {
     pub unavailable: usize,
 }
 
-fn protected(p: &Photo, protect: bool) -> bool {
-    protect && dirsize_core::explain::managed_folder(&p.path).is_some()
+#[derive(Clone, Copy, Default)]
+struct Protection<'a> {
+    managed: bool,
+    archives: &'a [PathBuf],
+    preferred: Option<&'a Path>,
+}
+
+impl Protection<'_> {
+    fn contains(self, p: &Photo) -> bool {
+        self.archives.iter().any(|dir| p.path.starts_with(dir))
+            || self.managed && dirsize_core::explain::managed_folder(&p.path).is_some()
+    }
 }
 
 impl Plan {
-    pub fn add_group(
+    fn add_group(
         &mut self,
         group: &Group,
         folder: Option<&Path>,
         chosen: Option<NodeId>,
         action: Action,
-        protect: bool,
+        protect: Protection<'_>,
     ) {
         let inside = |p: &Photo| folder.is_none_or(|f| p.path.starts_with(f));
         let mut sources = HashMap::new();
-        // Prefer a file outside the selected folder, then a protected file, then
-        // the deterministic first file. An explicit group original always wins.
+        // Pinned originals take priority. For a trash plan keep protected
+        // and preferred copies before considering location and allocation.
         for h in &group.photos {
             let p = &h.photo;
             if chosen.is_some_and(|id| id != p.id) {
                 continue;
             }
             let device = if action == Action::Hardlink {
-                if p.device.is_none() || protected(p, protect) {
+                if p.device.is_none() || protect.contains(p) {
                     continue;
                 }
                 p.device
             } else {
                 None
             };
-            let priority = (inside(p), !protected(p, protect), p.reclaimable_bytes);
+            let priority = (
+                !protect.contains(p),
+                !protect.preferred.is_some_and(|d| p.path.starts_with(d)),
+                inside(p),
+                p.reclaimable_bytes,
+            );
             let (rank, keep) = sources.entry(device).or_insert((priority, p));
             if priority < *rank {
                 *rank = priority;
@@ -57,7 +72,7 @@ impl Plan {
         }
         for h in &group.photos {
             let p = &h.photo;
-            if !inside(p) || protected(p, protect) {
+            if !inside(p) || protect.contains(p) {
                 continue;
             }
             let key = if action == Action::Hardlink {
@@ -90,10 +105,10 @@ pub(super) struct Folder {
 
 /// Accumulate each group's contribution once per ancestor. Folder totals overlap;
 /// the root is the total, not the sum of rows.
-pub(super) fn folders(
+fn folders(
     found: &Findings,
     root: &Path,
-    protect: bool,
+    protect: Protection<'_>,
     originals: &HashSet<PathBuf>,
 ) -> Vec<Folder> {
     let mut totals: BTreeMap<&Path, (usize, u64)> = BTreeMap::new();
@@ -101,7 +116,7 @@ pub(super) fn folders(
         let mut within: HashMap<&Path, (usize, u64)> = HashMap::new();
         for h in &g.photos {
             let p = &h.photo;
-            if protected(p, protect) {
+            if protect.contains(p) {
                 continue;
             }
             for parent in p
@@ -125,10 +140,23 @@ pub(super) fn folders(
             .photos
             .iter()
             .map(|h| &h.photo)
-            .find(|p| originals.contains(&p.path));
+            .find(|p| originals.contains(&p.path))
+            .or_else(|| {
+                g.photos
+                    .iter()
+                    .map(|h| &h.photo)
+                    .find(|p| protect.contains(p))
+            })
+            .or_else(|| {
+                g.photos
+                    .iter()
+                    .map(|h| &h.photo)
+                    .filter(|p| protect.preferred.is_some_and(|d| p.path.starts_with(d)))
+                    .min_by_key(|p| p.reclaimable_bytes)
+            });
         for (dir, (mut count, mut bytes)) in within {
             if let Some(p) = pinned {
-                if p.path.starts_with(dir) && !protected(p, protect) {
+                if p.path.starts_with(dir) && !protect.contains(p) {
                     count -= 1;
                     bytes -= p.reclaimable_bytes;
                 }
@@ -159,6 +187,8 @@ pub(in crate::ui_similar) struct Review {
     pub plan: Plan,
     pub action: Action,
     pub label: String,
+    expanded: Option<usize>,
+    thumbs: Thumbs,
 }
 
 pub(crate) struct Batch {
@@ -172,6 +202,7 @@ pub(crate) struct Batch {
 
 #[derive(Default)]
 pub(super) struct Outcome {
+    pub report: crate::ui_delete::Receipt,
     pub done: HashSet<PathBuf>,
     pub linked_sources: HashSet<PathBuf>,
     pub skipped: HashSet<PathBuf>,
@@ -187,12 +218,29 @@ impl Batch {
         let worker = progress.clone();
         let total = review.plan.pairs.len();
         let action = review.action;
+        let volume = scope.clone();
         std::thread::spawn(move || {
+            let before = crate::ui_delete::free(&volume);
             let mut out = Outcome::default();
+            out.report.planned = total;
+            out.report.linked = action == Action::Hardlink;
             for pair in review.plan.pairs {
                 if !worker.before(&pair.target) {
                     out.cancelled = true;
                     break;
+                }
+                if [&pair.source, &pair.target]
+                    .iter()
+                    .any(|p| !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+                {
+                    out.report.skipped += 1;
+                    out.errors.push(format!(
+                        "{} — missing or replaced / fehlt oder ersetzt",
+                        pair.target.display()
+                    ));
+                    out.skipped.insert(pair.target);
+                    worker.failed();
+                    continue;
                 }
                 let mut interrupted = false;
                 let result = platform::require_scan_access(&pair.source)
@@ -212,7 +260,12 @@ impl Batch {
                                 }
                             },
                         )
-                        .map_err(|e| e.to_string())
+                        .map_err(|e| {
+                            if e.kind() == std::io::ErrorKind::InvalidData {
+                                out.report.skipped += 1;
+                            }
+                            e.to_string()
+                        })
                     });
                 if interrupted {
                     out.cancelled = true;
@@ -234,6 +287,10 @@ impl Batch {
                     }
                 }
             }
+            out.report.delta = crate::ui_delete::delta(&volume, before);
+            out.report.completed = out.done.len();
+            out.report.failed = out.errors.len().saturating_sub(out.report.skipped);
+            out.report.bytes = out.bytes;
             let _ = tx.send(out);
             ctx.request_repaint();
         });
@@ -257,6 +314,7 @@ impl Batch {
     ) -> Self {
         Self::start(
             Review {
+                expanded: None,
                 plan: Plan {
                     pairs: vec![Pair {
                         source,
@@ -268,6 +326,7 @@ impl Batch {
                 },
                 action,
                 label: String::new(),
+                thumbs: Thumbs::default(),
             },
             scope,
             ctx,
@@ -291,6 +350,36 @@ impl Drop for Batch {
     }
 }
 
+pub(super) const ROW_HEIGHT: f32 = 46.0;
+
+pub(super) fn index_row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    title: &str,
+    detail: &str,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
+    let style = ui.style().interact_selectable(&response, selected);
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0, style.weak_bg_fill);
+    let text = painter.layout_no_wrap(
+        title.to_owned(),
+        egui::FontId::proportional(14.),
+        style.text_color(),
+    );
+    let x = (rect.right() - 8. - text.size().x).min(rect.left() + 8.);
+    painter.galley(egui::pos2(x, rect.top() + 5.), text, style.text_color());
+    painter.text(
+        rect.left_top() + Vec2::new(8., 25.),
+        egui::Align2::LEFT_TOP,
+        detail,
+        egui::FontId::proportional(12.),
+        ui.visuals().weak_text_color(),
+    );
+    response
+}
+
 pub(super) struct Selection {
     pub by_folder: bool,
     originals: HashSet<PathBuf>,
@@ -300,7 +389,10 @@ pub(super) struct Selection {
     query: String,
     matches: Vec<usize>,
     action: Action,
-    plan: Option<Plan>,
+    draft: Option<Draft>,
+    pub archives: Vec<PathBuf>,
+    pub preferred: Option<PathBuf>,
+    thumbs: Thumbs,
     pub review: Option<Review>,
     pub outcome: Option<Outcome>,
     pub total_bytes: u64,
@@ -319,7 +411,10 @@ impl Default for Selection {
             query: String::new(),
             matches: Vec::new(),
             action: Action::Trash,
-            plan: None,
+            draft: None,
+            archives: Vec::new(),
+            preferred: None,
+            thumbs: Thumbs::default(),
             review: None,
             outcome: None,
             total_bytes: 0,
@@ -332,7 +427,7 @@ impl Selection {
     pub fn reset(&mut self, found: &Findings, scope: &Path, protect: bool) {
         let old = self.folders.get(self.folder).map(|f| f.path.clone());
         self.protected = protect;
-        self.folders = folders(found, scope, protect, &self.originals);
+        self.folders = folders(found, scope, self.protection(), &self.originals);
         self.dirty_folders = false;
         self.total_bytes = self
             .folders
@@ -341,10 +436,10 @@ impl Selection {
             .map_or(0, |f| f.bytes);
         self.folder = old
             .and_then(|p| self.folders.iter().position(|f| f.path == p))
-            .or_else(|| self.folders.iter().position(|f| f.path != scope))
+            .or_else(|| self.folders.iter().position(|f| f.path == scope))
             .unwrap_or(0);
         self.filter();
-        self.plan = None;
+        self.draft = None;
         self.review = None;
         self.group = None;
     }
@@ -359,22 +454,75 @@ impl Selection {
             .collect();
         if !self.matches.contains(&self.folder) {
             self.folder = self.matches.first().copied().unwrap_or(usize::MAX);
-            self.plan = None;
+            self.draft = None;
         }
     }
+    fn protection(&self) -> Protection<'_> {
+        Protection {
+            managed: self.protected,
+            archives: &self.archives,
+            preferred: self.preferred.as_deref(),
+        }
+    }
+
+    pub fn locked(&self, photo: &Photo) -> bool {
+        self.protection().contains(photo)
+    }
+
+    pub fn set_archive(&mut self, archive: Option<PathBuf>) {
+        if let Some(path) = archive {
+            if !self.archives.contains(&path) {
+                self.archives.push(path);
+            }
+        } else {
+            self.archives.clear();
+        }
+        self.dirty_folders = true;
+        self.draft = None;
+        self.review = None;
+    }
+
     pub fn original(&self, g: &Group) -> Option<NodeId> {
         g.photos
             .iter()
             .find(|h| self.originals.contains(&h.photo.path))
+            .or_else(|| g.photos.iter().find(|h| self.locked(&h.photo)))
+            .or_else(|| {
+                g.photos
+                    .iter()
+                    .filter(|h| {
+                        self.preferred
+                            .as_ref()
+                            .is_some_and(|d| h.photo.path.starts_with(d))
+                    })
+                    .min_by_key(|h| h.photo.reclaimable_bytes)
+            })
+            .or_else(|| g.photos.first())
             .map(|h| h.photo.id)
     }
+    pub fn reason(&self, photo: &Photo, lang: Lang) -> &'static str {
+        if self.originals.contains(&photo.path) {
+            lang.text("Manuelle Wahl", "Manually chosen")
+        } else if self.locked(photo) {
+            lang.text("Geschützter Ordner", "Protected folder")
+        } else if self
+            .preferred
+            .as_ref()
+            .is_some_and(|p| photo.path.starts_with(p))
+        {
+            lang.text("Bevorzugter Ordner", "Preferred folder")
+        } else {
+            lang.text("Erster Pfad", "First path")
+        }
+    }
+
     pub fn choose_original(&mut self, group: &Group, photo: &Photo) {
         for h in &group.photos {
             self.originals.remove(&h.photo.path);
         }
         self.originals.insert(photo.path.clone());
         self.dirty_folders = true;
-        self.plan = None;
+        self.draft = None;
     }
     pub fn show_folders(
         &mut self,
@@ -383,7 +531,6 @@ impl Selection {
         fmt: &impl Fn(u64) -> String,
         lang: Lang,
     ) {
-        ui.heading(lang.text("Ordner aufräumen", "Clean up a folder"));
         if ui
             .add(
                 TextEdit::singleline(&mut self.query)
@@ -395,7 +542,7 @@ impl Selection {
         }
         ScrollArea::vertical()
             .id_salt("duplicate-folders")
-            .show_rows(ui, 48., self.matches.len(), |ui, range| {
+            .show_rows(ui, ROW_HEIGHT, self.matches.len(), |ui, range| {
                 for n in range {
                     let i = self.matches[n];
                     let f = &self.folders[i];
@@ -409,31 +556,20 @@ impl Selection {
                         "{} · {} {}",
                         fmt(f.bytes),
                         f.copies,
-                        lang.text("Kopien", "copies")
+                        if f.copies == 1 {
+                            lang.text("Kopie", "copy")
+                        } else {
+                            lang.text("Kopien", "copies")
+                        }
                     );
-                    let (rect, response) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 48.), Sense::click());
-                    let style = ui.style().interact_selectable(&response, self.folder == i);
-                    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-                    painter.rect_filled(rect, 0, style.weak_bg_fill);
-                    let font = egui::FontId::proportional(14.);
-                    let title = painter.layout_no_wrap(name.into_owned(), font, style.text_color());
-                    // Preserve the distinguishing end of a long path.
-                    let x = (rect.right() - 8. - title.size().x).min(rect.left() + 8.);
-                    painter.galley(egui::pos2(x, rect.top() + 5.), title, style.text_color());
-                    painter.text(
-                        rect.left_top() + Vec2::new(8., 25.),
-                        egui::Align2::LEFT_TOP,
-                        detail,
-                        egui::FontId::proportional(12.),
-                        ui.visuals().weak_text_color(),
-                    );
+                    let response = index_row(ui, self.folder == i, name.as_ref(), &detail);
                     if response
                         .on_hover_text(f.path.display().to_string())
                         .clicked()
+                        && self.folder != i
                     {
                         self.folder = i;
-                        self.plan = None;
+                        self.draft = None;
                     }
                 }
             });
@@ -441,192 +577,487 @@ impl Selection {
     pub fn mode(&mut self, ui: &mut egui::Ui, lang: Lang) {
         ui.horizontal(|ui| {
             let old = self.by_folder;
-            ui.selectable_value(&mut self.by_folder, true, lang.text("Ordner", "Folders"));
-            ui.selectable_value(&mut self.by_folder, false, lang.text("Gruppen", "Groups"));
+            ui.selectable_value(
+                &mut self.by_folder,
+                true,
+                lang.text("Nach Ordner", "By folder"),
+            );
+            ui.selectable_value(
+                &mut self.by_folder,
+                false,
+                lang.text("Einzelvergleich", "Compare groups"),
+            );
             if old != self.by_folder {
-                self.plan = None;
+                self.draft = None;
             }
         });
     }
+    pub fn group_bytes(&self, g: &Group) -> u64 {
+        let mut plan = Plan::default();
+        plan.add_group(g, None, self.original(g), self.action, self.protection());
+        plan.bytes
+    }
+
+    pub fn clear_draft(&mut self) {
+        self.draft = None;
+    }
+
     pub fn summary(
         &mut self,
         ui: &mut egui::Ui,
         found: &Findings,
         group: usize,
-        protect: bool,
-        lang: Lang,
-        fmt: &impl Fn(u64) -> String,
+        scope: &Path,
+        basket: &basket::Basket,
+        settings: &crate::settings::AppSettings,
     ) {
+        let lang = settings.lang;
+        let fmt = |b| format_size_locale(b, settings.size_unit_style, lang);
         let dir = if self.by_folder {
             let Some(folder) = self.folders.get(self.folder) else {
-                ui.label(lang.text("Kein passender Ordner.", "No matching folder."));
+                ui.label(lang.text("Keine passenden Kopien.", "No matching copies."));
                 return;
             };
-            ui.heading(folder.path.display().to_string());
-            ui.label(lang.text("Inklusive Unterordnern. Einzelstücke und gewählte Originale bleiben. Sonst wird ein Original außerhalb bevorzugt.",
-                "Includes subfolders. Unique photos and chosen originals stay. Otherwise, an original outside this folder is preferred."));
-            Some(folder.path.as_path())
+            let path = &folder.path;
+            let name = if path == scope {
+                lang.text("Gesamter Scan", "Entire scan").into()
+            } else {
+                path.strip_prefix(scope).unwrap_or(path).to_string_lossy()
+            };
+            let lock = ui
+                .horizontal_wrapped(|ui| {
+                    ui.heading(name.as_ref())
+                        .on_hover_text(path.display().to_string());
+                    ui.weak(lang.text("inkl. Unterordner", "including subfolders"));
+                    if path == scope {
+                        return false;
+                    }
+                    if ui.button(lang.text("Bevorzugen","Prefer this folder")).on_hover_text(lang.text("Bevorzugtes Original, außer bei manueller Wahl oder geschütztem Ordner.","Prefer these originals unless manually chosen or protected.")).clicked(){
+                        self.preferred=Some(path.clone());self.dirty_folders=true;self.draft=None;
+                    }
+                    let overlap = basket
+                        .entries()
+                        .iter()
+                        .any(|e| e.path.starts_with(path) || path.starts_with(&e.path));
+                    ui.add_enabled(
+                        !overlap,
+                        egui::Button::new(lang.text("Ordner schützen", "Protect folder")),
+                    )
+                    .on_disabled_hover_text(lang.text(
+                        "Zuerst die Einträge dieses Ordners aus dem Löschkorb nehmen.",
+                        "Remove items in this folder from the basket first.",
+                    ))
+                    .on_hover_text(lang.text(
+                        "In dieser Fotoanalyse alle Fotos hier und in Unterordnern behalten.",
+                        "Keep all photos here and in subfolders during this comparison.",
+                    ))
+                    .clicked()
+                })
+                .inner;
+            if lock {
+                self.set_archive(Some(path.clone()));
+                return;
+            }
+            Some(path.as_path())
         } else {
             None
         };
         if self.group != Some(group) {
             self.group = Some(group);
-            self.plan = None;
+            self.draft = None;
         }
         let old = self.action;
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(
                 &mut self.action,
                 Action::Trash,
-                lang.text("Kopien in den Papierkorb", "Trash copies"),
+                lang.text("Papierkorb", "Trash"),
             );
             ui.selectable_value(
                 &mut self.action,
                 Action::Hardlink,
-                lang.text("Pfade als Hardlinks behalten", "Keep paths as hard links"),
+                lang.text("Hardlinks", "Hard links"),
             );
+            ui.weak(if self.action == Action::Trash {
+                lang.text(
+                    "Speicher wird erst beim Leeren des Papierkorbs frei.",
+                    "Space is freed when the trash is emptied.",
+                )
+            } else {
+                lang.text(
+                    "Pfade bleiben, Inhalt und Rechte werden geteilt. Kopien landen im Papierkorb.",
+                    "Paths share contents and permissions. Old copies go to trash.",
+                )
+            });
         });
         if self.action != old {
-            self.plan = None;
+            self.draft = None;
         }
-        let originals = &self.originals;
-        let plan = self.plan.get_or_insert_with(|| {
-            let mut p = Plan::default();
+        if self.draft.is_none() {
+            let mut plan = Plan::default();
             let groups = if dir.is_some() {
-                found.groups.as_slice()
+                &found.groups[..]
             } else {
                 &found.groups[group..=group]
             };
             for g in groups {
-                let chosen = g
-                    .photos
-                    .iter()
-                    .find(|h| originals.contains(&h.photo.path))
-                    .or_else(|| {
-                        if dir.is_none() {
-                            g.photos.first()
-                        } else {
-                            None
-                        }
-                    })
-                    .map(|h| h.photo.id);
-                p.add_group(g, dir, chosen, self.action, protect);
+                let chosen = if dir.is_none() {
+                    self.original(g)
+                } else {
+                    g.photos
+                        .iter()
+                        .find(|h| self.originals.contains(&h.photo.path))
+                        .map(|h| h.photo.id)
+                };
+                plan.add_group(g, dir, chosen, self.action, self.protection());
             }
-            p
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.heading(format!(
-                "≈ {} {}",
-                fmt(plan.bytes),
-                lang.text("freigebbar", "reclaimable")
-            ));
+            self.thumbs = Thumbs::default();
+            self.draft = Some(Draft::new(plan));
+        }
+        let draft = self.draft.as_mut().unwrap();
+        if draft.plan.pairs.is_empty() {
+            ui.label(if self.action == Action::Hardlink {
+                lang.text("Keine geeigneten Kopien. Für Hardlinks wird ein ungeschütztes Original auf demselben Laufwerk benötigt.",
+                    "No eligible copies. Hard links need an unprotected original on the same volume.")
+            } else {
+                lang.text("In dieser Gruppe bleiben alle Fotos erhalten.", "All photos in this group will be kept.")
+            });
+            return;
+        }
+        if draft.plan.unavailable > 0 {
             ui.label(format!(
                 "{} {}",
-                plan.pairs.len(),
-                lang.text("Kopien", "copies")
-            ));
-        });
-        ui.label(lang.text(
-            "Geschätzter Platzgewinn nach Leeren des Papierkorbs.",
-            "Estimated space recovered after emptying the trash.",
-        ));
-        if self.action == Action::Hardlink {
-            ui.label(lang.text(
-                "Pro Laufwerk bleibt ein Original. Verknüpfte Namen teilen Inhalt und Dateirechte.",
-                "One original per volume. Linked names share file contents and permissions.",
-            ));
-        }
-        if plan.pairs.is_empty() && self.action == Action::Hardlink {
-            ui.label(lang.text(
-                "Keine Kopie mit einer nutzbaren Hardlink-Quelle auf demselben Laufwerk.",
-                "No copy has an eligible hard-link source on the same volume.",
-            ));
-        }
-        if plan.unavailable > 0 {
-            ui.label(format!(
-                "{} {}",
-                plan.unavailable,
+                draft.plan.unavailable,
                 lang.text("ohne passende Quelle", "without an eligible source")
             ));
         }
-        if ui
-            .add_enabled(
-                !plan.pairs.is_empty(),
-                egui::Button::new(lang.text("Auswahl prüfen …", "Review selection…")),
-            )
-            .clicked()
-        {
+        let review = ui
+            .horizontal_wrapped(|ui| {
+                let all = draft.count == draft.plan.pairs.len();
+                if ui
+                    .button(if all {
+                        lang.text("Auswahl aufheben", "Clear selection")
+                    } else {
+                        lang.text("Alle Kopien markieren", "Select all copies")
+                    })
+                    .clicked()
+                {
+                    draft.select_all(!all);
+                }
+                ui.strong(format!(
+                    "{} / {} {}  ·  {} / {}",
+                    draft.count,
+                    draft.plan.pairs.len(),
+                    lang.text("markiert", "selected"),
+                    fmt(draft.bytes),
+                    fmt(draft.plan.bytes)
+                ));
+                let clicked = ui
+                    .add_enabled(
+                        draft.count > 0,
+                        egui::Button::new(lang.text("Auswahl prüfen …", "Review selection…")),
+                    )
+                    .clicked();
+                if self.by_folder && ui.available_width() > 235. {
+                    ui.weak(lang.text("Umschalt + Klick für Bereich", "Shift + click for a range"));
+                }
+                clicked
+            })
+            .inner;
+        if review {
             self.review = Some(Review {
-                plan: self.plan.take().unwrap(),
+                expanded: (draft.count == 1).then_some(0),
+                plan: draft.selected(),
                 action: self.action,
                 label: dir.map_or_else(
                     || format!("{} {}", lang.text("Gruppe", "Group"), group + 1),
                     |p| p.display().to_string(),
                 ),
+                thumbs: Thumbs::default(),
             });
             return;
         }
         if self.by_folder {
             ui.separator();
-            show_pairs(ui, &plan.pairs, lang, fmt);
+            let change = show_pairs(
+                ui,
+                &draft.plan.pairs,
+                &mut self.thumbs,
+                scope,
+                lang,
+                &fmt,
+                Some(&draft.marked),
+            );
+            if let Some(i) = change {
+                draft.click(i, ui.input(|input| input.modifiers.shift));
+            }
+        }
+    }
+
+    pub fn group_checkbox(&mut self, ui: &mut egui::Ui, path: &Path, lang: Lang) {
+        let Some(draft) = self.draft.as_mut() else {
+            return;
+        };
+        if let Some(i) = draft.plan.pairs.iter().position(|p| p.target == path) {
+            let mut selected = draft.marked[i];
+            if ui
+                .checkbox(&mut selected, lang.text("Kopie markieren", "Select copy"))
+                .changed()
+            {
+                draft.toggle(i);
+            }
         }
     }
 }
 
-fn show_pairs(ui: &mut egui::Ui, pairs: &[Pair], lang: Lang, fmt: &impl Fn(u64) -> String) {
-    ScrollArea::vertical().id_salt("duplicate-plan").show_rows(
-        ui,
-        46.,
-        pairs.len(),
-        |ui, range| {
+/// A selection belongs to exactly one scope, action and original assignment.
+struct Draft {
+    plan: Plan,
+    marked: Vec<bool>,
+    anchor: Option<usize>,
+    count: usize,
+    bytes: u64,
+}
+impl Draft {
+    fn new(plan: Plan) -> Self {
+        Self {
+            marked: vec![false; plan.pairs.len()],
+            anchor: None,
+            plan,
+            count: 0,
+            bytes: 0,
+        }
+    }
+    fn select_all(&mut self, yes: bool) {
+        self.anchor = None;
+        self.marked.fill(yes);
+        self.count = if yes { self.marked.len() } else { 0 };
+        self.bytes = if yes { self.plan.bytes } else { 0 };
+    }
+    fn click(&mut self, i: usize, extend: bool) {
+        if let Some(start) = self.anchor.filter(|_| extend) {
+            for j in start.min(i)..=start.max(i) {
+                if self.marked[j] != self.marked[start] {
+                    self.toggle(j);
+                }
+            }
+        } else {
+            self.toggle(i);
+            self.anchor = Some(i);
+        }
+    }
+
+    fn toggle(&mut self, i: usize) {
+        self.marked[i] = !self.marked[i];
+        if self.marked[i] {
+            self.count += 1;
+            self.bytes += self.plan.pairs[i].bytes;
+        } else {
+            self.count -= 1;
+            self.bytes -= self.plan.pairs[i].bytes;
+        }
+    }
+    fn selected(&self) -> Plan {
+        let pairs = self
+            .plan
+            .pairs
+            .iter()
+            .zip(&self.marked)
+            .filter(|(_, picked)| **picked)
+            .map(|(p, _)| p.clone())
+            .collect();
+        Plan {
+            pairs,
+            bytes: self.bytes,
+            unavailable: 0,
+        }
+    }
+}
+
+fn show_pairs(
+    ui: &mut egui::Ui,
+    pairs: &[Pair],
+    thumbs: &mut Thumbs,
+    scope: &Path,
+    lang: Lang,
+    fmt: &impl Fn(u64) -> String,
+    picking: Option<&[bool]>,
+) -> Option<usize> {
+    let mut change = None;
+    let pick = picking.is_some();
+    let height = 68.;
+    ScrollArea::vertical()
+        .id_salt(("photo-pairs", pick))
+        .show_rows(ui, height, pairs.len(), |ui, range| {
+            thumbs.visible(ui, 0, range.clone(), |i| pairs[i].target.clone());
             for i in range {
                 let p = &pairs[i];
-                let src = format!("{}  {}", lang.text("Bleibt", "Keep"), p.source.display());
-                let dst = format!("{}  ·  {}", fmt(p.bytes), p.target.display());
-                ui.add(egui::Label::new(RichText::new(&dst).strong()).truncate())
-                    .on_hover_text(&dst);
-                ui.add(egui::Label::new(&src).truncate())
-                    .on_hover_text(&src);
+                let (r, resp) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+                let painter = ui.painter_at(r);
+                let selected = picking.is_some_and(|marked| marked[i]);
+                let style = ui.style().interact_selectable(&resp, selected);
+                painter.rect_filled(
+                    r,
+                    0,
+                    if selected || resp.hovered() {
+                        style.weak_bg_fill
+                    } else {
+                        ui.visuals().faint_bg_color
+                    },
+                );
+                let mut x = r.left() + 8.;
+                if resp.clicked() {
+                    change = Some(i);
+                }
+                if pick {
+                    let check = egui::Rect::from_center_size(
+                        egui::pos2(x + 8., r.center().y),
+                        Vec2::splat(16.),
+                    );
+                    painter.rect_stroke(
+                        check,
+                        0,
+                        egui::Stroke::new(1., ui.visuals().text_color()),
+                        egui::StrokeKind::Inside,
+                    );
+                    if selected {
+                        painter.rect_filled(
+                            check.shrink(3.),
+                            0,
+                            ui.visuals().selection.stroke.color,
+                        );
+                    }
+
+                    x += 28.;
+                }
+                let image =
+                    egui::Rect::from_min_size(egui::pos2(x, r.top() + 4.), Vec2::new(86., 60.));
+                if let Some((tex, [w, h])) = thumbs.images.get(&i) {
+                    let dims = Vec2::new(*w as f32, *h as f32);
+                    let scale = (image.width() / dims.x).min(image.height() / dims.y);
+                    egui::Image::new(tex).paint_at(
+                        ui,
+                        egui::Rect::from_center_size(image.center(), dims * scale),
+                    );
+                } else {
+                    painter.text(
+                        image.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "–",
+                        egui::FontId::proportional(14.),
+                        ui.visuals().weak_text_color(),
+                    );
+                }
+                x += 98.;
+                let w = ((r.right() - x - 82.) / 2.).max(1.);
+                for (file, label) in [
+                    (&p.target, lang.text("Kopie", "Copy")),
+                    (&p.source, lang.text("Bleibt", "Keep")),
+                ] {
+                    let area = egui::Rect::from_min_size(
+                        egui::pos2(x, r.top()),
+                        Vec2::new((w - 10.).max(1.), height),
+                    );
+                    let clipped = painter.with_clip_rect(area.intersect(painter.clip_rect()));
+                    let dir = file.parent().unwrap_or(scope);
+                    let rel = dir.strip_prefix(scope).unwrap_or(dir);
+                    let folder = if rel.as_os_str().is_empty() {
+                        scope.file_name().unwrap_or_default()
+                    } else {
+                        rel.as_os_str()
+                    };
+                    let mut title = format!("{}   ·   {}", label, folder.to_string_lossy());
+                    if title.chars().count() as f32 * 7. > area.width() {
+                        let other = if file == &p.source {
+                            &p.target
+                        } else {
+                            &p.source
+                        };
+                        if let Some((part, _)) = path_parts(dir, other.parent().unwrap_or(scope))
+                            .into_iter()
+                            .find(|(_, d)| *d)
+                        {
+                            title = format!("{label} · …/{part}");
+                        }
+                    }
+                    clipped.text(
+                        area.left_top() + Vec2::new(0., 13.),
+                        egui::Align2::LEFT_TOP,
+                        title,
+                        egui::FontId::proportional(13.),
+                        ui.visuals().weak_text_color(),
+                    );
+                    clipped.text(
+                        area.left_top() + Vec2::new(0., 35.),
+                        egui::Align2::LEFT_TOP,
+                        file.file_name().unwrap_or_default().to_string_lossy(),
+                        egui::FontId::proportional(15.),
+                        ui.visuals().text_color(),
+                    );
+                    x += w;
+                }
+                painter.text(
+                    r.right_center() - Vec2::new(8., 0.),
+                    egui::Align2::RIGHT_CENTER,
+                    fmt(p.bytes),
+                    egui::FontId::proportional(14.),
+                    ui.visuals().text_color(),
+                );
+                resp.on_hover_text(format!(
+                    "{}  {}\n{}  {}",
+                    lang.text("Kopie", "Copy"),
+                    p.target.display(),
+                    lang.text("Bleibt", "Keep"),
+                    p.source.display()
+                ));
             }
-        },
-    );
+        });
+    change
 }
 
 impl Review {
     pub fn show(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
+        scope: &Path,
         lang: Lang,
         fmt: &impl Fn(u64) -> String,
     ) -> Option<bool> {
         ui.heading(&self.label);
+        let count = self.plan.pairs.len();
         ui.heading(format!(
             "{} {} · ≈ {} {}",
-            self.plan.pairs.len(),
-            lang.text("Kopien", "copies"),
+            count,
+            if count == 1 {
+                lang.text("Kopie", "copy")
+            } else {
+                lang.text("Kopien", "copies")
+            },
             fmt(self.plan.bytes),
             lang.text("nach Leeren des Papierkorbs", "after emptying the trash")
         ));
         let action = match self.action {
-            Action::Trash => lang.text(
-                "Kopien in den Papierkorb verschieben",
-                "Move copies to trash",
-            ),
-            Action::Hardlink => lang.text(
-                "Kopien durch Hardlinks ersetzen",
-                "Replace copies with hard links",
-            ),
+            Action::Trash => lang.text("In den Papierkorb verschieben", "Move to trash"),
+            Action::Hardlink => lang.text("Durch Hardlinks ersetzen", "Replace with hard links"),
+            Action::Clone => lang.text("Unabhängig klonen", "Clone independently"),
         };
-        ui.label(if self.action==Action::Hardlink{lang.text("Die bisherigen Kopien kommen in den Papierkorb. Beide Pfade greifen danach auf dieselbe Datei zu. Änderungen am Inhalt und an den Rechten betreffen beide Namen.","Previous copies go to trash. Both paths will point to the same file. Edits and permission changes affect both names.")}
-            else{lang.text("Die aufgeführten Originale bleiben erhalten. Jede Kopie wird vor dem Verschieben erneut byteweise geprüft.","The listed originals stay in place. Each copy is compared byte for byte again before it is moved.")});
+        let explanation = if self.action == Action::Hardlink {
+            lang.text("Die bisherigen Kopien kommen in den Papierkorb. Verknüpfte Namen teilen Inhalt und Rechte.",
+                "Old copies go to trash. Linked names share file contents and permissions.")
+        } else {
+            lang.text("Nur die aufgeführten Kopien werden verschoben. Jede Datei wird erneut byteweise mit dem Original verglichen.",
+            "Only the listed copies will move. Each is compared byte for byte with its original again.")
+        };
+        ui.label(explanation);
         let answer = ui
-            .horizontal(|ui| {
+            .horizontal_wrapped(|ui| {
                 if ui
                     .button(lang.text("Zurück zur Auswahl", "Back to selection"))
                     .clicked()
                 {
                     Some(false)
-                } else if ui.button(action).clicked() {
+                } else if ui.button(format!("{action} ({count})")).clicked() {
                     Some(true)
                 } else {
                     None
@@ -634,7 +1065,52 @@ impl Review {
             })
             .inner;
         ui.separator();
-        show_pairs(ui, &self.plan.pairs, lang, fmt);
+        ui.weak(lang.text(
+            "Zeile anklicken für vollständige Pfade",
+            "Click a row to compare full paths",
+        ));
+        if let Some(p) = self.expanded.and_then(|i| self.plan.pairs.get(i)) {
+            ScrollArea::vertical()
+                .id_salt("full-photo-paths")
+                .max_height(130.)
+                .show(ui, |ui| {
+                    for (title, file, other) in [
+                        (lang.text("Kopie", "Copy"), &p.target, &p.source),
+                        (lang.text("Bleibt", "Keep"), &p.source, &p.target),
+                    ] {
+                        ui.strong(title);
+                        let mut line = egui::text::LayoutJob::default();
+                        let font = egui::FontId::proportional(14.);
+                        for (piece, different) in path_parts(file, other) {
+                            line.append(
+                                &piece,
+                                0.,
+                                egui::TextFormat {
+                                    font_id: font.clone(),
+                                    color: if different {
+                                        ui.visuals().selection.stroke.color
+                                    } else {
+                                        ui.visuals().text_color()
+                                    },
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        ui.add(egui::Label::new(line).wrap().selectable(true));
+                    }
+                });
+        }
+        if let Some(i) = show_pairs(
+            ui,
+            &self.plan.pairs,
+            &mut self.thumbs,
+            scope,
+            lang,
+            fmt,
+            None,
+        ) {
+            self.expanded = (self.expanded != Some(i)).then_some(i);
+        }
         answer
     }
 }
@@ -682,10 +1158,16 @@ mod tests {
             ..Default::default()
         };
         let root = Path::new("/scan");
-        for folder in folders(&found, root, false, &HashSet::new()) {
+        for folder in folders(&found, root, Protection::default(), &HashSet::new()) {
             let mut plan = Plan::default();
             for g in &found.groups {
-                plan.add_group(g, Some(&folder.path), None, Action::Trash, false);
+                plan.add_group(
+                    g,
+                    Some(&folder.path),
+                    None,
+                    Action::Trash,
+                    Protection::default(),
+                );
             }
             assert_eq!(
                 (folder.bytes, folder.copies),
@@ -719,7 +1201,13 @@ mod tests {
         assert_eq!((entry.copies, entry.bytes), (1, 4096));
         for action in [Action::Trash, Action::Hardlink] {
             let mut plan = Plan::default();
-            plan.add_group(g, Some(folder), selection.original(g), action, false);
+            plan.add_group(
+                g,
+                Some(folder),
+                selection.original(g),
+                action,
+                Protection::default(),
+            );
             assert_eq!(plan.bytes, entry.bytes);
             assert_eq!(plan.pairs[0].source, folder.join("b"));
             assert_eq!(plan.pairs[0].target, folder.join("a"));
@@ -734,12 +1222,216 @@ mod tests {
             ("/scan/k/b", 1, 100),
         ]);
         let mut p = Plan::default();
-        p.add_group(&g, None, Some(NodeId(3)), Action::Hardlink, false);
+        p.add_group(
+            &g,
+            None,
+            Some(NodeId(3)),
+            Action::Hardlink,
+            Protection::default(),
+        );
         assert_eq!((p.pairs.len(), p.unavailable, p.bytes), (1, 1, 100));
         assert_eq!(p.pairs[0].source, Path::new("/scan/k/b"));
         let mut folder = Plan::default();
-        folder.add_group(&g, Some(Path::new("/scan")), None, Action::Hardlink, false);
+        folder.add_group(
+            &g,
+            Some(Path::new("/scan")),
+            None,
+            Action::Hardlink,
+            Protection::default(),
+        );
         assert_eq!(folder.pairs.len(), 1);
         assert_eq!(folder.pairs[0].source, Path::new("/scan/c/a"));
+    }
+
+    #[test]
+    fn group_filter_keeps_real_group_ids_and_matches_non_reference_paths() {
+        let found = Findings {
+            groups: vec![
+                group(&[("/p/a", 1, 100), ("/p/a2", 1, 100)]),
+                group(&[("/p/b", 1, 100), ("/p/Archive/Copy", 1, 100)]),
+            ],
+            ..Default::default()
+        };
+        let mut current = 0;
+        let mut filter = GroupFilter {
+            query: "archive".to_owned(),
+            ..Default::default()
+        };
+        filter.refresh(&found, &mut current);
+        assert_eq!(filter.matches, vec![1]);
+        assert_eq!(current, 1);
+        filter.query = "nothing".to_owned();
+        filter.refresh(&found, &mut current);
+        assert!(filter.matches.is_empty());
+    }
+
+    #[test]
+    fn shift_range_preserves_exceptions_outside_the_range_and_counts_each_item_once() {
+        let g = group(&[
+            ("/p/a", 1, 100),
+            ("/p/b", 1, 200),
+            ("/p/c", 1, 300),
+            ("/p/d", 1, 400),
+            ("/p/e", 1, 500),
+        ]);
+        let mut plan = Plan::default();
+        plan.add_group(&g, None, None, Action::Trash, Protection::default());
+        let mut d = Draft::new(plan);
+        d.click(3, false);
+        d.click(1, true);
+        d.click(1, true);
+        assert_eq!((d.count, d.bytes), (3, 1200));
+        d.click(1, false);
+        d.click(2, true);
+        assert_eq!((d.count, d.bytes), (1, 500));
+        d.select_all(false);
+        d.click(0, true);
+        assert_eq!((d.count, d.bytes), (1, 200));
+    }
+
+    #[test]
+    fn multiple_archives_override_preference_and_manual_original_never_unlocks_them() {
+        let g = group(&[
+            ("/p/a/1", 1, 100),
+            ("/p/a/2", 1, 100),
+            ("/p/b/1", 1, 100),
+            ("/p/c/1", 1, 100),
+        ]);
+        let mut sel = Selection {
+            preferred: Some("/p/c".into()),
+            ..Default::default()
+        };
+        assert_eq!(sel.original(&g), Some(NodeId(4)));
+        sel.set_archive(Some("/p/b".into()));
+        sel.set_archive(Some("/p/a".into()));
+        let mut plan = Plan::default();
+        plan.add_group(&g, None, None, Action::Trash, sel.protection());
+        assert_eq!(plan.pairs.len(), 1);
+        assert_eq!(plan.pairs[0].target, Path::new("/p/c/1"));
+        sel.choose_original(&g, &g.photos[3].photo);
+        assert_eq!(sel.group_bytes(&g), 0);
+    }
+
+    #[test]
+    fn protected_archive_and_descendants_are_never_targets() {
+        let g = group(&[
+            ("/photos/backup/a", 1, 200),
+            ("/photos/backup/old/a", 1, 200),
+            ("/photos/import/a", 1, 200),
+            ("/photos/import/b", 1, 200),
+        ]);
+        let protected = Protection {
+            archives: &["/photos/backup".into()],
+            preferred: None,
+            managed: false,
+        };
+        for action in [Action::Trash, Action::Hardlink] {
+            let mut plan = Plan::default();
+            plan.add_group(&g, Some(Path::new("/photos")), None, action, protected);
+            assert!(plan
+                .pairs
+                .iter()
+                .all(|p| p.target.starts_with("/photos/import")));
+            if action == Action::Trash {
+                assert_eq!(plan.bytes, 400);
+                assert!(plan
+                    .pairs
+                    .iter()
+                    .all(|p| p.source.starts_with("/photos/backup")));
+            } else {
+                assert_eq!(plan.bytes, 200);
+                assert!(plan.pairs[0].source.starts_with("/photos/import"));
+            }
+        }
+        let found = Findings {
+            groups: vec![g],
+            ..Default::default()
+        };
+        let rows = folders(&found, Path::new("/photos"), protected, &HashSet::new());
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.copies == 2 && row.bytes == 400));
+    }
+
+    #[test]
+    fn bulk_selection_only_reviews_checked_rows_and_clears_on_scope_change() {
+        let g = group(&[("/p/a", 1, 100), ("/p/b", 1, 200), ("/p/c", 1, 300)]);
+        let mut plan = Plan::default();
+        plan.add_group(&g, None, None, Action::Trash, Protection::default());
+        let mut draft = Draft::new(plan);
+        assert!(draft.selected().pairs.is_empty());
+        draft.select_all(true);
+        draft.toggle(0);
+        let checked = draft.selected();
+        assert_eq!((checked.pairs.len(), checked.bytes), (1, 300));
+        assert_eq!(checked.pairs[0].target, Path::new("/p/c"));
+        draft.select_all(false);
+        assert_eq!((draft.count, draft.bytes), (0, 0));
+        assert_eq!(checked.pairs.len(), 1);
+        let mut sel = Selection {
+            draft: Some(draft),
+            ..Selection::default()
+        };
+        sel.set_archive(Some("/p".into()));
+        assert!(sel.draft.is_none());
+    }
+
+    #[test]
+    fn visual_selection_is_explicit_and_never_queues_the_last_photo() {
+        let g = group(&[
+            ("/p/A/a.jpg", 1, 100),
+            ("/p/B/b.jpg", 1, 100),
+            ("/p/C/c.jpg", 1, 100),
+        ]);
+        let mut basket = basket::Basket::default();
+        let mut selection = Selection::default();
+        selection.set_archive(Some("/p/A".into()));
+        assert!(!toggle_visual(&g, 0, &selection, &mut basket));
+        assert!(toggle_visual(&g, 1, &selection, &mut basket));
+        assert_eq!(basket.len(), 1);
+        selection.set_archive(None);
+        basket.add(basket::BasketEntry::new("/p/C".into(), 100, true));
+        assert!(!toggle_visual(&g, 0, &selection, &mut basket));
+        assert!(!toggle_visual(&g, 2, &selection, &mut basket));
+        assert!(toggle_visual(&g, 1, &selection, &mut basket));
+        assert!(toggle_visual(&g, 0, &selection, &mut basket));
+    }
+}
+
+fn path_parts(file: &Path, other: &Path) -> Vec<(String, bool)> {
+    let mut parts = Vec::new();
+    let mut rest = file.as_os_str();
+    let mut against = other.components();
+    for component in file.components() {
+        let text = component.as_os_str().to_string_lossy();
+        let remaining = rest.to_string_lossy();
+        let Some(at) = remaining.find(text.as_ref()) else {
+            return vec![(file.display().to_string(), true)];
+        };
+        parts.push((remaining[..at].into(), false));
+        parts.push((text.to_string(), Some(component) != against.next()));
+        let len = at + text.len();
+        let Some(next) = rest.to_str().and_then(|r| r.get(len..)) else {
+            return vec![(file.display().to_string(), true)];
+        };
+        rest = std::ffi::OsStr::new(next);
+    }
+    parts.push((rest.to_string_lossy().into(), false));
+    parts
+}
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+    #[test]
+    fn paths_keep_unicode_components_and_highlight_distinct_ancestors() {
+        for (src, dst) in [
+            ("/Archiv/alt/ä/gleich.jpg", "/Archiv/neu/ä/gleich.jpg"),
+            ("D:/Bilder/Foto.jpg", "C:/Bilder/Foto.jpg"),
+        ] {
+            let parts = path_parts(Path::new(src), Path::new(dst));
+            assert_eq!(parts.iter().map(|p| p.0.as_str()).collect::<String>(), src);
+            assert!(parts
+                .iter()
+                .any(|(s, d)| *d && (s == "alt" || s.starts_with('D'))));
+        }
     }
 }

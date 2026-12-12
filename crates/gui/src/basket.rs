@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub struct BasketEntry {
     pub path: PathBuf,
     pub original: Option<dirsize_core::snapshot::Stamp>,
-    /// Belegte Größe; wird aus dem aktuellen Scan nachgeführt, solange der Pfad darin liegt.
+    /// Geschätzter freigebbarer Anteil an der gesamten Auswahl im aktuellen Scan.
     pub bytes: u64,
     pub is_dir: bool,
     /// Knoten im aktuell angezeigten Scan; `None`, wenn der Pfad dort nicht vorkommt.

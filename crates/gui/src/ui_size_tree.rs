@@ -227,6 +227,26 @@ impl DirectorySizeApp {
             if ui.button(lang.text("Pfad kopieren", "Copy path")).clicked() {
                 ui.ctx().copy_text(path.display().to_string());
             }
+            if row.is_dir
+                && !self
+                    .settings
+                    .cleanup_ignored
+                    .iter()
+                    .any(|p| path.starts_with(p))
+                && ui
+                    .button(lang.text("Nie zum Aufräumen vorschlagen", "Never suggest for cleanup"))
+                    .clicked()
+            {
+                self.never_suggest(path.clone());
+            }
+            if !row.is_dir
+                && ui
+                    .button(lang.text("Hardlinks anzeigen", "Show hard links"))
+                    .clicked()
+            {
+                self.analysis.links.focus(path);
+                self.main_view = MainView::Hardlinks;
+            }
             if !row.is_dir && ui.button(tr.preview_tip).clicked() {
                 self.open_preview(row.id);
             }

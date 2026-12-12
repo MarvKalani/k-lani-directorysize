@@ -14,6 +14,7 @@ mod path_complete;
 mod platform;
 mod settings;
 mod theme;
+mod ui_agent;
 mod ui_analysis;
 mod ui_basket;
 mod ui_chrome;
@@ -22,6 +23,7 @@ mod ui_delete;
 mod ui_details;
 mod ui_editor;
 mod ui_excludes;
+mod ui_hardlinks;
 mod ui_modals;
 mod ui_rings;
 mod ui_secondary;
@@ -29,6 +31,7 @@ mod ui_settings;
 mod ui_similar;
 mod ui_size_tree;
 mod ui_space;
+mod ui_transfer;
 mod ui_update;
 mod ui_welcome;
 mod updater;
@@ -76,6 +79,8 @@ const NAV_ROW_HEIGHT: f32 = 23.0;
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 enum MainView {
+    Hardlinks,
+    Ring,
     Details,
     TopFiles,
     Extensions,
@@ -205,6 +210,12 @@ impl NavPoint {
 
 /// Ein geparkter Tab des Hauptbereichs (der aktive Tab lebt in den App-Feldern).
 struct TabState {
+    peer: Option<SecondaryPane>,
+    dual: bool,
+    right: bool,
+    view: MainView,
+    filter: String,
+    panels: [ui_transfer::SearchPanel; 2],
     analysis: ui_analysis::Analysis,
     scan_info: Option<ScanTelemetry>,
     vm: ViewModel,
@@ -251,6 +262,12 @@ struct GuiSearchModal {
 }
 
 struct DirectorySizeApp {
+    transfer: Option<ui_transfer::Transfer>,
+    select_after_extract: Option<PathBuf>,
+    panels: [ui_transfer::SearchPanel; 2],
+    agent: ui_agent::Agent,
+    receipt: Option<ui_delete::Receipt>,
+    basket_preview: Option<NodeId>,
     photo_batch: Option<ui_similar::Batch>,
     analysis: ui_analysis::Analysis,
     export_columns: Vec<dirsize_core::report::Column>,
@@ -385,12 +402,19 @@ impl DirectorySizeApp {
         let pending_start_split = settings.start_split;
         let start_view = match settings.start_view {
             StartView::Folders => MainView::Details,
+            StartView::Ring => MainView::Ring,
             StartView::TopFiles => MainView::TopFiles,
             StartView::FileTypes => MainView::Extensions,
             StartView::Cleanup => MainView::Cleanup,
         };
 
         let mut app = Self {
+            transfer: None,
+            select_after_extract: None,
+            panels: Default::default(),
+            agent: Default::default(),
+            receipt: None,
+            basket_preview: None,
             photo_batch: None,
             analysis: Default::default(),
             export_columns: dirsize_core::report::Column::ALL.to_vec(),
@@ -605,6 +629,12 @@ impl DirectorySizeApp {
                 }) => {
                     self.ensure_valid_nav_dir();
                     self.mount_refresh.request();
+                    if let Some(path) = self.select_after_extract.take() {
+                        if let Some(id) = self.vm.store().and_then(|s| s.find_node_by_path(&path)) {
+                            self.select_single(id);
+                            self.kbd_scroll = true;
+                        }
+                    }
                     let sign = if delta.delta_allocated >= 0 { "+" } else { "-" };
                     let delta_str = self.fmt_size(delta.delta_allocated.unsigned_abs());
                     self.status_toast = Some((
@@ -793,6 +823,12 @@ impl DirectorySizeApp {
         {
             return;
         }
+        if self.main_view == MainView::Hardlinks {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input() {
+                self.main_view = MainView::Details;
+            }
+            return;
+        }
         // Strg+L / Alt+D: Pfad eintippen (wie Explorer, Dolphin, Browser); Cmd+L auf dem Mac.
         if ctx.input(|i| {
             ((i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(Key::L))
@@ -973,6 +1009,10 @@ impl DirectorySizeApp {
             self.right_active = false;
         }
         if tab_pressed && split_on {
+            self.selection_anchor = None;
+            if let Some(sp) = self.secondary_pane.as_mut() {
+                sp.anchor = None;
+            }
             self.right_active = !self.right_active;
             if self.right_active {
                 if let Some(sp) = self.secondary_pane.as_mut() {
@@ -995,6 +1035,12 @@ impl DirectorySizeApp {
         });
         if hist_back || hist_fwd {
             self.history_step_in(split_on && self.right_active, hist_fwd);
+            return;
+        }
+        if self.search_panel_active() {
+            if esc || backsp {
+                self.panels[usize::from(self.right_active)].open = false;
+            }
             return;
         }
         if split_on && self.right_active {
@@ -1070,6 +1116,34 @@ impl DirectorySizeApp {
             && (del || shift_del || f8 || f6 || shift_f6 || key_m || key_c)
         {
             return;
+        }
+        if self.main_view == MainView::Ring
+            && (esc || backsp)
+            && self.analysis.more.take().is_some()
+        {
+            return;
+        }
+        if (space || f3) && self.basket_open {
+            if let Some(id) = self.basket_preview.take() {
+                self.open_preview(id);
+                return;
+            }
+        }
+        if space || f3 {
+            let id = match self.main_view {
+                MainView::TopFiles => self.top_sel,
+                MainView::Ring => self.vm.selected(),
+                _ => None,
+            };
+            if let Some(id) = id.filter(|&id| {
+                self.vm
+                    .store()
+                    .and_then(|s| s.get(id))
+                    .is_some_and(|n| !n.is_dir())
+            }) {
+                self.open_preview(id);
+                return;
+            }
         }
         if backsp {
             if self.returning_to_top_files() {
@@ -1422,6 +1496,13 @@ impl eframe::App for DirectorySizeApp {
         if let Some(z) = zoom::handle_input(&ctx, self.settings.ui_zoom, &mut self.zoom_wheel_acc) {
             self.set_ui_zoom(&ctx, z);
         }
+        if self.transfer.is_some() {
+            self.review_transfer(ui);
+            return;
+        }
+        if self.hardlink_dialog(ui) {
+            return;
+        }
         self.poll_photo_batch(&ctx);
         if let Some(batch) = &self.photo_batch {
             let lang = self.settings.lang;
@@ -1452,10 +1533,11 @@ impl eframe::App for DirectorySizeApp {
         self.show_top_bar(ui);
         self.show_scan_navigation(ui);
         self.show_status_bar(ui);
+        self.show_receipt(ui);
         self.show_collector_strip(ui);
-        if !self.size_tree_active() {
+        if !self.size_tree_active() && self.main_view != MainView::Ring {
             self.show_mc_bar(ui);
-            if self.vm.store().is_some()
+            if (self.vm.store().is_some() && self.main_view == MainView::Details)
                 || matches!(
                     self.main_view,
                     MainView::Settings | MainView::Excludes | MainView::Log
@@ -1464,6 +1546,7 @@ impl eframe::App for DirectorySizeApp {
                 self.show_left_navbar(ui);
             }
         }
+        self.basket_preview = None;
         self.show_basket_panel(ui);
         self.show_right_main_panel(ui);
         self.show_permanent_delete_modal(&ctx);

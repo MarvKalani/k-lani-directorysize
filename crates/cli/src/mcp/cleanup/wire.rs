@@ -19,7 +19,7 @@ pub(crate) fn definition(allow_trash: bool, allow_empty: bool) -> Json {
     }
     let properties = Json::obj(vec![
         ("action", choices(&actions)),
-        ("kind", choices(&["cargo_target", "trash"])),
+        ("kind", choices(&["cargo_target", "trash", "suggestions"])),
         ("path", ty("string")),
         ("plan_id", ty("string")),
         ("include_only", array("integer")),
@@ -31,9 +31,8 @@ pub(crate) fn definition(allow_trash: bool, allow_empty: bool) -> Json {
         ("expand", ty("integer")),
     ]);
     let description =
-        "Preview cargo_target (absolute path) or user trash. Apply the whole plan by plan_id. \
-        IDs select subtrees; exclusions win. expand/cursor page the view only; limit=0 totals. \
-        Whole MB; preview/apply skip candidates under 1 MB. Rows: [id,path,MB,entries,status?].";
+        "suggestions: read-only [path,MB,risk,rule]. Preview cargo_target (idle incremental ≥24h) or trash; apply plan_id. \
+        Subtree IDs; exclusions win. Pages limit view only. Skip <1 MB. [id,path,MB,entries,status?].";
     Json::obj(vec![
         ("name", Json::str("cleanup")),
         ("description", Json::str(description)),
@@ -182,6 +181,20 @@ pub(super) fn render(
         ),
         (key, data),
     ];
+    if m.kind == Kind::Cargo {
+        fields.push(("risk", Json::str("low")));
+        fields.push(("scope", Json::str("incremental_only")));
+        if m.withheld != [0; 3] {
+            fields.push((
+                "withheld",
+                Json::obj(vec![
+                    ("recent", m.withheld[0].into()),
+                    ("review", m.withheld[1].into()),
+                    ("protected", m.withheld[2].into()),
+                ]),
+            ));
+        }
+    }
     if m.unavailable != 0 {
         fields.push(("unavailable", Json::from(m.unavailable)));
     }

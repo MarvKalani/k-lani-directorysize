@@ -322,6 +322,8 @@ fn extract_ext_bytes(name: &[u8]) -> Option<&[u8]> {
 
 #[derive(Clone, Debug)]
 struct HardlinkGroup {
+    /// Includes names outside the scan. A missing name must never imply freed space.
+    volume_links: u64,
     logical_size: u64,
     allocated_size: u64,
     primary: NodeId,
@@ -341,18 +343,21 @@ impl HardlinkTable {
         node_id: NodeId,
         dev: u64,
         ino: u64,
+        volume_links: u64,
         logical_size: u64,
         allocated_size: u64,
     ) -> bool {
         let key = (dev, ino);
         self.node_to_key.insert(node_id, key);
         if let Some(group) = self.groups.get_mut(&key) {
+            group.volume_links = group.volume_links.max(volume_links);
             group.links.push(node_id);
             false // Duplikat -> Größe nicht doppelt zählen
         } else {
             self.groups.insert(
                 key,
                 HardlinkGroup {
+                    volume_links,
                     logical_size,
                     allocated_size,
                     primary: node_id,
@@ -915,6 +920,7 @@ impl TreeStore {
                     id,
                     spec.dev,
                     spec.ino,
+                    spec.nlink,
                     spec.logical_size,
                     spec.allocated_size,
                 );
@@ -989,6 +995,15 @@ impl TreeStore {
     /// In-Place Löschen eines Knotens oder ganzen Unterbaums ohne Komplett-Rebuild.
     /// Kosten: O(Unterbaum) für Tombstones + O(Tiefe) für Ancestor-Propagation (< 50 µs typisch).
     pub fn delete_subtree(&mut self, id: NodeId) -> Result<DeleteDelta, CoreError> {
+        self.remove_subtree(id, true)
+    }
+
+    /// Moving a path out of view, including into trash, preserves its hard link.
+    pub fn forget_subtree(&mut self, id: NodeId) -> Result<DeleteDelta, CoreError> {
+        self.remove_subtree(id, false)
+    }
+
+    fn remove_subtree(&mut self, id: NodeId, unlinked: bool) -> Result<DeleteDelta, CoreError> {
         if id == NodeId::ROOT {
             return Err(CoreError::CannotDeleteRoot);
         }
@@ -1031,7 +1046,9 @@ impl TreeStore {
             self.live_nodes = self.live_nodes.saturating_sub(1);
             if !n.is_dir() {
                 if n.is_hardlink_primary() || n.is_hardlink_deduped() {
-                    if let Some((t_log, t_alloc)) = self.release_hardlink_on_delete(del_id, n) {
+                    if let Some((t_log, t_alloc)) =
+                        self.release_hardlink_on_delete(del_id, n, unlinked)
+                    {
                         transferred_logical = transferred_logical.saturating_add(t_log);
                         transferred_allocated = transferred_allocated.saturating_add(t_alloc);
                     }
@@ -1112,7 +1129,7 @@ impl TreeStore {
             self.live_nodes = self.live_nodes.saturating_sub(1);
             if !n.is_dir() {
                 if n.is_hardlink_primary() || n.is_hardlink_deduped() {
-                    let _ = self.release_hardlink_on_delete(del_id, n);
+                    let _ = self.release_hardlink_on_delete(del_id, n, false);
                 } else {
                     self.extensions
                         .remove_file(n.ext_id, n.logical_size, n.allocated_size);
@@ -1179,7 +1196,13 @@ impl TreeStore {
                     (0, 0, 1, 0, dir_own)
                 } else if let Some((dev, ino)) = fresh.hardlinks.key_for_node(src_id) {
                     let grp = &fresh.hardlinks.groups[&(dev, ino)];
-                    (dev, ino, 2, grp.logical_size, grp.allocated_size)
+                    (
+                        dev,
+                        ino,
+                        grp.volume_links,
+                        grp.logical_size,
+                        grp.allocated_size,
+                    )
                 } else {
                     (0, 0, 1, sn.logical_size, sn.allocated_size)
                 };
@@ -1277,6 +1300,67 @@ impl TreeStore {
         n.next_sibling = NodeId::NONE;
     }
 
+    /// Reclaimable allocation per disjoint selection root, in input order.
+    /// Keep the scan's single owner only when *every* name is selected.
+    /// No filesystem calls or per-file memory outside the existing link table.
+    pub fn reclaimable_sizes(&self, roots: &[NodeId]) -> Vec<u64> {
+        let selected = (roots.len() > 1).then(|| {
+            roots
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+        });
+        let covered = |mut id: NodeId| {
+            while id.is_some() {
+                if selected
+                    .as_ref()
+                    .map_or_else(|| roots.first() == Some(&id), |set| set.contains(&id))
+                {
+                    return true;
+                }
+                id = self.nodes[id.index()].parent;
+            }
+            false
+        };
+        let mut stack = Vec::new();
+        roots
+            .iter()
+            .map(|&root| {
+                let Some(n) = self.get(root).filter(|n| !n.is_deleted()) else {
+                    return 0;
+                };
+                let mut size = n.allocated_size;
+                if self.hardlinks.groups.is_empty() || size == 0 {
+                    return size;
+                }
+                stack.push(root);
+                while let Some(id) = stack.pop() {
+                    let node = &self.nodes[id.index()];
+                    if node.is_dir() {
+                        stack.extend(
+                            self.children(id)
+                                .filter(|c| self.nodes[c.index()].allocated_size > 0),
+                        );
+                    } else if node.is_hardlink_primary() {
+                        let key = self.hardlinks.node_to_key[&id];
+                        let g = &self.hardlinks.groups[&key];
+                        if g.volume_links != g.links.len() as u64
+                            || !g.links.iter().all(|&other| other == id || covered(other))
+                        {
+                            size = size.saturating_sub(node.allocated_size);
+                        }
+                    }
+                }
+                size
+            })
+            .collect()
+    }
+
+    /// All known names, including groups with only one name inside the scan.
+    pub fn hardlink_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.hardlinks.node_to_key.keys().copied()
+    }
+
     /// Gives the size of every hardlinked file to the link with the smallest path.
     ///
     /// The first link a scan finds carries the size, the others count 0. With several scan
@@ -1357,10 +1441,19 @@ impl TreeStore {
 
     /// Bereinigt eine gelöschte Hardlink-Referenz. Falls sie Primärträger war und noch
     /// ein lebender Link existiert, überträgt sie die Größe sauber auf den verbleibenden Link.
-    fn release_hardlink_on_delete(&mut self, del_id: NodeId, del_node: Node) -> Option<(u64, u64)> {
+    fn release_hardlink_on_delete(
+        &mut self,
+        del_id: NodeId,
+        del_node: Node,
+        unlinked: bool,
+    ) -> Option<(u64, u64)> {
         let key = self.hardlinks.node_to_key.remove(&del_id)?;
-        let (was_primary, logical, allocated, new_primary) = {
+        let (was_primary, logical, allocated, new_primary, outside) = {
             let group = self.hardlinks.groups.get_mut(&key)?;
+            let outside = group.volume_links > group.links.len() as u64;
+            if unlinked {
+                group.volume_links = group.volume_links.saturating_sub(1);
+            }
             group.links.retain(|&x| x != del_id);
             let was_primary = group.primary == del_id;
             let logical = group.logical_size;
@@ -1380,7 +1473,7 @@ impl TreeStore {
             if group.links.is_empty() {
                 self.hardlinks.groups.remove(&key);
             }
-            (was_primary, logical, allocated, new_primary)
+            (was_primary, logical, allocated, new_primary, outside)
         };
 
         if !was_primary {
@@ -1401,7 +1494,7 @@ impl TreeStore {
             // Letzter Link gelöscht -> Extension-Stats reduzieren
             self.extensions
                 .remove_file(del_node.ext_id, logical, allocated);
-            None
+            outside.then_some((logical, allocated))
         }
     }
 

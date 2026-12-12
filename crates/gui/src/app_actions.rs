@@ -64,6 +64,7 @@ impl DirectorySizeApp {
         self.lists_cache = ListsCache::default();
         self.nav_dir_path = None;
         self.cleanup_cache = None;
+        self.panels = Default::default();
         self.analysis = Default::default();
         let options = self.scan_options();
         self.analysis.scan_excludes =
@@ -193,6 +194,12 @@ impl DirectorySizeApp {
     pub(super) fn park_active_tab(&mut self) -> TabState {
         let vm = self.fresh_vm();
         let state = TabState {
+            peer: self.secondary_pane.take(),
+            dual: std::mem::take(&mut self.dual_pane),
+            right: std::mem::take(&mut self.right_active),
+            view: self.main_view,
+            filter: std::mem::take(&mut self.filter_input),
+            panels: std::mem::take(&mut self.panels),
             analysis: std::mem::take(&mut self.analysis),
             scan_info: self.last_scan.take(),
             vm: std::mem::replace(&mut self.vm, vm),
@@ -210,6 +217,12 @@ impl DirectorySizeApp {
 
     pub(super) fn restore_tab(&mut self, t: TabState) {
         self.analysis = t.analysis;
+        self.secondary_pane = t.peer;
+        self.dual_pane = t.dual;
+        self.right_active = t.right;
+        self.main_view = t.view;
+        self.filter_input = t.filter;
+        self.panels = t.panels;
         self.last_scan = t.scan_info;
         self.vm = t.vm;
         self.history = t.history;
@@ -232,6 +245,9 @@ impl DirectorySizeApp {
         self.active_tab += 1;
         self.tabs.insert(self.active_tab, None);
         self.main_view = MainView::Details;
+        self.pending_start_split = self.tabs[self.active_tab - 1]
+            .as_ref()
+            .is_some_and(|t| t.dual);
         self.start_scan_with(path, false);
     }
 
@@ -358,6 +374,9 @@ impl DirectorySizeApp {
             ),
             _ => (None, Vec::new(), 0.0),
         };
+        if p.view == MainView::Ring {
+            p.selected = self.vm.selected().map(|id| s.full_path(id));
+        }
         p.scroll = scroll;
         if let Some(i) = sel.and_then(|id| list.iter().position(|&x| x == id)) {
             p.row = i;
@@ -453,6 +472,15 @@ impl DirectorySizeApp {
     pub(super) fn restore_location(&mut self, id: NodeId, target: NavPoint) {
         self.navigate_to_dir(id, false);
         self.main_view = target.view;
+        if target.view == MainView::Ring {
+            if let Some(id) = target
+                .selected
+                .as_ref()
+                .and_then(|p| self.vm.store()?.find_node_by_path(p))
+            {
+                self.select_single(id);
+            }
+        }
         self.kbd_scroll = false;
         self.center_selected = false;
         // Nur die Listen merken sich Auswahl und Scrollposition.
@@ -467,6 +495,13 @@ impl DirectorySizeApp {
 
     /// Zurück/Vor für das Panel unter der Maus bzw. das aktive Panel.
     pub(super) fn history_step_in(&mut self, right: bool, forward: bool) {
+        let panel = &mut self.panels[usize::from(right)];
+        if !forward && panel.returning {
+            panel.open = true;
+            panel.returning = false;
+            return;
+        }
+
         if right {
             let opts = self.scan_options();
             let setup = self.pane_setup();
@@ -584,7 +619,6 @@ impl DirectorySizeApp {
         };
         let start_idx = self
             .selection_anchor
-            .or_else(|| self.vm.selected())
             .and_then(|a| ordered.iter().position(|&x| x == a))
             .unwrap_or(end_idx);
         if !keep_existing {
@@ -713,11 +747,12 @@ impl DirectorySizeApp {
                 std::cmp::Reverse(store.get(id).map_or(0, |n| n.allocated_size))
             });
         }
-        let total_bytes: u64 = deduped
-            .iter()
-            .filter_map(|&id| store.get(id).map(|n| n.allocated_size))
-            .sum();
-        let total_size_label = self.fmt_size(total_bytes);
+        let total_bytes: u64 = store.reclaimable_sizes(&deduped).into_iter().sum();
+        let total_size_label = format!(
+            "≈ {} {}",
+            self.fmt_size(total_bytes),
+            self.settings.lang.text("freigebbar", "reclaimable")
+        );
         let headline = if deduped.len() == 1 {
             let id = deduped[0];
             let kind = if store.get(id).map(|n| n.is_dir()).unwrap_or(false) {
@@ -1143,6 +1178,7 @@ impl DirectorySizeApp {
     pub(super) fn toggle_dual_pane(&mut self) {
         if self.dual_pane {
             self.dual_pane = false;
+            self.panels = Default::default();
             self.right_active = false;
             return;
         }
@@ -1210,7 +1246,7 @@ impl DirectorySizeApp {
     pub(super) fn trigger_commander_move(&mut self, ids: Vec<NodeId>) {
         if self.dual_pane {
             if let Some(dir) = self.secondary_pane.as_ref().map(|s| s.current_dir_path()) {
-                self.trigger_move_to_dir(ids, dir);
+                self.plan_transfer(false, true, ids, dir);
                 return;
             }
         }
@@ -1220,7 +1256,7 @@ impl DirectorySizeApp {
     pub(super) fn trigger_commander_copy(&mut self, ids: Vec<NodeId>) {
         if self.dual_pane {
             if let Some(dir) = self.secondary_pane.as_ref().map(|s| s.current_dir_path()) {
-                self.trigger_copy_to_dir(ids, dir);
+                self.plan_transfer(false, false, ids, dir);
                 return;
             }
         }
@@ -1460,13 +1496,10 @@ impl DirectorySizeApp {
             None
         };
         if let Some(p) = single_path.filter(|p| p.is_file() && is_supported_archive(p)) {
-            let dest = self.active_commander_target_dir().unwrap_or_else(|| {
-                let stem = p
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("extracted");
-                p.parent().unwrap_or(&p).join(stem)
-            });
+            let base = self
+                .active_commander_target_dir()
+                .unwrap_or_else(|| p.parent().unwrap_or(&p).to_owned());
+            let dest = ui_transfer::new_folder(&base, &p);
             self.prompt_modal = Some(GuiPromptModal {
                 title: if is_de {
                     "Archiv entpacken".into()
@@ -1965,6 +1998,17 @@ impl DirectorySizeApp {
 
     /// Führt eine im rechten Panel angestoßene Aktion aus (rechts → links).
     pub(super) fn run_secondary_op(&mut self, op: SecondaryOp) {
+        match op {
+            SecondaryOp::MoveToLeft(ids) => {
+                self.plan_transfer(true, true, ids, self.current_nav_dir_path())
+            }
+            SecondaryOp::CopyToLeft(ids) => {
+                self.plan_transfer(true, false, ids, self.current_nav_dir_path())
+            }
+            other => self.execute_secondary_op(other),
+        }
+    }
+    pub(super) fn execute_secondary_op(&mut self, op: SecondaryOp) {
         let lang = self.settings.lang;
         let is_de = lang == Lang::De;
         let tr = lang.strings();
@@ -2222,7 +2266,7 @@ impl DirectorySizeApp {
 /// Ansicht, die sich der Verlauf merkt; Seiten wie Einstellungen zählen als Details.
 fn from_view(v: MainView) -> MainView {
     match v {
-        MainView::TopFiles | MainView::Extensions | MainView::Analysis => v,
+        MainView::TopFiles | MainView::Extensions | MainView::Analysis | MainView::Ring => v,
         _ => MainView::Details,
     }
 }

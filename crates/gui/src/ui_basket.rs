@@ -36,7 +36,6 @@ impl DirectorySizeApp {
                 .find_node_by_path(&e.path)
                 .filter(|&id| id != NodeId::ROOT);
             if let Some(n) = e.node.and_then(|id| store.get(id)) {
-                e.bytes = n.allocated_size;
                 e.is_dir = n.is_dir();
             } else if e.path.starts_with(&root) && std::fs::symlink_metadata(&e.path).is_err() {
                 // Im gescannten Bereich und auf der Platte verschwunden: gelöscht oder verschoben.
@@ -45,6 +44,18 @@ impl DirectorySizeApp {
         }
         if !gone.is_empty() {
             self.basket.retain(|e| !gone.contains(&e.path));
+        }
+        let ids: Vec<_> = self
+            .basket
+            .entries()
+            .iter()
+            .filter_map(|e| e.node)
+            .collect();
+        let mut sizes = store.reclaimable_sizes(&ids).into_iter();
+        for entry in self.basket.entries_mut() {
+            if entry.node.is_some() {
+                entry.bytes = sizes.next().unwrap();
+            }
         }
         self.basket.sort_by_size();
         self.basket_sync_key = Some(key);
@@ -66,7 +77,8 @@ impl DirectorySizeApp {
             .filter_map(|id| {
                 let n = store.get(id)?;
                 let path = store.full_path(id);
-                let mut e = BasketEntry::new(path, n.allocated_size, n.is_dir());
+                let bytes = n.allocated_size;
+                let mut e = BasketEntry::new(path, bytes, n.is_dir());
                 e.node = Some(id);
                 Some(e)
             })
@@ -100,8 +112,8 @@ impl DirectorySizeApp {
                 covered: selected - added,
             }
         };
-        self.basket.sort_by_size();
         self.basket_sync_key = None;
+        self.sync_basket();
         let total = format!(
             "{}: {} · {}",
             tr.tab_basket,
@@ -239,8 +251,9 @@ impl DirectorySizeApp {
                             self.basket_open = !self.basket_open;
                         }
                         ui.label(format!(
-                            "{} · {count} {}",
+                            "≈ {} {} · {count} {}",
                             self.fmt_size(self.basket.total_bytes()),
+                            lang.text("freigebbar", "reclaimable"),
                             if count == 1 {
                                 tr.entry_one
                             } else {
@@ -482,6 +495,9 @@ impl DirectorySizeApp {
                                                 .sense(Sense::click()),
                                             )
                                             .on_hover_text(path.to_string_lossy().as_ref());
+                                        if resp.hovered() && !*is_dir {
+                                            self.basket_preview = *node;
+                                        }
                                         if resp.clicked() {
                                             reveal = *node;
                                         }
@@ -583,6 +599,7 @@ impl DirectorySizeApp {
         }
         if let Some(p) = remove {
             self.basket.remove(&p);
+            self.basket_sync_key = None;
         }
         if do_clear {
             self.basket.clear();

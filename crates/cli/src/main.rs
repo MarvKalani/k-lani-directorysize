@@ -317,7 +317,8 @@ fn main() -> ExitCode {
             return run_or_fail(print_help(Some(first)));
         }
         match first.as_str() {
-            "snapshot" | "compare" | "duplicates" | "dedupe" => {
+            "snapshot" | "compare" | "duplicates" | "dedupe" | "hardlinks" | "detach"
+            | "backup-links" | "verify-backup" | "verify-link" | "remember-link" => {
                 return run_or_fail(analysis::run(first, &args[1..]));
             }
             "-t" | "--tui" | "tui" => {

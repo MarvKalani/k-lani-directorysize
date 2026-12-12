@@ -31,6 +31,11 @@ pub fn app_trash_directory() -> Option<PathBuf> {
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum ActionKind {
     Hardlink,
+    LinkReference,
+    LinkChanged,
+    LinkProtect,
+    LinkUnprotect,
+    Detach,
     Trash,
     Permanent,
     PartialPermanent,
@@ -49,6 +54,11 @@ impl ActionKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Hardlink => "HARDLINK",
+            Self::LinkReference => "LINK_REFERENCE",
+            Self::LinkProtect => "LINK_PROTECT",
+            Self::LinkUnprotect => "LINK_UNPROTECT",
+            Self::LinkChanged => "LINK_CHANGED",
+            Self::Detach => "DETACH",
             Self::Trash => "TRASH",
             Self::Permanent => "PERMANENT",
             Self::PartialPermanent => "PARTIAL_PERMANENT",
@@ -64,6 +74,11 @@ impl ActionKind {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "HARDLINK" => Some(Self::Hardlink),
+            "LINK_REFERENCE" => Some(Self::LinkReference),
+            "LINK_PROTECT" => Some(Self::LinkProtect),
+            "LINK_UNPROTECT" => Some(Self::LinkUnprotect),
+            "LINK_CHANGED" => Some(Self::LinkChanged),
+            "DETACH" => Some(Self::Detach),
             "TRASH" => Some(Self::Trash),
             "PERMANENT" => Some(Self::Permanent),
             "PARTIAL_PERMANENT" => Some(Self::PartialPermanent),
@@ -391,6 +406,8 @@ pub struct ActionLogEntry {
     pub destination: Option<PathBuf>,
     // Stored locally, never returned as an MCP identifier.
     undo_stamp: Option<String>,
+    /// Optional local hard-link evidence. Never exported by MCP.
+    pub link_proof: Option<String>,
 }
 
 fn undo_stamp(path: &Path) -> Option<String> {
@@ -428,6 +445,11 @@ impl ActionLogEntry {
             | ActionKind::PartialPermanent
             | ActionKind::Restore
             | ActionKind::Sync
+            | ActionKind::Detach
+            | ActionKind::LinkReference
+            | ActionKind::LinkProtect
+            | ActionKind::LinkUnprotect
+            | ActionKind::LinkChanged
             | ActionKind::Hardlink => false,
         }
     }
@@ -448,6 +470,7 @@ impl ActionLogEntry {
         };
         Self {
             undo_stamp,
+            link_proof: None,
             timestamp: format_utc_timestamp_now(),
             kind,
             bytes,
@@ -561,18 +584,22 @@ impl ActionLog {
             dst = crate::json::Json::str(dst).to_string_compact();
         }
 
-        writeln!(
-            f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        let proof = entry.link_proof.as_deref().unwrap_or("");
+        if proof.contains(['\t', '\r', '\n']) {
+            return Err("Invalid hard-link record".into());
+        }
+        let row = format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             entry.timestamp,
             kind,
             entry.bytes,
             entry.items,
             src,
             dst,
-            entry.undo_stamp.as_deref().unwrap_or("")
-        )
-        .map_err(|e| e.to_string())
+            entry.undo_stamp.as_deref().unwrap_or(""),
+            proof
+        );
+        f.write_all(row.as_bytes()).map_err(|e| e.to_string())
     }
 
     /// Liest die letzten `limit` Einträge (neueste zuerst!).
@@ -635,6 +662,7 @@ impl ActionLog {
                 let destination = (!dst.as_os_str().is_empty()).then_some(dst);
                 Some(ActionLogEntry {
                     undo_stamp: cols.next().filter(|v| !v.is_empty()).map(str::to_owned),
+                    link_proof: cols.next().filter(|v| !v.is_empty()).map(str::to_owned),
                     timestamp,
                     kind,
                     bytes,

@@ -4,6 +4,30 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+- Aufräumen, Löschkorb und MCP berücksichtigen den Speicherplatz einer mehrfach verknüpften Datei einmal, wenn alle Namen ausgewählt sind. Bei einem verbleibenden Hardlink bleibt der Platz belegt. Die Größen im Scan bleiben unverändert.
+- Beim Leeren des Papierkorbs prüft das MCP die erwartete Änderung der Linkzahl nach dem Entfernen eines Namens am geöffneten Datei-Handle. Damit kann es weitere ausgewählte Namen derselben Datei prüfen und entfernen.
+
+- Der Hardlinker bevorzugt unabhängige Copy-on-Write-Klone unter Linux, macOS und Windows. Bei fehlender Unterstützung stoppt der Vorgang. Echte Hardlinks erfordern eine ausdrückliche Auswahl und können gemeinsam schreibgeschützt werden.
+- Programmordner lassen sich von neuen Verknüpfungen ausschließen. Vor Updates kann man die erfassten Hardlinks eines Ordners nach Vorschau trennen. Die Wiederherstellung vergleicht Sicherung und ursprüngliche SHA-512-Referenz und legt eine neue Datei ohne Überschreiben an.
+
+- Beim Verknüpfen speichert DirectorySize die SHA-512-Prüfsumme im Aktionsprotokoll. Im Hardlinker kann man einzelne oder gefilterte Gruppen manuell prüfen und für ältere Hardlinks einen Ausgangsstand festhalten. Eine erkannte Abweichung bleibt auch nach Wiederherstellung erkennbar. CLI-Befehle `verify-link` und `remember-link`.
+
+- Der Hardlinker zeigt bekannte Pfade, Linkzahl auf dem Volume, geschätzte Ersparnis und Platzbedarf zum Auflösen. Der ausgewählte Name lässt sich nach Byteprüfung in eine unabhängige Kopie umwandeln.
+- Für Programmdateien ist eine Sammelauswahl auf gleiche versionierte Paketpfade beschränkt. Vor dem Verknüpfen lassen sich unabhängige Kopien an mehreren Zielen mit SHA-512 prüfen. Ein Sicherungsfehler stoppt den Auftrag vor dem ersten Verknüpfen.
+- Neue CLI-Befehle `hardlinks`, `detach`, `backup-links` und `verify-backup`. Die schreibenden Befehle benötigen `--apply`.
+
+- Aufräumen unterscheidet risikoarme, neu erzeugbare, unklare und geschützte Inhalte. Nur risikoarme Treffer lassen sich gesammelt vormerken. Eine Cache-Markierung umgeht ausgeschaltete Rust- und Python-Regeln nicht mehr.
+- Rust-Aufräumpläne berücksichtigen nur geprüfte inkrementelle Compiler-Caches. Aktive und kürzlich geänderte Caches, unbekannte Dateien und Sicherungen bleiben aus der Automatik heraus. Programme, Einstellungen und Berichte neben den Caches bleiben erhalten.
+- MCP bietet eine schreibgeschützte Vorschau mit Risikostufen. Das starre Limit von einer Million Einträgen entfällt. Die Speicherprüfung berücksichtigt Pfadlängen, häufig genutzte Plan-IDs bleiben bei wiederholten Teilvorschauen gültig.
+
+- Größenbaum und Ring sind direkt erreichbar. Die Ringansicht bietet eine durchsuchbare Liste der kleineren Einträge. Bei Laufwerksscans zeigt der Kopf die Differenz zur gemeldeten Belegung.
+- Aufräumen erhält Erklärungen, dauerhafte Pfadausnahmen, benannte Filterprofile und eine Ergebnisbilanz. Eine KI kann per MCP für einen Ordner eingerichtet werden. Die optionale Berechtigung `--allow-cargo-trash` erlaubt ausschließlich Papierkorb-Aktionen an geprüften Rust-Compiler-Caches im freigegebenen Bereich.
+- Im Commander werden Quelle und Ziel vor dem Kopieren oder Verschieben geprüft. Treffer können in einem Panel angezeigt werden. Ziehen zwischen den Panels öffnet die Prüfung. Tabs behalten beide Seiten.
+- Die Fotoanalyse ergänzt synchrones Vergrößern, A/B-Ordnervergleich, hervorgehobene Pfadunterschiede sowie die Wiederaufnahme geprüfter Gruppen ohne gespeicherte Löschfreigabe.
+
+- Fotoanalyse: Bei bytegleichen Dateien zeigt die Vorschau pro Kopie das verbleibende Original. Kopien einzeln, per Umschalt-Klick oder für den gewählten Ordner samt Unterordnern markieren und vor dem Verschieben oder Verknüpfen prüfen. Mehrere Ordner lassen sich für die aktuelle Fotoanalyse schützen.
+- Ähnliche Motive lassen sich gruppenweise nach Name oder Pfad durchsuchen. Jedes Bild muss einzeln für den Löschkorb ausgewählt werden. Im Fotovergleich bleibt mindestens ein Bild der Gruppe unmarkiert.
+
 ## [0.1.2612121] – Sicherheitsupdate für Datei- und Ordneraktionen
 
 ### Datensicherheit

@@ -677,7 +677,10 @@ pub(super) fn draw_full_width_pane(
                     };
                     let rule = &pane.cleanup_rules[f.rule];
                     let find_w = pane.cleanup_find_width(cols, lang);
-                    let what = truncate_chars(rule.label(de), find_w);
+                    let what = truncate_chars(
+                        &format!("{} · {}", f.risk.label(de), rule.label(de)),
+                        find_w,
+                    );
                     let path_w = cols.saturating_sub(28 + find_w).max(20);
                     let full = store.full_path(f.node).to_string_lossy().into_owned();
                     let _ = write!(

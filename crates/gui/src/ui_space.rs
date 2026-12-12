@@ -15,8 +15,17 @@ impl DirectorySizeApp {
         let style = self.settings.size_unit_style;
         let size = |b: u64| format_size_locale(b, style, lang);
         let verdict = check.verdict();
-        egui::CollapsingHeader::new(lang.text("Wo ist der Rest?", "Where is the rest?"))
-            .default_open(matches!(verdict, Verdict::Hidden(_)))
+        let heading = match verdict {
+            Verdict::Hidden(n) => format!(
+                "{} · {} {}",
+                lang.text("Wo ist der Rest?", "Where is the rest?"),
+                size(n),
+                lang.text("Differenz", "difference")
+            ),
+            _ => check.headline(de, size),
+        };
+        egui::CollapsingHeader::new(heading)
+            .default_open(false)
             .show(ui, |ui| {
                 ui.label(
                     RichText::new(format!(
@@ -29,8 +38,15 @@ impl DirectorySizeApp {
                     ))
                     .color(pal.text_secondary),
                 );
-                let headline = check.headline(de, size);
-                ui.label(RichText::new(headline).strong().size(15.0));
+                if matches!(verdict, Verdict::Hidden(_)) {
+                    ui.label(RichText::new(check.headline(de, size)).strong().size(15.0));
+                }
+                if matches!(verdict, Verdict::Hidden(_)) {
+                    ui.weak(lang.text(
+                        "Die Differenz ist nicht eindeutig zuordenbar. Mögliche Ursachen:",
+                        "The difference is unattributed. Possible causes:",
+                    ));
+                }
                 let mut open_errors = false;
                 for reason in check.reasons() {
                     ui.horizontal_wrapped(|ui| {

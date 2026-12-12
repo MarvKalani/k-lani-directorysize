@@ -189,7 +189,7 @@ pub(super) struct Request {
 struct Summary {
     stopped: bool,
     targets: usize,
-    error: Option<String>,
+    report: Receipt,
     freed: u64,
     os_elapsed: Duration,
     tree_elapsed: Duration,
@@ -344,8 +344,11 @@ impl DirectorySizeApp {
             None
         };
         let mode = req.mode;
+        let volume = root.clone();
         let worker = std::thread::spawn(move || {
+            let before_space = free(&volume);
             let mut out = Summary::default();
+            out.report.planned = ids.len();
             let mut observer = Observer {
                 control: &run,
                 interrupted: false,
@@ -365,7 +368,8 @@ impl DirectorySizeApp {
                         && s.modified == expected.modified
                 }) {
                     run.failed();
-                    out.error = Some(format!(
+                    out.report.skipped += 1;
+                    out.report.errors.push(format!(
                         "{} — Auswahl geändert / Selection changed",
                         path.display()
                     ));
@@ -387,7 +391,8 @@ impl DirectorySizeApp {
                     Err(e) => {
                         if !observer.interrupted {
                             run.failed();
-                            out.error = Some(format!("{} — {e}", path.display()));
+                            out.report.failed += 1;
+                            out.report.errors.push(format!("{} — {e}", path.display()));
                         }
                         let removed = run.count() - before;
                         if removed > 0 {
@@ -418,7 +423,7 @@ impl DirectorySizeApp {
                         id,
                         options: opts.clone(),
                     }) {
-                        out.error = Some(e);
+                        out.report.errors.push(format!("{} — {e}", path.display()));
                     }
                 }
             }
@@ -429,6 +434,10 @@ impl DirectorySizeApp {
                 }
             }
             ctx.request_repaint();
+            out.report.completed = out.targets;
+            out.report.delta = delta(&volume, before_space);
+            out.report.bytes = out.freed;
+            out.report.permanent = mode == DeleteMode::Permanent;
             (vm, peer, out)
         });
         self.delete_job = Some(Job {
@@ -534,7 +543,7 @@ impl DirectorySizeApp {
         self.log_dirty = true;
         self.basket_sync_key = None;
         self.mount_refresh.request();
-        if permanent && count > 0 && !out.stopped && out.error.is_none() {
+        if permanent && count > 0 && !out.stopped && out.report.errors.is_empty() {
             self.deletion_celebration = Some((std::time::Instant::now(), out.targets));
         }
         let mut msg = format!(
@@ -546,7 +555,7 @@ impl DirectorySizeApp {
                 lang.text("Objekte im Papierkorb", "items moved to trash")
             }
         );
-        if !out.stopped && out.error.is_none() {
+        if !out.stopped && out.report.errors.is_empty() {
             msg.push_str(&format!(" · {}", self.fmt_size(out.freed)));
             if !job.right {
                 msg.push_str(&format!(
@@ -560,14 +569,15 @@ impl DirectorySizeApp {
         if out.stopped {
             msg.push_str(lang.text(" · gestoppt", " · stopped"));
         }
-        let error = out.error.is_some();
-        if let Some(e) = out.error {
+        let error = !out.report.errors.is_empty();
+        if let Some(e) = out.report.errors.first() {
             msg.push_str(&format!(
                 " · {} {} · {e}",
                 job.control.state.lock().unwrap().errors.max(1),
                 lang.text("Fehler", "errors")
             ));
         }
+        self.receipt = Some(out.report);
         self.status_toast = Some((msg, error));
         false
     }
@@ -602,6 +612,108 @@ mod tests {
             }
             worker.join().unwrap();
             assert_eq!(control.count(), if stop { 1 } else { 2 });
+        }
+    }
+}
+
+pub(super) fn free(path: &Path) -> Option<u64> {
+    dirsize_scanner::filesystem_space(path).map(|s| s.free_bytes)
+}
+pub(super) fn delta(path: &Path, before: Option<u64>) -> Option<i128> {
+    Some(i128::from(free(path)?) - i128::from(before?))
+}
+#[derive(Default)]
+pub(super) struct Receipt {
+    pub planned: usize,
+    pub completed: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub linked: bool,
+    pub bytes: u64,
+    pub delta: Option<i128>,
+    permanent: bool,
+    errors: Vec<String>,
+}
+impl Receipt {
+    pub fn line(&self, ui: &mut egui::Ui, lang: Lang, unit: crate::settings::SizeUnitStyle) {
+        let fmt = |b| format_size_locale(b, unit, lang);
+        let done = if self.permanent {
+            lang.text("gelöscht", "deleted")
+        } else if self.linked {
+            lang.text("verknüpft", "linked")
+        } else {
+            lang.text("im Papierkorb", "in trash")
+        };
+        let left = self
+            .planned
+            .saturating_sub(self.completed + self.skipped + self.failed);
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("{} {} · {}", self.completed, done, fmt(self.bytes)));
+            ui.label(format!(
+                "{} {} · {} {} · {} {}",
+                self.skipped,
+                lang.text("übersprungen", "skipped"),
+                self.failed,
+                lang.text("Fehler", "failed"),
+                left,
+                lang.text("offen", "pending")
+            ));
+            if let Some(change) = self.delta {
+                ui.label(format!(
+                    "{} {}{}",
+                    lang.text("Freier Platz auf dem Laufwerk Δ", "Drive free space Δ"),
+                    if change >= 0 { "+" } else { "−" },
+                    fmt(change.unsigned_abs() as u64)
+                ))
+                .on_hover_text(lang.text(
+                    "Inklusive anderer laufender Schreibvorgänge.",
+                    "Includes concurrent changes.",
+                ));
+            }
+        });
+        if !self.permanent && self.completed > 0 {
+            ui.weak(lang.text(
+                "Die Daten im Papierkorb belegen weiterhin Platz.",
+                "Trashed data still occupies storage.",
+            ));
+        }
+    }
+}
+impl DirectorySizeApp {
+    pub(super) fn show_receipt(&mut self, ui: &mut egui::Ui) {
+        let Some(r) = &self.receipt else { return };
+        let lang = self.settings.lang;
+        let close = egui::Panel::bottom("receipt")
+            .show(ui, |ui| {
+                r.line(ui, lang, self.settings.size_unit_style);
+                if !r.errors.is_empty() {
+                    ui.collapsing(lang.text("Details", "Details"), |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(120.)
+                            .show(ui, |ui| {
+                                for e in &r.errors {
+                                    ui.label(e);
+                                }
+                            });
+                    });
+                }
+                ui.horizontal(|ui| {
+                    if r.completed > 0
+                        && !r.permanent
+                        && ui
+                            .button(lang.text("Aktionsprotokoll", "Action log"))
+                            .clicked()
+                    {
+                        self.prev_view = self.main_view;
+                        self.main_view = MainView::Log;
+                    }
+                    ui.small_button(lang.text("Schließen", "Dismiss")).clicked()
+                })
+                .inner
+            })
+            .inner;
+        if close {
+            self.receipt = None;
         }
     }
 }

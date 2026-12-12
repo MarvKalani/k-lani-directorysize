@@ -415,6 +415,22 @@ impl PaneState {
                 verdict: dirsize_core::explain::Verdict::Review,
             });
         }
+        if let Some(f) = self.cleanup_cache.iter().find(|f| f.node == id) {
+            let de = lang == Lang::De;
+            return Some(dirsize_core::explain::Explanation {
+                what: format!(
+                    "{} · {}",
+                    f.risk.label(de),
+                    self.cleanup_rules[f.rule].label(de)
+                ),
+                how: self.cleanup_rules[f.rule].warning(de).to_owned(),
+                verdict: if f.risk == dirsize_core::cleanup::Risk::Low {
+                    dirsize_core::explain::Verdict::CanGo
+                } else {
+                    dirsize_core::explain::Verdict::Review
+                },
+            });
+        }
         let home = dirsize_core::cleanup::user_home();
         dirsize_core::explain::explain(
             store,

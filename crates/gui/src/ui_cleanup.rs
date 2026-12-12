@@ -24,6 +24,10 @@ pub(super) struct CleanupCache {
 /// Eingabefelder für eine neue eigene Regel.
 #[derive(Default)]
 pub(super) struct RuleForm {
+    profile_name: String,
+    delta: Option<(i64, i128)>,
+    active: Option<crate::settings::CleanupProfile>,
+    previous: std::collections::HashMap<(PathBuf, String), (usize, u64, u64)>,
     pattern: String,
     sibling: String,
     min_age_days: String,
@@ -124,15 +128,25 @@ impl DirectorySizeApp {
             self.cleanup_cache = None;
             return;
         };
+        let profile = self.cleanup_form.active.as_ref();
         let key = (
             store.root_path().to_path_buf(),
             store.generation(),
-            rules_key(&self.settings),
+            format!("{} · {:?}", rules_key(&self.settings), profile),
         );
         let home = cleanup::user_home();
         let fresh = self.cleanup_cache.as_ref().is_none_or(|c| c.key != key);
         if fresh {
-            let rules = rules_from(&self.settings);
+            let rules = if let Some(p) = profile {
+                let custom = p
+                    .custom
+                    .iter()
+                    .filter_map(|s| CustomRule::from_config_value(s))
+                    .collect::<Vec<_>>();
+                cleanup::active_rules(&p.disabled, &custom)
+            } else {
+                rules_from(&self.settings)
+            };
             let candidates = cleanup::DownloadCandidates::collect(store, &rules, home.as_deref());
             let downloads = if candidates.is_empty() {
                 None
@@ -174,7 +188,7 @@ impl DirectorySizeApp {
             now_secs(),
             evidence,
         );
-        if self.settings.hide_managed_cleanup {
+        if self.settings.hide_managed_cleanup || profile.is_some_and(|p| p.hide_managed) {
             cache
                 .findings
                 .retain(|f| managed_folder(&store.full_path(f.node)).is_none());
@@ -195,6 +209,38 @@ impl DirectorySizeApp {
                 .color(pal.text_muted),
             );
             return;
+        }
+        self.agent.show(
+            ui,
+            self.vm.store().map(|s| s.full_path(self.nav_dir)),
+            self.settings.lang,
+        );
+        self.cleanup_profiles_ui(ui);
+        if self.cleanup_form.active.is_none() {
+            let mut rust = !self
+                .settings
+                .cleanup_disabled
+                .iter()
+                .any(|id| id == "rust-target");
+            if ui
+                .checkbox(
+                    &mut rust,
+                    t(
+                        de,
+                        "Rust-Compiler-Caches prüfen",
+                        "Check Rust compiler caches",
+                    ),
+                )
+                .changed()
+            {
+                self.settings
+                    .cleanup_disabled
+                    .retain(|id| id != "rust-target");
+                if !rust {
+                    self.settings.cleanup_disabled.push("rust-target".into());
+                }
+                self.save_settings();
+            }
         }
         self.ensure_cleanup_cache();
         let Some(cache) = self.cleanup_cache.as_ref() else {
@@ -218,6 +264,9 @@ impl DirectorySizeApp {
             .findings
             .iter()
             .filter(|f| {
+                !cleanup::overlaps_ignored(&store.full_path(f.node), &self.settings.cleanup_ignored)
+            })
+            .filter(|f| {
                 if cache.rules[f.rule].id == "trash" {
                     min_age == 0
                 } else {
@@ -231,14 +280,46 @@ impl DirectorySizeApp {
         });
         #[cfg(not(windows))]
         let recycle_bytes: Option<u64> = None;
-        let total: u64 = visible.iter().map(|f| f.bytes).sum::<u64>() + recycle_bytes.unwrap_or(0);
+        let total: u64 = visible.iter().map(|f| f.bytes).chain(recycle_bytes).sum();
         let count = visible.len() + usize::from(recycle_bytes.is_some());
 
+        if let Some(profile) = &self.cleanup_form.active {
+            let key = (store.root_path().to_owned(), profile.name.clone());
+            let last = self
+                .cleanup_form
+                .previous
+                .entry(key)
+                .or_insert((count, total, 0));
+            if last.2 != store.generation() {
+                self.cleanup_form.delta = Some((
+                    count as i64 - last.0 as i64,
+                    i128::from(total) - i128::from(last.1),
+                ));
+                *last = (count, total, store.generation());
+            }
+            if let Some((n, bytes)) = self.cleanup_form.delta {
+                ui.label(format!(
+                    "{} · {n:+} {} · {}{}",
+                    profile.name,
+                    t(de, "Treffer", "matches"),
+                    if bytes < 0 { "−" } else { "+" },
+                    self.fmt_size(bytes.unsigned_abs() as u64)
+                ));
+            }
+        }
+        let safe_bytes: u64 = visible
+            .iter()
+            .filter(|f| f.risk == cleanup::Risk::Low)
+            .map(|f| f.bytes)
+            .sum();
         // Gruppen nach Regel-Kennung, in Reihenfolge der Kategorie, darin nach Größe.
         let mut groups: Vec<(String, Category, usize, Vec<&Finding>)> = Vec::new();
         for f in &visible {
             let rule = &cache.rules[f.rule];
-            match groups.iter_mut().find(|g| g.0 == rule.id) {
+            match groups
+                .iter_mut()
+                .find(|g| g.0 == rule.id && g.3[0].risk == f.risk)
+            {
                 Some(g) => g.3.push(f),
                 None => groups.push((rule.id.clone(), rule.category, f.rule, vec![*f])),
             }
@@ -252,11 +333,13 @@ impl DirectorySizeApp {
         };
         groups.sort_by_key(|g| {
             (
+                g.3[0].risk,
                 cat_order(g.1),
                 std::cmp::Reverse(g.3.iter().map(|f| f.bytes).sum::<u64>()),
             )
         });
 
+        let mut ignore = None;
         let mut toggle: Option<Vec<NodeId>> = None;
         let mut reveal: Option<NodeId> = None;
         let mut new_min_age = self.cleanup_min_age;
@@ -267,14 +350,19 @@ impl DirectorySizeApp {
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(format!(
-                    "{} {} · {}",
+                    "{} {} · ≈ {} {}",
                     count,
                     t(de, "Vorschläge", "suggestions"),
-                    fmt(total)
+                    fmt(total),
+                    t(de, "freigebbar", "reclaimable")
                 ))
                 .size(15.0)
                 .strong()
                 .color(pal.text_primary),
+            );
+            ui.colored_label(
+                pal.success,
+                format!("{} · {}", t(de, "Risikoarm", "Low risk"), fmt(safe_bytes)),
             );
             ui.label(
                 RichText::new(format!(
@@ -305,8 +393,8 @@ impl DirectorySizeApp {
         ui.label(
             RichText::new(t(
                 de,
-                "Vorschläge, kein automatisches Löschen: vormerken, prüfen, dann im Löschkorb löschen. Gefunden wird nur, was im aktuellen Scan liegt; für Caches den Benutzerordner scannen.",
-                "Suggestions only, nothing is deleted automatically: mark, review, then delete from the basket. Only items inside the current scan are found; scan your home folder for caches.",
+                "Jeder Vorschlag wird einzeln geschätzt. Der Löschkorb berücksichtigt gemeinsame Dateien der gesamten Auswahl. Platz wird erst nach dem endgültigen Löschen frei.",
+                "Each estimate covers one suggestion. The basket accounts for shared files across the selection. Space is reclaimed after permanent deletion.",
             ))
             .size(11.5)
             .color(pal.text_muted),
@@ -348,6 +436,7 @@ impl DirectorySizeApp {
                         });
                         continue;
                     }
+                    let risk=items[0].risk;
                     let group_bytes: u64 = items.iter().map(|f| f.bytes).sum();
                     let ids: Vec<NodeId> = items.iter().map(|f| f.node).collect();
                     let marks: Vec<BasketMark> = ids
@@ -364,6 +453,7 @@ impl DirectorySizeApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
+                                ui.colored_label(if risk==cleanup::Risk::Low{pal.success}else{pal.accent},risk.label(de));
                                 ui.label(
                                     RichText::new(rule.label(de))
                                         .strong()
@@ -386,7 +476,9 @@ impl DirectorySizeApp {
                                     } else {
                                         t(de, "Alle vormerken", "Mark all")
                                     };
-                                    if ui.button(lbl).clicked() {
+                                    if risk!=cleanup::Risk::Low && !all_marked {
+                                        ui.weak(t(de,"Nur einzeln auswählen","Select individually"));
+                                    } else if ui.button(lbl).clicked() {
                                         let todo: Vec<NodeId> = if all_marked {
                                             ids.clone()
                                         } else {
@@ -400,10 +492,13 @@ impl DirectorySizeApp {
                                     }
                                 });
                             });
+                            if gid=="rust-target" && risk==cleanup::Risk::Rebuild{
+                                ui.colored_label(pal.accent,t(de,"In den letzten 24 Stunden geändert. Erst nach Abschluss der Entwicklung aufräumen.","Modified within 24 hours. Wait for development to finish."));
+                            }
                             ui.label(
                                 RichText::new(rule.warning(de))
                                     .size(11.5)
-                                    .color(if gid == "rust-target" || rule.is_custom() {
+                                    .color(if rule.is_custom() {
                                         pal.danger
                                     } else {
                                         pal.text_muted
@@ -439,6 +534,11 @@ impl DirectorySizeApp {
                                         .size(11.5)
                                         .color(pal.text_muted),
                                     );
+                                    if ui.small_button(t(de,"Warum?","Why?")).on_hover_ui(|ui|{
+                                        ui.strong(rule.label(de));
+                                        ui.label(rule.warning(de));
+                                    }).clicked() {ui.data_mut(|d|{let key=egui::Id::unique(("why",f.node));let old=d.get_temp::<bool>(key).unwrap_or(false);d.insert_temp(key,!old);});}
+                                    if ui.small_button(t(de,"Nie vorschlagen","Never suggest")).clicked(){ignore=Some(path.clone());}
                                     if let Some(kind) = managed_folder(&path) {
                                         ui.colored_label(pal.accent, kind.label(de)).on_hover_text(kind.warning(de));
                                     }
@@ -462,6 +562,11 @@ impl DirectorySizeApp {
                                         reveal = Some(f.node);
                                     }
                                 });
+                                if ui.data(|d|d.get_temp::<bool>(egui::Id::unique(("why",f.node))).unwrap_or(false)){
+                                    ui.label(path.display().to_string());
+                                    if let Some(e)=dirsize_core::explain::explain_path(&path,de){ui.strong(e.what);ui.label(e.how);}
+                                    ui.label(rule.warning(de));
+                                }
                                 if let Some(reason) = &f.installer_reason {
                                     ui.label(RichText::new(reason.label(de)).size(12.0).color(pal.text_secondary));
                                 }
@@ -471,6 +576,9 @@ impl DirectorySizeApp {
                 }
             });
 
+        if let Some(path) = ignore {
+            self.never_suggest(path);
+        }
         self.cleanup_min_age = new_min_age;
         if let Some(ids) = toggle {
             self.toggle_basket_nodes(&ids);
@@ -515,7 +623,7 @@ impl DirectorySizeApp {
             if ui.checkbox(&mut self.settings.hide_managed_cleanup, t(de, "System- und Programmordner aus Vorschlägen und Löschkorb ausnehmen", "Exclude system and application folders from suggestions and the basket"))
                 .on_hover_text(t(de, "Gilt auch für Inhalte. Bereits gesammelte betroffene Einträge werden aus dem Korb genommen.", "Includes their contents. Enabling this removes matching items from the basket.")).changed() {
                 changed = true;
-                if self.settings.hide_managed_cleanup { self.basket.retain(|e| managed_folder(&e.path).is_none()); }
+                if self.settings.hide_managed_cleanup { self.basket.retain(|e| managed_folder(&e.path).is_none()); self.basket_sync_key=None; }
             }
             let rules = cleanup::builtin_rules();
             let mut shown = HashSet::new();
@@ -647,5 +755,87 @@ impl DirectorySizeApp {
             changed = true;
         }
         changed
+    }
+}
+
+impl DirectorySizeApp {
+    pub(super) fn never_suggest(&mut self, path: PathBuf) {
+        if path.to_str().is_none() || !path.is_absolute() {
+            self.status_toast = Some((
+                self.settings
+                    .lang
+                    .text("Pfad nicht speicherbar", "Cannot save this path")
+                    .into(),
+                true,
+            ));
+            return;
+        }
+        if !self.settings.cleanup_ignored.contains(&path) {
+            self.settings.cleanup_ignored.push(path.clone());
+        }
+        self.basket
+            .retain(|entry| !cleanup::overlaps_ignored(&entry.path, std::slice::from_ref(&path)));
+        self.basket_sync_key = None;
+        self.save_settings();
+    }
+
+    fn cleanup_profiles_ui(&mut self, ui: &mut egui::Ui) {
+        let lang = self.settings.lang;
+        let mut save = false;
+        if let Some(p) = &self.cleanup_form.active {
+            if ui
+                .button(format!(
+                    "{} · {} ×",
+                    lang.text("Profil beenden", "Exit profile"),
+                    p.name
+                ))
+                .clicked()
+            {
+                self.cleanup_form.active = None;
+                self.cleanup_cache = None;
+                self.cleanup_min_age = 0;
+            }
+        }
+        ui.collapsing(format!("{} ({}) · {} ({})",lang.text("Ausnahmen","Exceptions"),self.settings.cleanup_ignored.len(),lang.text("Profile","Profiles"),self.settings.cleanup_profiles.len()),|ui|{
+            ui.weak(lang.text("Ausnahmen gelten für diesen Pfad und Unterordner. Profile speichern Alter, Regeln und Systemordnerfilter. Laden startet einen neuen Scan.","Exceptions cover this path and descendants. Profiles save age, rules and system folder filter. Loading rescans."));
+            let mut drop=None;
+            ScrollArea::vertical().id_salt("cleanup-exceptions").max_height(100.).show(ui,|ui|{
+                for (i,p) in self.settings.cleanup_ignored.iter().enumerate(){ui.horizontal_wrapped(|ui|{
+                    if ui.small_button(lang.text("Zulassen","Allow")).clicked(){drop=Some(i);}
+                    ui.label(p.display().to_string());
+                });}
+            });
+            if let Some(i)=drop{self.settings.cleanup_ignored.remove(i);save=true;}
+            ui.horizontal_wrapped(|ui|{
+                let name=&mut self.cleanup_form.profile_name;
+                ui.add(TextEdit::singleline(name).hint_text(lang.text("Profilname","Profile name")));
+                if ui.add_enabled(!name.trim().is_empty()&&!self.settings.cleanup_profiles.iter().any(|p|p.name==name.trim()),egui::Button::new(lang.text("Profil speichern","Save profile"))).clicked(){
+                    self.settings.cleanup_profiles.push(crate::settings::CleanupProfile{name:name.trim().into(),days:self.cleanup_min_age,disabled:self.settings.cleanup_disabled.clone(),hide_managed:self.settings.hide_managed_cleanup,custom:self.settings.cleanup_rules.iter().map(|r|r.to_config_value()).collect()});
+                    name.clear();save=true;
+                }
+            });
+            let mut load=None;
+            let mut remove=None;
+            for (i,p) in self.settings.cleanup_profiles.iter().enumerate(){
+                ui.horizontal_wrapped(|ui|{
+                    ui.strong(&p.name);
+                    ui.label(format!("{} {} · {} {}",p.days,lang.text("Tage","days"),p.disabled.len(),lang.text("Regeln aus","rules off")));
+                    if ui.button(lang.text("Neu prüfen","Rescan")).clicked(){load=Some(p.clone());}
+                    if ui.small_button("×").clicked(){remove=Some(i);}
+                });
+            }
+            if let Some(i)=remove{self.settings.cleanup_profiles.remove(i);save=true;}
+            if let Some(p)=load{
+                self.cleanup_min_age=p.days;self.cleanup_form.active=Some(p);
+                for old in self.cleanup_form.previous.values_mut(){old.2=u64::MAX;}
+                self.cleanup_cache=None;
+                if let Some(root)=self.vm.store().map(|s|s.root_path().to_path_buf()){self.start_scan_with(root,false);}
+            }
+        });
+        if save {
+            if let Err(e) = self.settings.save() {
+                self.status_toast = Some((e, true));
+            }
+        }
     }
 }

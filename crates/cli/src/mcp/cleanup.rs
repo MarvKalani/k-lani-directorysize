@@ -1,20 +1,23 @@
 //! Session-local, immutable cleanup manifests. Discovery sends only a tool schema.
 mod bins;
 mod wire;
-use dirsize_core::snapshot;
+use dirsize_core::{
+    cleanup::{safety, Risk},
+    snapshot,
+};
 pub(super) use wire::definition;
 use wire::render;
 
 use super::*;
 use bins::Bin;
-use snapshot::{capture, stamp, Entry, Stamp};
+use snapshot::{capture, stamp, Entry, Reclaimable, Stamp};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 const MAX_PLANS: usize = 4;
-const MAX_ENTRIES: usize = 1_000_000;
+
 const PAGE: usize = 10;
 const BYTES_PER_MB: u64 = 1_000_000;
 
@@ -70,6 +73,7 @@ struct Manifest {
     units: Vec<Unit>,
     len: usize,
     unavailable: usize,
+    withheld: [usize; 3],
 }
 struct Plan {
     manifest: Arc<Manifest>,
@@ -99,12 +103,16 @@ impl Plans {
         ));
         id
     }
-    fn get(&self, id: &str) -> Result<&Plan, String> {
-        self.items
+    fn get(&mut self, id: &str) -> Result<&Plan, String> {
+        // Keep a repeatedly inspected parent plan alive while trying different filters.
+        let pos = self
+            .items
             .iter()
-            .find(|(k, _)| k == id)
-            .map(|p| &p.1)
-            .ok_or_else(|| "unknown or expired plan_id; preview again".into())
+            .position(|(key, _)| key == id)
+            .ok_or("unknown or expired plan_id; preview again")?;
+        let plan = self.items.remove(pos).expect("position from same queue");
+        self.items.push_back(plan);
+        Ok(&self.items.back().unwrap().1)
     }
 }
 
@@ -168,10 +176,12 @@ fn selection(m: &Manifest, base: &[bool], args: &Json) -> Result<Vec<bool>, Stri
             result[id - 1] &= allowed[i] && !blocked[i];
         }
         // A directory can only be moved or removed whole if all descendants are eligible.
+        // The per-candidate minimum cannot depend on the order of other units.
+        let mut allocation = Reclaimable::default();
         let mut selected_bytes = 0u64;
         for (i, e) in u.entries.iter().enumerate().rev() {
             if result[u.first + i - 1] {
-                selected_bytes = selected_bytes.saturating_add(e.stamp.bytes);
+                selected_bytes = selected_bytes.saturating_add(allocation.add(&e.stamp));
             } else if let Some(parent) = e.parent {
                 result[u.first + parent - 1] = false;
             }
@@ -207,12 +217,17 @@ fn relative(u: &Unit, i: usize) -> PathBuf {
         u.display.join(&u.entries[i].rel)
     }
 }
-fn row(u: &Unit, i: usize, selected: &[bool]) -> Option<Row> {
+fn row<'a>(
+    u: &'a Unit,
+    i: usize,
+    selected: &[bool],
+    allocation: &mut Reclaimable<'a>,
+) -> Option<Row> {
     let mut bytes = 0u64;
     let mut count = 0;
     for j in i..u.entries[i].end {
         if selected[u.first + j - 1] {
-            bytes = bytes.saturating_add(u.entries[j].stamp.bytes);
+            bytes = bytes.saturating_add(allocation.add(&u.entries[j].stamp));
             count += 1;
         }
     }
@@ -225,13 +240,70 @@ fn row(u: &Unit, i: usize, selected: &[bool]) -> Option<Row> {
     })
 }
 
-fn cargo_target(path: &Path) -> bool {
-    let regular = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && !m.is_symlink());
-    path.file_name().is_some_and(|n| n == "target")
-        && path
-            .parent()
-            .is_some_and(|p| regular(&p.join("Cargo.toml")))
-        && (regular(&path.join(".rustc_info.json")) || dirsize_core::cleanup::cargo_cache_tag(path))
+// Reserve room for rescans, filters and other session plans. Count actual
+// path storage as well as entries instead of limiting the whole drive to 1M paths.
+fn memory_budget() -> usize {
+    let available = fs::read_to_string("/proc/meminfo").ok().and_then(|s| {
+        s.lines()
+            .find(|line| line.starts_with("MemAvailable:"))?
+            .split_whitespace()
+            .nth(1)?
+            .parse::<u64>()
+            .ok()
+    });
+    let bytes = available.map_or(512 * 1024 * 1024, |kb| kb.saturating_mul(1024) / 8);
+    bytes.min((usize::MAX / 8) as u64) as usize
+}
+
+fn directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.is_symlink())
+}
+
+/// Only inspect compiler caches, never snapshot a whole target as a discardable unit.
+fn caches(target: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut result = Vec::new();
+    for e in fs::read_dir(target)? {
+        let e = e?;
+        if !e.file_type()?.is_dir() {
+            continue;
+        }
+        let name = e.file_name();
+        let Some(n) = name.to_str() else { continue };
+        if safety::profile_name(n) {
+            result.push(e.path().join("incremental"));
+        } else if safety::triple(n) {
+            for profile in ["debug", "release"] {
+                let p = e.path().join(profile);
+                if directory(&p) {
+                    result.push(p.join("incremental"));
+                }
+            }
+        }
+    }
+    result.retain(|p| directory(p));
+    Ok(result)
+}
+
+fn assess(entries: &[Entry]) -> Risk {
+    let mut check = safety::CacheCheck::default();
+    for e in entries {
+        if e.stamp.link {
+            return Risk::Protected;
+        }
+        let time = e
+            .stamp
+            .modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        check.observe(
+            e.rel.components().count(),
+            e.rel.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+            e.stamp.dir,
+            time as i64,
+        );
+    }
+    check.result(safety::now())
 }
 
 impl Server {
@@ -244,8 +316,11 @@ impl Server {
         let mounts = snapshot::mountpoints().map_err(|e| e.to_string())?;
         let rules =
             dirsize_core::exclude::ExcludeSet::new(&dirsize_core::exclude::load_from_settings());
+        let ignored = dirsize_core::cleanup::load_ignored();
         let mut items = Vec::new();
         let mut unavailable = 0;
+        let mut withheld = [0usize; 3];
+        let activity = safety::Activity::current();
         let base = match kind {
             Kind::Cargo => {
                 let path = arg_path(args, "path")?;
@@ -263,7 +338,11 @@ impl Server {
                 let mounted: HashSet<_> = mounts.iter().collect();
                 let mut dirs = vec![path.clone()];
                 while let Some(dir) = dirs.pop() {
-                    if rules.matches(&dir)
+                    if safety::protected_path(&dir)
+                        || rules.matches(&dir)
+                        || ignored.iter().any(|p| dir.starts_with(p))
+                        || (dir.file_name().is_some_and(|s| s == "target")
+                            && dirsize_core::cleanup::overlaps_ignored(&dir, &ignored))
                         || xdg_trash.as_ref().is_some_and(|p| dir.starts_with(p))
                         || dir.components().any(|c| {
                             let n = c.as_os_str().to_string_lossy();
@@ -295,15 +374,31 @@ impl Server {
                     if dir.file_name().is_some_and(|s| s == "target")
                         && !is_sensitive_user_path(&dir)
                         && dirsize_core::explain::managed_folder(&dir).is_none()
-                        && cargo_target(&dir)
+                        && safety::cargo_root(&dir)
                     {
-                        let rel = dir.strip_prefix(&path).map_err(|_| "invalid scan path")?;
-                        let rel = if rel.as_os_str().is_empty() {
-                            PathBuf::from(".")
-                        } else {
-                            rel.to_owned()
-                        };
-                        items.push((dir, rel, None, None));
+                        match caches(&dir) {
+                            Err(_) => unavailable += 1,
+                            Ok(list) => {
+                                for cache in list {
+                                    if mounted.iter().any(|m| {
+                                        cache.starts_with(m.as_path()) && m.starts_with(&dir)
+                                    }) || cache
+                                        .ancestors()
+                                        .take_while(|d| *d != dir)
+                                        .any(|p| rules.matches(p))
+                                        || safety::cache_lock(&cache, &activity).is_none()
+                                    {
+                                        withheld[2] += 1;
+                                        continue;
+                                    }
+                                    let rel = cache
+                                        .strip_prefix(&path)
+                                        .map_err(|_| "invalid scan path")?
+                                        .to_owned();
+                                    items.push((cache, rel, None, None));
+                                }
+                            }
+                        }
                         continue;
                     }
                     match fs::read_dir(&dir) {
@@ -363,12 +458,10 @@ impl Server {
         };
         items.sort_by(|a, b| a.0.cmp(&b.0));
         let mut units = Vec::new();
-        let mut len = 0;
+        let mut len: usize = 0;
+        let mut remaining = memory_budget();
         let mut names = HashSet::new();
         for (path, mut display, bin, sidecar) in items {
-            if len >= MAX_ENTRIES {
-                return Err("plan too large; choose a smaller scope".into());
-            }
             if display.to_str().is_none()
                 || !path
                     .to_str()
@@ -379,9 +472,14 @@ impl Server {
                 continue;
             }
             self.check_allowed(&path)?;
-            let entries = match capture(&path, MAX_ENTRIES - len, &mounts) {
+            let entries = match snapshot::capture_for_plan(&path, remaining, &mounts) {
                 Ok(v) => v,
-                Err(e) if e.to_string() == "plan capacity exceeded" => return Err(e.to_string()),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::OutOfMemory
+                        || e.to_string() == "plan capacity exceeded" =>
+                {
+                    return Err(e.to_string())
+                }
                 Err(_) => {
                     unavailable += 1;
                     continue;
@@ -395,6 +493,29 @@ impl Server {
                 unavailable += 1;
                 continue;
             }
+            if kind == Kind::Cargo {
+                if entries.len() == 1 {
+                    continue;
+                }
+                match assess(&entries) {
+                    Risk::Low => {}
+                    Risk::Rebuild => {
+                        withheld[0] += 1;
+                        continue;
+                    }
+                    Risk::Review => {
+                        withheld[1] += 1;
+                        continue;
+                    }
+                    Risk::Protected => {
+                        withheld[2] += 1;
+                        continue;
+                    }
+                }
+            }
+            remaining = remaining
+                .checked_sub(snapshot::storage_bytes(&entries))
+                .ok_or("insufficient memory for a complete cleanup plan")?;
             let basename = if display == Path::new(".") {
                 path.file_name()
             } else {
@@ -429,26 +550,47 @@ impl Server {
             units,
             len,
             unavailable,
+            withheld,
         })
+    }
+}
+
+#[derive(Default)]
+struct Applied<'a> {
+    allocation: Reclaimable<'a>,
+    // Never edit the preview or its receipt. Only the exact version observed
+    // through our held handle can supersede an earlier link's snapshot.
+    updated: std::collections::HashMap<&'a Stamp, Stamp>,
+}
+impl<'a> Applied<'a> {
+    fn expected<'b>(&'b self, original: &'b Stamp) -> &'b Stamp {
+        self.updated.get(original).unwrap_or(original)
+    }
+    fn record(&mut self, original: &'a Stamp, held: Option<snapshot::HeldLink>, unlinked: bool) {
+        if let Some(after) = held.and_then(|h| h.after(self.expected(original), unlinked)) {
+            self.updated.insert(original, after);
+        }
     }
 }
 
 /// Guard each unlink with the private snapshot. Directory times change as children
 /// are removed; the original identity must still match and rmdir requires emptiness.
-struct Guard<'a> {
+struct Guard<'a, 'b> {
+    applied: &'b mut Applied<'a>,
+    held: Option<snapshot::HeldLink>,
     unit: &'a Unit,
     indices: BTreeMap<&'a Path, usize>,
-    selected: &'a [bool],
+    selected: &'b [bool],
     current: usize,
     removed: usize,
     bytes: u64,
 }
-impl dirsize_core::DeleteProgress for Guard<'_> {
+impl dirsize_core::DeleteProgress for Guard<'_, '_> {
     fn before(&mut self, path: &Path) -> Result<(), dirsize_core::CoreError> {
         let check = || -> Option<usize> {
             let rel = path.strip_prefix(&self.unit.path).ok()?;
             let i = *self.indices.get(rel)?;
-            let expected = &self.unit.entries[i].stamp;
+            let expected = self.applied.expected(&self.unit.entries[i].stamp);
             let actual = stamp(path).ok()?;
             (self.selected[self.unit.first + i - 1]
                 && if expected.dir {
@@ -460,20 +602,29 @@ impl dirsize_core::DeleteProgress for Guard<'_> {
         };
         self.current =
             check().ok_or_else(|| dirsize_core::CoreError::Io("changed since preview".into()))?;
+        self.held = snapshot::HeldLink::pin(
+            path,
+            self.applied
+                .expected(&self.unit.entries[self.current].stamp),
+        )
+        .map_err(|e| dirsize_core::CoreError::Io(e.to_string()))?;
         Ok(())
     }
     fn removed(&mut self) {
         self.removed += 1;
+        let original = &self.unit.entries[self.current].stamp;
+        self.applied.record(original, self.held.take(), true);
         self.bytes = self
             .bytes
-            .saturating_add(self.unit.entries[self.current].stamp.bytes);
+            .saturating_add(self.applied.allocation.add(original));
     }
 }
 
 impl Server {
-    fn apply_unit(
+    fn apply_unit<'a>(
         &mut self,
-        unit: &Unit,
+        unit: &'a Unit,
+        applied: &mut Applied<'a>,
         kind: Kind,
         selected: &[bool],
         mounts: &[PathBuf],
@@ -498,14 +649,34 @@ impl Server {
             || unit.sidecar.as_ref().is_some_and(|(p, old)| {
                 !allowed_path(self, p) || stamp(p).as_ref().ok() != Some(old)
             })
-            || kind == Kind::Cargo && !cargo_target(path)
         {
             return result;
         }
-        if !capture(path, unit.entries.len(), mounts).is_ok_and(|new| new == unit.entries) {
+        let _lock = if kind == Kind::Cargo {
+            let Some(lock) = safety::cache_lock(path, &safety::Activity::current()) else {
+                return result;
+            };
+            if assess(&unit.entries) != Risk::Low {
+                return result;
+            }
+            Some(lock)
+        } else {
+            None
+        };
+        if !capture(path, unit.entries.len(), mounts).is_ok_and(|new| {
+            new.len() == unit.entries.len()
+                && new.iter().zip(&unit.entries).all(|(a, b)| {
+                    a.rel == b.rel
+                        && a.parent == b.parent
+                        && a.end == b.end
+                        && &a.stamp == applied.expected(&b.stamp)
+                })
+        }) {
             return result;
         }
         let mut guard = Guard {
+            applied,
+            held: None,
             unit,
             indices: if kind == Kind::Cargo {
                 BTreeMap::new()
@@ -529,7 +700,9 @@ impl Server {
                 continue;
             }
             let p = unit.path(i);
-            if !allowed_path(self, &p) || !stamp(&p).is_ok_and(|s| s == e.stamp) {
+            if !allowed_path(self, &p)
+                || !stamp(&p).is_ok_and(|s| &s == guard.applied.expected(&e.stamp))
+            {
                 failed = true;
                 break;
             }
@@ -547,13 +720,18 @@ impl Server {
                             fresh.len() == e.end - i
                                 && fresh.iter().zip(&unit.entries[i..e.end]).all(|(a, b)| {
                                     b.rel.strip_prefix(&e.rel).ok() == Some(a.rel.as_path())
-                                        && a.stamp == b.stamp
+                                        && &a.stamp == guard.applied.expected(&b.stamp)
                                 })
                         })
                     {
                         failed = true;
                         break;
                     }
+                    let Ok(held) = snapshot::HeldLink::pin(&p, guard.applied.expected(&e.stamp))
+                    else {
+                        failed = true;
+                        break;
+                    };
                     #[cfg(unix)]
                     let moved = SystemDeleteProvider.trash_planned(&p);
                     #[cfg(windows)]
@@ -564,9 +742,10 @@ impl Server {
                         failed = true;
                         break;
                     };
+                    guard.applied.record(&e.stamp, held, false);
                     let bytes = unit.entries[i..e.end]
                         .iter()
-                        .map(|e| e.stamp.bytes)
+                        .map(|e| guard.applied.allocation.add(&e.stamp))
                         .sum::<u64>();
                     let _ = ActionLog::append(&ActionLogEntry::now(
                         ActionKind::Trash,
@@ -635,8 +814,30 @@ impl Server {
     fn perform_cleanup(&mut self, m: &Manifest, selected: &[bool]) -> Result<Report, String> {
         let mounts = snapshot::mountpoints().map_err(|e| e.to_string())?;
         let mut rows = Vec::new();
+        let ignored = dirsize_core::cleanup::load_ignored();
+        let scan_rules =
+            dirsize_core::exclude::ExcludeSet::new(&dirsize_core::exclude::load_from_settings());
+        if m.kind == Kind::Cargo
+            && !scan_rules.is_empty()
+            && m.units.iter().any(|u| {
+                u.path.ancestors().any(|p| scan_rules.matches(p))
+                    || u.entries
+                        .iter()
+                        .any(|e| scan_rules.matches(&u.path.join(&e.rel)))
+            })
+        {
+            return Err("scan exclusions changed; request a fresh preview".into());
+        }
+        if m.kind == Kind::Cargo
+            && m.units
+                .iter()
+                .any(|u| dirsize_core::cleanup::overlaps_ignored(&u.path, &ignored))
+        {
+            return Err("cleanup exceptions changed; request a fresh preview".into());
+        }
         // Compare free space once per affected volume. Other system activity can affect this number.
         let mut volumes = BTreeMap::new();
+        let mut applied = Applied::default();
         for u in &m.units {
             if selected[u.first - 1..u.first - 1 + u.entries.len()]
                 .iter()
@@ -654,7 +855,7 @@ impl Server {
                 .iter()
                 .any(|b| *b)
             {
-                rows.push(self.apply_unit(u, m.kind, selected, &mounts));
+                rows.push(self.apply_unit(u, &mut applied, m.kind, selected, &mounts));
             }
         }
         if rows.iter().any(|r| r.count > 0) {
@@ -668,6 +869,80 @@ impl Server {
             )
         });
         Ok(Report { rows, free_delta })
+    }
+
+    /// Read-only GUI recommendations. This response deliberately contains no action IDs.
+    fn suggestions(&self, args: &Json, limit: usize, offset: usize) -> ToolResult {
+        use dirsize_core::cleanup;
+        let path = arg_path(args, "path")?;
+        self.check_allowed(&path)?;
+        if !path.is_dir() || is_sensitive_user_path(&path) && home_dir().as_deref() != Some(&path) {
+            return Err("expected a non-sensitive directory".into());
+        }
+        let scan = dirsize_scanner::scan_path(
+            &path,
+            &ScanOptions {
+                exclude: Arc::new(dirsize_core::exclude::ExcludeSet::new(
+                    &dirsize_core::exclude::load_from_settings(),
+                )),
+                ..ScanOptions::default()
+            },
+        )?;
+        let rules = cleanup::configured_rules();
+        let findings = cleanup::find(
+            &scan.store,
+            &rules,
+            cleanup::user_home().as_deref(),
+            safety::now(),
+        );
+        let mut rows = Vec::new();
+        let mut count = 0usize;
+        let mut low = 0u64;
+        for f in findings {
+            if f.bytes < BYTES_PER_MB {
+                continue;
+            }
+            let full = scan.store.full_path(f.node);
+            if dirsize_core::explain::managed_folder(&full).is_some()
+                || is_sensitive_user_path(&full)
+            {
+                continue;
+            }
+            let tier = match f.risk {
+                Risk::Low => {
+                    low += f.bytes;
+                    "low"
+                }
+                Risk::Rebuild => "rebuild",
+                Risk::Review => "review",
+                Risk::Protected => continue,
+            };
+            if count >= offset && rows.len() < limit {
+                rows.push(Json::Arr(vec![
+                    path_json(
+                        full.strip_prefix(&path)
+                            .map_err(|_| "invalid suggestion path")?,
+                    ),
+                    Json::from(f.bytes / BYTES_PER_MB),
+                    Json::str(tier),
+                    Json::str(&rules[f.rule].id),
+                ]));
+            }
+            count += 1;
+        }
+        let end = offset.saturating_add(rows.len());
+        let mut fields = vec![
+            ("state", Json::str("read_only")),
+            ("base", path_json(&path)),
+            ("total_candidates", count.into()),
+            ("low_mb", Json::from(low / BYTES_PER_MB)),
+            ("unavailable", Json::from(scan.errors)),
+            ("paths", Json::Arr(rows)),
+        ];
+        if limit > 0 && end < count {
+            fields.push(("next_cursor", Json::from(end)));
+        }
+        Ok(Json::obj(fields))
     }
 
     pub(super) fn cleanup(&mut self, args: &Json) -> ToolResult {
@@ -709,6 +984,20 @@ impl Server {
         }
         let limit = number(args, "limit", PAGE, 100)?;
         let offset = number(args, "cursor", 0, usize::MAX)?;
+        if args.get("kind").and_then(Json::as_str) == Some("suggestions") {
+            if action != "preview"
+                || format == "tree"
+                || fields.iter().any(|(k, _)| {
+                    !matches!(
+                        k.as_str(),
+                        "action" | "kind" | "format" | "path" | "cursor" | "limit"
+                    )
+                })
+            {
+                return Err("suggestions are a read-only list without plan IDs".into());
+            }
+            return self.suggestions(args, limit, offset);
+        }
         let expand = args
             .get("expand")
             .map(|_| number(args, "expand", 0, usize::MAX))
@@ -769,6 +1058,7 @@ impl Server {
             (m, mask)
         };
         if action == "preview" {
+            let mut allocation = Reclaimable::default();
             let mut rows = Vec::new();
             for u in &manifest.units {
                 if let Some(parent) = expand {
@@ -776,23 +1066,24 @@ impl Server {
                         let p = parent - u.first;
                         let mut i = p + 1;
                         while i < u.entries[p].end {
-                            if let Some(r) = row(u, i, &mask) {
+                            if let Some(r) = row(u, i, &mask, &mut allocation) {
                                 rows.push(r);
                             }
                             i = u.entries[i].end;
                         }
                     }
-                } else if let Some(r) = row(u, 0, &mask) {
+                } else if let Some(r) = row(u, 0, &mask, &mut allocation) {
                     rows.push(r);
                 }
             }
             rows.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
             let mut out = render(&rows, &manifest, &id, format, offset, limit, false);
             if let Some(parent) = expand {
+                let mut allocation = Reclaimable::default();
                 let whole: Vec<_> = manifest
                     .units
                     .iter()
-                    .filter_map(|u| row(u, 0, &mask))
+                    .filter_map(|u| row(u, 0, &mask, &mut allocation))
                     .collect();
                 if let Json::Obj(fields) = &mut out {
                     for (key, value) in fields.iter_mut() {
@@ -812,8 +1103,10 @@ impl Server {
             return Ok(out);
         }
         match manifest.kind {
-            Kind::Cargo if !self.allow_trash => {
-                return Err("applying cargo cleanup requires --allow-trash".into())
+            Kind::Cargo if !self.allow_trash && !self.allow_cargo_trash => {
+                return Err(
+                    "applying cargo cleanup requires --allow-trash or --allow-cargo-trash".into(),
+                )
             }
             Kind::Trash if !self.allow_empty_trash => {
                 return Err("emptying the bin requires --allow-empty-trash".into())

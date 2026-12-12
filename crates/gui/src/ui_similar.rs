@@ -4,6 +4,7 @@
 //! can be reviewed and moved to trash or replaced with hardlinks.
 
 mod cleanup;
+mod compare;
 use super::*;
 pub(super) use cleanup::Batch;
 use cleanup::{Outcome, Selection};
@@ -24,7 +25,8 @@ pub(super) struct Similar {
     hashes: Option<Arc<Vec<similar::Hashed>>>,
     found: Option<Findings>,
     group: usize,
-    keep: std::collections::HashMap<NodeId, bool>,
+    filter: GroupFilter,
+    tools: compare::Tools,
     thumbs: Thumbs,
     cleanup: Selection,
     icon: Option<egui::TextureHandle>,
@@ -41,7 +43,8 @@ impl Default for Similar {
             hashes: None,
             found: None,
             group: 0,
-            keep: Default::default(),
+            filter: GroupFilter::default(),
+            tools: Default::default(),
             thumbs: Default::default(),
             cleanup: Default::default(),
             icon: None,
@@ -49,7 +52,33 @@ impl Default for Similar {
     }
 }
 
-type SearchResult = (Findings, Option<Arc<Vec<similar::Hashed>>>);
+#[derive(Default)]
+struct GroupFilter {
+    query: String,
+    matches: Vec<usize>,
+}
+impl GroupFilter {
+    fn refresh(&mut self, found: &Findings, current: &mut usize) {
+        let q = self.query.to_lowercase();
+        self.matches = found
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| {
+                q.is_empty()
+                    || g.photos
+                        .iter()
+                        .any(|h| h.photo.path.to_string_lossy().to_lowercase().contains(&q))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if !self.matches.contains(current) {
+            *current = self.matches.first().copied().unwrap_or(0);
+        }
+    }
+}
+
+type SearchResult = (Findings, Option<Arc<Vec<similar::Hashed>>>, Vec<u64>);
 struct SimilarSearch {
     progress: Arc<Progress>,
     count: usize,
@@ -70,34 +99,53 @@ struct Thumbs {
     visible: std::ops::Range<usize>,
     images: std::collections::HashMap<usize, (egui::TextureHandle, [u32; 2])>,
     rx: Option<mpsc::Receiver<(usize, Option<Preview>)>>,
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
+impl Drop for Thumbs {
+    fn drop(&mut self) {
+        if let Some(token) = &self.cancel {
+            token.store(true, Ordering::Relaxed);
+        }
+    }
+}
 impl Thumbs {
     fn visible(
         &mut self,
         ui: &egui::Ui,
         group: usize,
-        photos: &[similar::Hashed],
         range: std::ops::Range<usize>,
+        path_at: impl Fn(usize) -> PathBuf,
     ) {
         if self.group != Some(group) {
-            *self = Self {
-                group: Some(group),
-                ..Default::default()
-            };
+            *self = Self::default();
+            self.group = Some(group);
         }
         if self.visible != range {
             self.images.retain(|i, _| range.contains(i));
             self.visible = range.clone();
+            if let Some(old) = self.cancel.take() {
+                old.store(true, Ordering::Relaxed);
+            }
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            self.cancel = Some(cancel.clone());
             let paths: Vec<_> = range
                 .filter(|i| !self.images.contains_key(i))
-                .map(|i| (i, photos[i].photo.path.clone()))
+                .map(|i| (i, path_at(i)))
                 .collect();
             let (tx, rx) = mpsc::sync_channel(2);
             let ctx = ui.ctx().clone();
             std::thread::spawn(move || {
                 for (i, p) in paths {
-                    if tx.send((i, preview(&p))).is_err() {
+                    static DECODE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                    let image = {
+                        let _guard = DECODE.lock().unwrap_or_else(|e| e.into_inner());
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        preview(&p, group == usize::MAX)
+                    };
+                    if tx.send((i, image)).is_err() {
                         break;
                     }
                     ctx.request_repaint();
@@ -182,10 +230,15 @@ fn decode_gray(path: &Path) -> Option<Gray> {
     })
 }
 
-fn preview(path: &Path) -> Option<Preview> {
+fn preview(path: &Path, large: bool) -> Option<Preview> {
     let img = decode_full(path)?;
     let size = [img.width(), img.height()];
-    let rgba = img.thumbnail(640, 480).to_rgba8();
+    let rgba = if large {
+        img.thumbnail(2048, 2048)
+    } else {
+        img.thumbnail(640, 480)
+    }
+    .to_rgba8();
     Some((
         egui::ColorImage::from_rgba_unmultiplied(
             [rgba.width() as usize, rgba.height() as usize],
@@ -250,9 +303,16 @@ impl Similar {
                     ))
                 }
             };
+            let result = result.map(|(found, hashes)| {
+                let keys = found.groups.iter().map(compare::signature).collect();
+                (found, hashes, keys)
+            });
             let _ = tx.send(result);
             ctx.request_repaint();
         });
+        self.tools.interrupted = false;
+        self.tools.zoom = None;
+        self.tools.difference = None;
         self.search = Some(SimilarSearch {
             progress,
             count,
@@ -279,7 +339,8 @@ impl DirectorySizeApp {
             };
         }
         sim.open = true;
-        if sim.found.is_none() && sim.search.is_none() {
+        if sim.search.is_none() {
+            sim.hashes = None;
             sim.start(store, self.nav_dir, ctx);
         }
     }
@@ -306,6 +367,7 @@ impl DirectorySizeApp {
         self.log_dirty = true;
         if !out.done.is_empty() || !out.skipped.is_empty() {
             self.analysis.clear_duplicate_results();
+            self.analysis.links = Default::default();
         }
         if !self.analysis.similar.open {
             let msg = out.errors.first().cloned().unwrap_or_else(|| {
@@ -340,7 +402,8 @@ impl DirectorySizeApp {
                 sim.cleanup
                     .reset(found, root, self.settings.hide_managed_cleanup);
             }
-            sim.group = sim.group.min(found.groups.len().saturating_sub(1));
+            sim.tools.keys = found.groups.iter().map(compare::signature).collect();
+            sim.filter.refresh(found, &mut sim.group);
             sim.thumbs = Default::default();
         }
         let refresh = !out.done.is_empty() || !out.errors.is_empty();
@@ -371,21 +434,23 @@ impl DirectorySizeApp {
             ui.horizontal(|ui| {
                 sim.icon(ui, 28.);
                 ui.heading(lang.text("Fotoanalyse", "Photo analysis"));
-                if sim.found.is_some() {
+                if sim.exact && sim.found.is_some() && sim.cleanup.review.is_none() {
                     ui.separator();
                     ui.label(
                         RichText::new(format!(
                             "≈ {} · {}",
                             format_size_locale(sim.cleanup.total_bytes, unit, lang),
-                            lang.text("gesamtes Löschpotenzial", "total reclaimable")
+                            lang.text("insgesamt freigebbar", "reclaimable in total")
                         ))
                         .strong()
                         .size(19.0),
                     );
                 }
-                if ui.button(lang.text("← Zurück", "← Back")).clicked() {
+                if sim.cleanup.review.is_none()
+                    && ui.button(lang.text("← Zurück", "← Back")).clicked()
+                {
                     sim.open = false;
-                    sim.cleanup.review = None;
+                    sim.cleanup.clear_draft();
                 }
                 if let Some(scope) = &sim.scope {
                     let path = scope.to_string_lossy();
@@ -398,21 +463,13 @@ impl DirectorySizeApp {
             let unit = self.settings.size_unit_style;
             let dismiss = egui::Panel::top("photo-outcome")
                 .show(ui, |ui| {
-                    ui.label(format!(
-                        "{} {} · ≈ {} {}{}",
-                        out.done.len(),
-                        lang.text("bearbeitet", "processed"),
-                        format_size_locale(out.bytes, unit, lang),
-                        lang.text("nach Leeren des Papierkorbs", "after emptying the trash"),
-                        if out.cancelled {
-                            lang.text(" · gestoppt", " · stopped")
-                        } else {
-                            ""
-                        }
-                    ));
+                    out.report.line(ui, lang, unit);
+                    if out.cancelled {
+                        ui.strong(lang.text("Gestoppt", "Stopped"));
+                    }
                     if !out.errors.is_empty() {
                         ui.collapsing(
-                            format!("{} {}", out.errors.len(), lang.text("Fehler", "errors")),
+                            format!("{} {}", out.errors.len(), lang.text("Hinweise", "details")),
                             |ui| {
                                 ScrollArea::vertical().max_height(90.).show_rows(
                                     ui,
@@ -434,11 +491,24 @@ impl DirectorySizeApp {
                 sim.cleanup.outcome = None;
             }
         }
-        if let Some(review) = &sim.cleanup.review {
+        if !sim.open || ui.input(|i| i.viewport().close_requested()) {
+            if let Err(e) = sim.tools.persist(&mut self.settings) {
+                self.status_toast = Some((e, true));
+            }
+            if !sim.open {
+                return true;
+            }
+        }
+        if let Some(review) = &mut sim.cleanup.review {
             let unit = self.settings.size_unit_style;
             let answer = egui::CentralPanel::default()
                 .show(ui, |ui| {
-                    review.show(ui, lang, &|b| format_size_locale(b, unit, lang))
+                    review.show(
+                        ui,
+                        sim.scope.as_deref().unwrap_or(Path::new("")),
+                        lang,
+                        &|b| format_size_locale(b, unit, lang),
+                    )
                 })
                 .inner;
             if let Some(apply) = answer {
@@ -479,20 +549,34 @@ impl DirectorySizeApp {
         if let Some(job) = &sim.search {
             match job.rx.try_recv() {
                 Ok(result) => {
+                    sim.tools.interrupted =
+                        result.is_none() || job.progress.cancel.load(Ordering::Relaxed);
                     if !job.progress.cancel.load(Ordering::Relaxed) {
-                        if let Some((f, h)) = result {
+                        if let Some((f, h, keys)) = result {
+                            sim.tools.load(
+                                keys,
+                                sim.scope.as_deref().unwrap(),
+                                sim.minimum,
+                                &mut sim.group,
+                                &self.settings.photo_sessions,
+                            );
                             sim.cleanup.reset(
                                 &f,
                                 sim.scope.as_deref().unwrap_or(store.root_path()),
                                 self.settings.hide_managed_cleanup,
                             );
+                            sim.filter = GroupFilter::default();
+                            sim.filter.refresh(&f, &mut sim.group);
                             sim.found = Some(f);
                             sim.hashes = h;
                         }
                     }
                     sim.search = None;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => sim.search = None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    sim.search = None;
+                    sim.tools.interrupted = true;
+                }
                 Err(mpsc::TryRecvError::Empty) => {
                     ui.ctx().request_repaint_after(Duration::from_millis(100))
                 }
@@ -511,7 +595,7 @@ impl DirectorySizeApp {
         egui::Panel::top("photo-controls").show(ui, |ui| {
             let mut search = false;
             ui.horizontal_wrapped(|ui| {
-                let exact_mode = lang.text("Bytegleiche Dateien", "Byte-identical files");
+                let exact_mode = lang.text("Identische Dateien", "Exact duplicates");
                 let visual_mode = lang.text("Ähnliche Motive", "Visually similar");
                 if ui.selectable_label(sim.exact, exact_mode).clicked() && !sim.exact {
                     sim.minimum = 100;
@@ -521,15 +605,30 @@ impl DirectorySizeApp {
                     sim.minimum = 90;
                     search = true;
                 }
-                let slider = egui::Slider::new(&mut sim.minimum, 75..=100)
-                    .suffix(" %")
-                    .text(lang.text("Mindestähnlichkeit", "Minimum similarity"));
-                let response = ui.add_enabled(sim.search.is_none(), slider);
-                search |= response.drag_stopped() || response.changed() && !response.dragged();
+                if !sim.exact && !search {
+                    let slider = egui::Slider::new(&mut sim.minimum, 75..=99)
+                        .suffix(" %")
+                        .text(lang.text("Mindestähnlichkeit", "Minimum similarity"));
+                    let response = ui.add_enabled(sim.search.is_none(), slider);
+                    search |= response.drag_stopped() || response.changed() && !response.dragged();
+                }
+                if sim.tools.interrupted {
+                    ui.colored_label(
+                        self.palette.danger,
+                        lang.text(
+                            "Suche abgebrochen oder fehlgeschlagen",
+                            "Search cancelled or failed",
+                        ),
+                    );
+                }
                 if let Some(job) = &sim.search {
                     ui.spinner();
                     if job.count > 0 {
-                        ui.label(format!("{} / {}", job.progress.checked.load(Ordering::Relaxed), job.count));
+                        ui.label(format!(
+                            "{} / {}",
+                            job.progress.checked.load(Ordering::Relaxed),
+                            job.count
+                        ));
                     }
                     if ui.button(lang.text("Abbrechen", "Cancel")).clicked() {
                         job.progress.cancel.store(true, Ordering::Relaxed);
@@ -538,26 +637,116 @@ impl DirectorySizeApp {
                     sim.hashes = None;
                     search = true;
                 }
-
             });
             if search {
-                let exact = sim.minimum == 100;
-                if exact != sim.exact { sim.keep.clear(); }
-                sim.exact = exact;
+                if let Err(e) = sim.tools.persist(&mut self.settings) {
+                    self.status_toast = Some((e, true));
+                }
+                sim.exact = sim.minimum == 100;
                 sim.start(store, root, ui.ctx());
             }
-            ui.label(if sim.exact {
-                lang.text("100 % vergleicht jedes Byte der Datei, einschließlich Metadaten.",
-                    "100% compares every byte of the file, including metadata.")
-            } else {
-                lang.text("Unter 100 % zählt die Übereinstimmung der 64 Helligkeitsvergleiche mit dem Referenzfoto.",
-                    "Below 100%, the score measures how many of 64 brightness comparisons match the reference photo.")
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(if sim.exact {
+                    lang.text(
+                        "Byte für Byte geprüft, einschließlich Metadaten.",
+                        "Compared byte for byte, including metadata.",
+                    )
+                } else {
+                    lang.text(
+                        "Ähnlichkeit der Helligkeitsmuster, kein Beweis für identische Dateien.",
+                        "Brightness pattern match. Files may differ even at 100%.",
+                    )
+                });
+                if let Some(found) = &sim.found {
+                    ui.strong(format!(
+                        "{} {}",
+                        found.groups.len(),
+                        if found.groups.len() == 1 {
+                            lang.text("Gruppe", "group")
+                        } else {
+                            lang.text("Gruppen", "groups")
+                        }
+                    ));
+                    ui.weak(if sim.exact {
+                        "JPEG · PNG · WebP"
+                    } else {
+                        "JPEG · PNG · WebP ≥ 30 KiB"
+                    });
+                    let denied = self.last_scan.as_ref().map_or(0, |t| t.denied_dirs.len());
+                    if denied > 0 || self.vm.last_scan_stopped() {
+                        ui.colored_label(
+                            self.palette.danger,
+                            format!(
+                                "{} · {} {}",
+                                lang.text("Scan unvollständig", "Incomplete scan"),
+                                denied,
+                                lang.text("Ordner ohne Zugriff", "unreadable folders")
+                            ),
+                        );
+                    }
+                    if found.skipped > 0 {
+                        ui.label(format!(
+                            "{} {}",
+                            found.skipped,
+                            lang.text("übersprungen", "skipped")
+                        ));
+                    }
+                }
             });
+            let mut unlock = None;
+            for (i, path) in sim.cleanup.archives.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        self.palette.success,
+                        lang.text("Hier geschützt", "Protected here"),
+                    );
+                    if ui
+                        .small_button(lang.text("Schutz aufheben", "Unlock"))
+                        .clicked()
+                    {
+                        unlock = Some(i);
+                    }
+                    ui.add(egui::Label::new(path.display().to_string()).truncate())
+                        .on_hover_text(path.display().to_string());
+                });
+            }
+            if let Some(i) = unlock {
+                sim.cleanup.archives.remove(i);
+                sim.cleanup.dirty_folders = true;
+                sim.cleanup.clear_draft();
+            }
+            if let Some(path) = sim.cleanup.preferred.clone() {
+                ui.horizontal(|ui| {
+                    if ui.small_button("×").clicked() {
+                        sim.cleanup.preferred = None;
+                        sim.cleanup.dirty_folders = true;
+                        sim.cleanup.clear_draft();
+                    }
+                    ui.label(format!(
+                        "{} · {}",
+                        lang.text("Bevorzugtes Original", "Preferred original"),
+                        path.display()
+                    ));
+                });
+            }
         });
         let Some(found) = &sim.found else {
             return;
         };
+        if sim.exact && sim.tools.compare_folders(ui, store, root, found, lang) {
+            return;
+        }
         if found.groups.is_empty() {
+            if found.skipped > 0
+                || self.vm.last_scan_stopped()
+                || self.last_scan.as_ref().is_some_and(|s| s.errors > 0)
+            {
+                ui.label(lang.text(
+                    "Keine bestätigten Treffer im lesbaren Teil. Suche unvollständig.",
+                    "No confirmed matches in readable files. Incomplete results.",
+                ));
+                return;
+            }
             ui.label(lang.text(
                 "Keine passenden Fotos gefunden.",
                 "No matching photos found.",
@@ -565,6 +754,17 @@ impl DirectorySizeApp {
             return;
         }
         let count = found.groups.len();
+        if sim.tools.zoom.is_some() {
+            egui::CentralPanel::default().show(ui, |ui| {
+                sim.tools.show_zoom(
+                    ui,
+                    &found.groups[sim.group],
+                    lang,
+                    self.settings.size_unit_style,
+                )
+            });
+            return;
+        }
         sim.group = sim.group.min(count - 1);
         egui::Panel::left("photo-groups")
             .default_size(266.)
@@ -582,48 +782,87 @@ impl DirectorySizeApp {
                         return;
                     }
                 }
-                ui.heading(format!("{count} {}", lang.text("Gruppen", "groups")));
-                let old = sim.group;
+                sim.tools
+                    .review_controls(ui, lang, &mut sim.group, &sim.filter.matches);
+                let filtered = ui
+                    .add(
+                        TextEdit::singleline(&mut sim.filter.query).hint_text(lang.text(
+                            "Gruppe nach Name oder Pfad suchen",
+                            "Find group by name or path",
+                        )),
+                    )
+                    .changed();
+                if filtered {
+                    sim.filter.refresh(found, &mut sim.group);
+                    sim.cleanup.clear_draft();
+                }
+                let ids = &sim.filter.matches;
+                let Some(old) = ids.binary_search(&sim.group).ok() else {
+                    return;
+                };
+                let mut pos = old;
+                let keys = !ui.ctx().egui_wants_keyboard_input();
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(sim.group > 0, egui::Button::new("←"))
-                        .clicked()
+                    if ui.add_enabled(pos > 0, egui::Button::new("←")).clicked()
+                        || keys && ui.input(|i| i.key_pressed(egui::Key::ArrowLeft))
                     {
-                        sim.group -= 1;
+                        pos = pos.saturating_sub(1);
                     }
-                    let mut n = sim.group + 1;
-                    ui.add(egui::DragValue::new(&mut n).range(1..=count))
-                        .on_hover_text(lang.text("Gruppennummer eingeben", "Enter group number"));
-                    sim.group = n - 1;
+                    let mut n = pos + 1;
+                    ui.add(egui::DragValue::new(&mut n).range(1..=ids.len()))
+                        .on_hover_text(lang.text("Treffernummer eingeben", "Enter result number"));
+                    ui.label(format!("/ {}", ids.len()));
+                    pos = n - 1;
                     if ui
-                        .add_enabled(sim.group + 1 < count, egui::Button::new("→"))
+                        .add_enabled(pos + 1 < ids.len(), egui::Button::new("→"))
                         .clicked()
+                        || keys && ui.input(|i| i.key_pressed(egui::Key::ArrowRight))
                     {
-                        sim.group += 1;
+                        pos = (pos + 1).min(ids.len() - 1);
                     }
                 });
-                let row_h = 22.;
+                sim.group = ids[pos];
+                let row_h = cleanup::ROW_HEIGHT;
                 let mut area = ScrollArea::vertical().id_salt("photo-group-index");
-                if sim.group != old {
-                    area = area.vertical_scroll_offset(
-                        sim.group as f32 * (row_h + ui.spacing().item_spacing.y),
-                    );
+                if pos != old || filtered {
+                    area = area
+                        .vertical_scroll_offset(pos as f32 * (row_h + ui.spacing().item_spacing.y));
                 }
-                area.show_rows(ui, row_h, count, |ui, range| {
-                    for i in range {
+                area.show_rows(ui, row_h, ids.len(), |ui, range| {
+                    for row in range {
+                        let i = ids[row];
                         let g = &found.groups[i];
+                        let reference = &g.photos[0];
+                        let name = reference
+                            .photo
+                            .path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy();
+                        let details = if sim.exact {
+                            fmt(sim.cleanup.group_bytes(g))
+                        } else {
+                            let min = g
+                                .photos
+                                .iter()
+                                .skip(1)
+                                .map(|h| similar::similarity_percent(reference.hash, h.hash))
+                                .fold(100_f32, f32::min);
+                            if min == 100.0 {
+                                lang.text("gleiches Bildmuster", "same pattern").to_owned()
+                            } else {
+                                format!("≥ {min:.1} %")
+                            }
+                        };
                         let label = format!(
                             "{} · {} {} · {}",
                             i + 1,
                             g.photos.len(),
                             lang.text("Fotos", "photos"),
-                            fmt(g.reclaimable())
+                            details
                         );
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), row_h],
-                                egui::Button::selectable(sim.group == i, label),
-                            )
+                        if cleanup::index_row(ui, sim.group == i, &name, &label)
+                            .on_hover_text(reference.photo.path.display().to_string())
                             .clicked()
                         {
                             sim.group = i;
@@ -631,7 +870,15 @@ impl DirectorySizeApp {
                     }
                 });
             });
-        let unit = self.settings.size_unit_style;
+        if !sim.exact || !sim.cleanup.by_folder {
+            sim.tools.position(sim.group);
+        }
+        if (!sim.exact || !sim.cleanup.by_folder) && sim.filter.matches.is_empty() {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.label(lang.text("Keine passende Gruppe.", "No matching group."));
+            });
+            return;
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             let sim = &mut self.analysis.similar;
             if sim.exact {
@@ -639,9 +886,9 @@ impl DirectorySizeApp {
                     ui,
                     sim.found.as_ref().unwrap(),
                     sim.group,
-                    self.settings.hide_managed_cleanup,
-                    lang,
-                    &|b| format_size_locale(b, unit, lang),
+                    sim.scope.as_deref().unwrap(),
+                    &self.basket,
+                    &self.settings,
                 );
                 if sim.cleanup.by_folder || sim.cleanup.review.is_some() {
                     return;
@@ -658,22 +905,14 @@ impl DirectorySizeApp {
         };
         let photos = &group.photos;
         let mut reveal = None;
-        let mut advance = false;
         let pal_text = self.palette.text_secondary;
+        let mut change = None;
+        let remaining = if sim.exact {
+            0
+        } else {
+            unmarked(group, &self.basket)
+        };
         if !sim.exact {
-            let drop: Vec<_> = photos
-                .iter()
-                .enumerate()
-                .filter(|(i, h)| {
-                    !sim.keep.get(&h.photo.id).copied().unwrap_or(*i == 0)
-                        && (!self.settings.hide_managed_cleanup
-                            || dirsize_core::explain::managed_folder(&h.photo.path).is_none())
-                })
-                .collect();
-            let kept = photos
-                .iter()
-                .enumerate()
-                .any(|(i, h)| sim.keep.get(&h.photo.id).copied().unwrap_or(i == 0));
             ui.horizontal_wrapped(|ui| {
                 ui.heading(format!(
                     "{} {} · {} {}",
@@ -682,54 +921,61 @@ impl DirectorySizeApp {
                     photos.len(),
                     lang.text("Fotos", "photos")
                 ));
-                let potential = drop.iter().map(|(_, h)| h.photo.reclaimable_bytes).sum();
-                ui.strong(format!(
-                    "≈ {} {}",
-                    format_size_locale(potential, self.settings.size_unit_style, lang),
-                    lang.text(
-                        "freigebbar nach Leeren des Papierkorbs",
-                        "reclaimable after emptying trash"
-                    )
+                ui.label(lang.text(
+                    "Ein Bild muss bleiben. ← → wechselt die Gruppe.",
+                    "Keep at least one photo. ← → changes group.",
                 ));
                 if ui
                     .add_enabled(
-                        kept && !drop.is_empty(),
+                        !self.basket.is_empty(),
                         egui::Button::new(format!(
-                            "{} ({})",
-                            lang.text("Übrige in den Löschkorb", "Add others to basket"),
-                            drop.len()
+                            "{} ({}) · {}",
+                            lang.text("Löschkorb prüfen", "Review basket"),
+                            self.basket.len(),
+                            format_size_locale(
+                                self.basket.total_bytes(),
+                                self.settings.size_unit_style,
+                                lang
+                            )
                         )),
                     )
                     .clicked()
                 {
-                    for (_, h) in &drop {
-                        let mut e =
-                            basket::BasketEntry::new(h.photo.path.clone(), h.photo.bytes, false);
-                        e.node = Some(h.photo.id);
-                        self.basket.add(e);
-                    }
-                    advance = true;
-                    self.basket.sort_by_size();
-                    self.basket_sync_key = None;
-                    self.status_toast = Some((
-                        format!("{}: +{}", lang.strings().tab_basket, drop.len()),
-                        false,
-                    ));
+                    self.basket_open = true;
+                    sim.open = false;
                 }
             });
         }
-        let cols = ((ui.available_width() / 230.) as usize)
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(lang.text("Groß vergleichen", "Compare enlarged"))
+                .clicked()
+            {
+                sim.tools.zoom = Some(Default::default());
+            }
+            if ui
+                .add(
+                    egui::Slider::new(&mut sim.tools.tile, 150.0..=500.0)
+                        .text(lang.text("Vorschau", "Preview")),
+                )
+                .changed()
+            {
+                sim.tools.dirty = true;
+            }
+        });
+        let cols = ((ui.available_width() / sim.tools.tile) as usize)
             .clamp(1, 6)
             .min(photos.len());
         let w =
             (ui.available_width() - ui.spacing().item_spacing.x * (cols - 1) as f32) / cols as f32;
         let image_size = Vec2::new((w - 10.).max(60.), (w * 0.68).clamp(130., 310.));
-        let height = image_size.y + 145.;
+        let height = image_size.y + 174.;
         ScrollArea::vertical()
             .id_salt(("photo-grid", sim.group))
             .show_rows(ui, height, photos.len().div_ceil(cols), |ui, rows| {
                 let range = rows.start * cols..(rows.end * cols).min(photos.len());
-                sim.thumbs.visible(ui, sim.group, photos, range);
+                sim.thumbs
+                    .visible(ui, sim.group, range, |i| photos[i].photo.path.clone());
                 for row in rows {
                     ui.horizontal_top(|ui| {
                         for i in row * cols..((row + 1) * cols).min(photos.len()) {
@@ -793,7 +1039,10 @@ impl DirectorySizeApp {
                                         ui.label(format!(
                                             "{:.1} % · {}",
                                             similar::similarity_percent(photos[0].hash, h.hash),
-                                            lang.text("zur Referenz", "to reference")
+                                            lang.text(
+                                                "Bildmuster zur Referenz",
+                                                "pattern match to reference"
+                                            )
                                         ));
                                     }
                                     let size = format_size_locale(
@@ -825,14 +1074,47 @@ impl DirectorySizeApp {
                                         {
                                             sim.cleanup.choose_original(group, &h.photo);
                                         }
+                                        if chosen == h.photo.id {
+                                            ui.weak(sim.cleanup.reason(&h.photo, lang));
+                                        } else if sim.cleanup.locked(&h.photo) {
+                                            ui.colored_label(
+                                                self.palette.success,
+                                                lang.text("Geschützt", "Protected"),
+                                            );
+                                        } else {
+                                            sim.cleanup.group_checkbox(ui, &h.photo.path, lang);
+                                        }
                                     } else {
-                                        let mut keep =
-                                            sim.keep.get(&h.photo.id).copied().unwrap_or(i == 0);
+                                        let mark = self.basket.mark(&h.photo.path);
+                                        let label = match mark {
+                                            basket::BasketMark::Exact => lang
+                                                .text("Aus Löschkorb nehmen", "Remove from basket"),
+                                            basket::BasketMark::Covered => {
+                                                lang.text("Ordner im Löschkorb", "Folder in basket")
+                                            }
+                                            _ if sim.cleanup.locked(&h.photo) => {
+                                                lang.text("Geschützt", "Protected")
+                                            }
+                                            _ if remaining < 2 => {
+                                                lang.text("Bleibt erhalten", "Will be kept")
+                                            }
+                                            _ => lang.text("In den Löschkorb", "Add to basket"),
+                                        };
+                                        let can_toggle = mark == basket::BasketMark::Exact
+                                            || (mark == basket::BasketMark::None
+                                                && remaining > 1
+                                                && !sim.cleanup.locked(&h.photo));
                                         if ui
-                                            .checkbox(&mut keep, lang.text("Behalten", "Keep"))
-                                            .changed()
+                                            .add_enabled(
+                                                can_toggle,
+                                                egui::Button::selectable(
+                                                    mark != basket::BasketMark::None,
+                                                    label,
+                                                ),
+                                            )
+                                            .clicked()
                                         {
-                                            sim.keep.insert(h.photo.id, keep);
+                                            change = Some(i);
                                         }
                                     }
                                 },
@@ -841,17 +1123,45 @@ impl DirectorySizeApp {
                     });
                 }
             });
-        if advance
-            && sim
-                .found
-                .as_ref()
-                .is_some_and(|f| sim.group + 1 < f.groups.len())
-        {
-            sim.group += 1;
+        if let Some(i) = change {
+            if toggle_visual(group, i, &sim.cleanup, &mut self.basket) {
+                self.basket.sort_by_size();
+                self.basket_sync_key = None;
+            }
         }
         if let Some(id) = reveal.and_then(|path| self.vm.store()?.find_node_by_path(&path)) {
             sim.open = false;
             self.reveal_from_top_files(id);
+        }
+    }
+}
+
+fn unmarked(group: &similar::Group, basket: &basket::Basket) -> usize {
+    group
+        .photos
+        .iter()
+        .filter(|h| basket.mark(&h.photo.path) == basket::BasketMark::None)
+        .count()
+}
+
+fn toggle_visual(
+    group: &similar::Group,
+    i: usize,
+    selection: &Selection,
+    basket: &mut basket::Basket,
+) -> bool {
+    let photo = &group.photos[i].photo;
+    match basket.mark(&photo.path) {
+        basket::BasketMark::Exact => basket.remove(&photo.path),
+        basket::BasketMark::Covered => false,
+        basket::BasketMark::None => {
+            if selection.locked(photo) || unmarked(group, basket) < 2 {
+                return false;
+            }
+            let mut entry =
+                basket::BasketEntry::new(photo.path.clone(), photo.reclaimable_bytes, false);
+            entry.node = Some(photo.id);
+            basket.add(entry)
         }
     }
 }

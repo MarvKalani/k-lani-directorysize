@@ -33,10 +33,11 @@ GenericName=Disk Usage Analyzer
 GenericName[de]=Speicherplatz-Analyse
 Comment=Fast, modular open-source disk usage analyzer in Rust
 Comment[de]=Schnelle, modulare Open-Source-Speicheranalyse in Rust
-Exec=$BIN_DIR/k-dirsize %f
+Exec="$BIN_DIR/k-dirsize" %f
 Icon=$ICON_DIR/k-dirsize.svg
 Terminal=false
-Categories=System;Utility;Filesystem;
+Categories=System;Filesystem;
+MimeType=inode/directory;
 Keywords=disk;space;treesize;baobab;storage;dirsize;k-dirsize;
 StartupWMClass=k-dirsize
 EOF

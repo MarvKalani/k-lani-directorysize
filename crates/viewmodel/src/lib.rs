@@ -701,7 +701,11 @@ impl ViewModel {
 
         let tree_start = Instant::now();
         let store = self.store.as_mut().ok_or("kein Baum geladen")?;
-        let delta = store.delete_subtree(id).map_err(|e| e.to_string())?;
+        let delta = match mode {
+            DeleteMode::Permanent => store.delete_subtree(id),
+            DeleteMode::Trash => store.forget_subtree(id),
+        }
+        .map_err(|e| e.to_string())?;
         let tree_elapsed = tree_start.elapsed();
 
         if self.audit_log_enabled {
@@ -790,7 +794,7 @@ impl ViewModel {
 
                 let tree_start = Instant::now();
                 let store = self.store.as_mut().ok_or("kein Baum geladen")?;
-                let delta = store.delete_subtree(id).map_err(|e| e.to_string())?;
+                let delta = store.forget_subtree(id).map_err(|e| e.to_string())?;
                 let target_dir_node = store
                     .find_node_by_path(&target_dir)
                     .filter(|&nid| store.get(nid).map(|n| n.is_dir()).unwrap_or(false));

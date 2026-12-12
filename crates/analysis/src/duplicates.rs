@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::SystemTime;
 
+mod clone_file;
+pub mod hardlinks;
+pub mod integrity;
+pub mod protection;
+
 const BLOCK: usize = 64 * 1024;
 
 #[derive(Default)]
@@ -33,6 +38,15 @@ pub struct Candidates {
 }
 
 impl Candidates {
+    /// Avoid reading excluded files when grouping eligible hard-link candidates.
+    pub fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.sizes.retain(|_, paths| {
+            paths.retain(|p| keep(p));
+            paths.len() > 1
+        });
+        self.count = self.sizes.values().map(Vec::len).sum();
+    }
+
     pub(super) fn from_paths(files: impl Iterator<Item = (u64, PathBuf)>) -> Self {
         let mut sizes: BTreeMap<u64, Vec<PathBuf>> = BTreeMap::new();
         for (size, path) in files {
@@ -93,6 +107,9 @@ struct CheckedFile {
 
 impl CheckedFile {
     fn open(path: &Path) -> io::Result<Self> {
+        Self::open_for_mode(path, false)
+    }
+    fn open_for_mode(path: &Path, _edit_mode: bool) -> io::Result<Self> {
         if !ordinary(&fs::symlink_metadata(path)?) {
             return Err(io::Error::other(
                 "Keine reguläre Datei / Not a regular file",
@@ -108,6 +125,12 @@ impl CheckedFile {
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
+            if _edit_mode {
+                use windows_sys::Win32::Storage::FileSystem::{
+                    FILE_GENERIC_READ, FILE_WRITE_ATTRIBUTES,
+                };
+                opts.access_mode(FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES);
+            }
             // Keep concurrent writers out during verification, permit rename to trash.
             opts.share_mode(1 | 4).custom_flags(0x0020_0000);
         }
@@ -166,10 +189,15 @@ enum Match {
     Different,
     Equal(CheckedFile, CheckedFile),
 }
-fn compare(
+fn compare(a: &Path, b: &Path, checkpoint: impl FnMut() -> io::Result<()>) -> io::Result<Match> {
+    compare_recording(a, b, checkpoint, None)
+}
+
+fn compare_recording(
     a: &Path,
     b: &Path,
     mut checkpoint: impl FnMut() -> io::Result<()>,
+    mut hash: Option<&mut dirsize_core::update::Sha512>,
 ) -> io::Result<Match> {
     let mut first = CheckedFile::open(a)?;
     let mut second = CheckedFile::open(b)?;
@@ -188,6 +216,9 @@ fn compare(
         second.file.read_exact(&mut y[..n])?;
         if x[..n] != y[..n] {
             return Ok(Match::Different);
+        }
+        if let Some(state) = hash.as_mut() {
+            state.update(&x[..n]);
         }
         left -= n as u64;
     }
@@ -280,6 +311,7 @@ pub enum Action {
     #[default]
     Trash,
     Hardlink,
+    Clone,
 }
 
 pub fn dedupe(original: &Path, copy: &Path, action: Action, apply: bool) -> io::Result<()> {
@@ -310,15 +342,9 @@ pub fn dedupe_observed(
             Ok(report)
         }
     }
-    execute_observed(original, copy, action, apply, &LoggedTrash, checkpoint)?;
-    if apply && action == Action::Hardlink {
-        let _ = ActionLog::append(&ActionLogEntry::now(
-            ActionKind::Hardlink,
-            0,
-            1,
-            std::path::absolute(original)?,
-            Some(std::path::absolute(copy)?),
-        ));
+    if let Some(record) = execute_observed(original, copy, action, apply, &LoggedTrash, checkpoint)?
+    {
+        record.save().map_err(|e|io::Error::other(format!("Hardlink erstellt, Prüfsumme nicht gespeichert / Link created, checksum not saved: {e}")))?;
     }
     Ok(())
 }
@@ -331,7 +357,7 @@ fn execute(
     apply: bool,
     trash: &dyn DeleteProvider,
 ) -> io::Result<()> {
-    execute_observed(original, copy, action, apply, trash, || Ok(()))
+    execute_observed(original, copy, action, apply, trash, || Ok(())).map(|_| ())
 }
 
 fn execute_observed(
@@ -341,51 +367,114 @@ fn execute_observed(
     apply: bool,
     trash: &dyn DeleteProvider,
     mut checkpoint: impl FnMut() -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<Option<integrity::Record>> {
     let original = std::path::absolute(original)?;
     let copy = std::path::absolute(copy)?;
-    let (source, duplicate) = match compare(&original, &copy, &mut checkpoint)? {
-        Match::Equal(a, b) => (a, b),
-        Match::SameFile => {
-            return Err(io::Error::other(
-                "Bereits dieselbe Datei / Already the same file",
-            ))
-        }
-        Match::Different => return Err(io::Error::other("Inhalt verschieden / Contents differ")),
-    };
-    if !apply {
-        return Ok(());
+    if hardlinks::in_backup(&copy) || hardlinks::in_backup(&original) {
+        return Err(io::Error::other("Sicherung geschützt / Protected backup"));
     }
-    let parent = copy
-        .parent()
-        .ok_or_else(|| io::Error::other("Missing parent"))?;
-    // Prepare the link on the destination volume before touching the selected copy.
-    let link = if action == Action::Hardlink {
-        let dir = dirsize_core::temp_dir::TempDir::new_in(parent)?;
-        let alias = dir.path().join("link");
-        fs::hard_link(&original, &alias)?;
-        if CheckedFile::open(&alias)?.identity != source.identity {
-            return Err(io::Error::other("Original changed"));
-        }
-        Some((dir, alias))
+    if action != Action::Trash {
+        protection::check_exclusions(&original, &copy)?;
+    }
+    let reviewed = if action != Action::Trash {
+        Some((
+            dirsize_core::snapshot::file_info(&original)?,
+            dirsize_core::snapshot::file_info(&copy)?,
+        ))
     } else {
         None
     };
     checkpoint()?;
+    let mut digest =
+        (apply && action == Action::Hardlink).then(dirsize_core::update::Sha512::default);
+    let (source, duplicate) =
+        match compare_recording(&original, &copy, &mut checkpoint, digest.as_mut())? {
+            Match::Equal(a, b) => (a, b),
+            Match::SameFile => {
+                return Err(io::Error::other(
+                    "Bereits dieselbe Datei / Already the same file",
+                ))
+            }
+            Match::Different => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Inhalt verschieden / Contents differ",
+                ))
+            }
+        };
+    if action != Action::Trash {
+        hardlinks::compatible(&original, &source.file, &copy, &duplicate.file)?;
+        if let Some((a, b)) = &reviewed {
+            if &dirsize_core::snapshot::file_info(&original)? != a
+                || &dirsize_core::snapshot::file_info(&copy)? != b
+            {
+                return Err(hardlinks::changed());
+            }
+        }
+    }
+    if !apply {
+        return Ok(None);
+    }
+    let parent = copy
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing parent"))?;
+    let record = if let Some(digest) = digest {
+        let info = dirsize_core::snapshot::file_info(&original)?;
+        source.verify(&original)?;
+        Some(integrity::Record::new(
+            &original,
+            Some(&copy),
+            &info,
+            digest.finish(),
+        ))
+    } else {
+        None
+    };
+    // Prepare the link on the destination volume before touching the selected copy.
+    let link = if action != Action::Trash {
+        let dir = dirsize_core::temp_dir::TempDir::new_in(parent)?;
+        let alias = dir.path().join("link");
+        if action == Action::Clone {
+            clone_file::stage(&source, &copy, &alias, &mut checkpoint)?;
+        } else {
+            fs::hard_link(&original, &alias)?;
+            if CheckedFile::open(&alias)?.identity != source.identity {
+                return Err(io::Error::other("Original changed"));
+            }
+        }
+        let info = dirsize_core::snapshot::file_info(&alias)?;
+        Some((dir, alias, info))
+    } else {
+        None
+    };
+    checkpoint()?;
+    if let Some((_, alias, info)) = &link {
+        if &dirsize_core::snapshot::file_info(alias)? != info {
+            return Err(hardlinks::changed());
+        }
+    }
+    if let Some((a, b)) = reviewed {
+        let now = dirsize_core::snapshot::file_info(&original)?;
+        if dirsize_core::snapshot::file_info(&copy)? != b
+            || !now.stamp.same_object(&a.stamp)
+            || now.links != a.links + u64::from(action == Action::Hardlink)
+            || (action == Action::Clone && now != a)
+        {
+            return Err(hardlinks::changed());
+        }
+        protection::check_exclusions(&original, &copy)?;
+    }
     source.verify(&original)?;
     duplicate.verify(&copy)?;
     trash
         .delete(&copy, DeleteMode::Trash)
         .map_err(|e| io::Error::other(e.to_string()))?;
-    if let Some((_dir, alias)) = link {
-        // hard_link fails if another process has recreated the name. Never overwrite it.
-        fs::hard_link(alias, &copy).map_err(|e| {
-            io::Error::other(format!(
-                "Kopie im Papierkorb / Copy in trash. Hardlink: {e}"
-            ))
-        })?;
+    if let Some((_dir, alias, _)) = link {
+        // Exclusive publication also avoids leaving a temporary hard link on Windows.
+        crate::publish_new(&alias, &copy)
+            .map_err(|e| io::Error::other(format!("Kopie im Papierkorb / Copy in trash. {e}")))?;
     }
-    Ok(())
+    Ok(record)
 }
 
 #[cfg(test)]
@@ -402,6 +491,31 @@ mod tests {
                 trash_destination: Some(self.0.clone()),
             })
         }
+    }
+
+    #[test]
+    fn clone_is_independent_or_declined_before_trash() {
+        let d = dirsize_core::temp_dir::TempDir::new().unwrap();
+        let a = d.path().join("source");
+        let b = d.path().join("target");
+        let trash = TestTrash(d.path().join("trash"));
+        let data = vec![42u8; 131077];
+        fs::write(&a, &data).unwrap();
+        fs::write(&b, &data).unwrap();
+        let before = dirsize_core::snapshot::file_info(&b).unwrap();
+        match execute(&a, &b, Action::Clone, true, &trash) {
+            Ok(()) => {
+                assert_eq!(fs::read(&trash.0).unwrap(), data);
+                assert_eq!(fs::read(&b).unwrap(), data);
+            }
+            Err(e) => {
+                assert!(e.to_string().contains("Clone failed"), "{e}");
+                assert!(!trash.0.exists());
+                assert_eq!(dirsize_core::snapshot::file_info(&b).unwrap(), before);
+            }
+        }
+        fs::write(&b, b"updated").unwrap();
+        assert_eq!(fs::read(&a).unwrap(), data);
     }
 
     #[test]

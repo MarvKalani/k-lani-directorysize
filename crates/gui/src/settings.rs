@@ -42,6 +42,7 @@ impl SizeUnitStyle {
 pub enum StartView {
     /// Ordner-Ansicht (Details)
     Folders,
+    Ring,
     /// Top-100 größte Dateien
     TopFiles,
     /// Dateitypen
@@ -54,6 +55,7 @@ impl StartView {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Folders => "folders",
+            Self::Ring => "ring",
             Self::TopFiles => "top-files",
             Self::FileTypes => "file-types",
             Self::Cleanup => "cleanup",
@@ -66,6 +68,7 @@ impl StartView {
             "top-files" | "top_files" | "top" => Some(Self::TopFiles),
             "file-types" | "file_types" | "extensions" => Some(Self::FileTypes),
             "cleanup" => Some(Self::Cleanup),
+            "ring" => Some(Self::Ring),
             _ => None,
         }
     }
@@ -180,6 +183,10 @@ pub struct AppSettings {
     pub start_view: StartView,
     /// Abgeschaltete eingebaute Aufräum-Regeln (Kennungen).
     pub hide_managed_cleanup: bool,
+    pub photo_sessions: Vec<String>,
+    pub hardlink_ignored: Vec<PathBuf>,
+    pub cleanup_ignored: Vec<PathBuf>,
+    pub cleanup_profiles: Vec<CleanupProfile>,
     pub cleanup_disabled: Vec<String>,
     /// Eigene Aufräum-Regeln.
     pub cleanup_rules: Vec<CustomRule>,
@@ -252,6 +259,10 @@ impl Default for AppSettings {
             hide_managed_cleanup: true,
             cleanup_disabled: dirsize_core::cleanup::disabled_rules_from_settings(""),
             cleanup_rules: Vec::new(),
+            photo_sessions: Vec::new(),
+            hardlink_ignored: Vec::new(),
+            cleanup_ignored: Vec::new(),
+            cleanup_profiles: Vec::new(),
             scan_excludes: Vec::new(),
             show_quick_access: true,
             live_refresh: true,
@@ -282,6 +293,9 @@ impl AppSettings {
         s.size_tree = !content
             .lines()
             .any(|line| line.trim_start().starts_with("show_col_logical="));
+        s.hardlink_ignored =
+            dirsize_analysis::duplicates::protection::exclusions(&content).unwrap_or_default();
+        s.cleanup_ignored = dirsize_core::cleanup::ignored_from_config(&content);
         s.cleanup_disabled = dirsize_core::cleanup::disabled_rules_from_settings(&content);
         for line in content.lines() {
             let line = line.trim();
@@ -389,6 +403,12 @@ impl AppSettings {
                         if !s.scan_excludes.iter().any(|o| o.value == e.value) {
                             s.scan_excludes.push(e);
                         }
+                    }
+                }
+                "photo_review" => s.photo_sessions.push(v.to_owned()),
+                "cleanup_profile" => {
+                    if let Some(profile) = CleanupProfile::decode(v) {
+                        s.cleanup_profiles.push(profile);
                     }
                 }
                 "cleanup_rule" => {
@@ -556,6 +576,27 @@ impl AppSettings {
             "cleanup_disabled={}\n",
             self.cleanup_disabled.join(",")
         ));
+        for state in &self.photo_sessions {
+            body.push_str(&format!("photo_review={}\n", state));
+        }
+        for path in &self.hardlink_ignored {
+            let path = path.to_str().ok_or("Unsupported exclusion path")?;
+            body.push_str(&format!(
+                "hardlink_ignore={}\n",
+                dirsize_core::json::Json::str(path).to_string_compact()
+            ));
+        }
+        for path in &self.cleanup_ignored {
+            if let Some(s) = path.to_str() {
+                body.push_str(&format!(
+                    "cleanup_ignore={}\n",
+                    dirsize_core::json::Json::str(s).to_string_compact()
+                ));
+            }
+        }
+        for profile in &self.cleanup_profiles {
+            body.push_str(&format!("cleanup_profile={}\n", profile.encode()));
+        }
         for r in &self.cleanup_rules {
             body.push_str(&format!("cleanup_rule={}\n", r.to_config_value()));
         }
@@ -672,5 +713,71 @@ pub fn format_date_locale(unix_secs: i64, lang: Lang) -> String {
     match lang {
         Lang::De => format!("{d:02}.{m:02}.{year:04}"),
         Lang::En => format!("{year:04}-{m:02}-{d:02}"),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CleanupProfile {
+    pub name: String,
+    pub days: u32,
+    pub disabled: Vec<String>,
+    pub hide_managed: bool,
+    pub custom: Vec<String>,
+}
+impl CleanupProfile {
+    fn encode(&self) -> String {
+        use dirsize_core::json::Json;
+        Json::obj(vec![
+            (
+                "custom",
+                Json::Arr(self.custom.iter().map(Json::str).collect()),
+            ),
+            ("name", Json::str(&self.name)),
+            ("days", Json::UInt(self.days.into())),
+            ("hide", Json::Bool(self.hide_managed)),
+            (
+                "disabled",
+                Json::Arr(self.disabled.iter().map(Json::str).collect()),
+            ),
+        ])
+        .to_string_compact()
+    }
+    fn decode(text: &str) -> Option<Self> {
+        let v = dirsize_core::json::parse(text).ok()?;
+        Some(Self {
+            custom: v
+                .get("custom")?
+                .as_array()?
+                .iter()
+                .map(|x| Some(x.as_str()?.to_owned()))
+                .collect::<Option<_>>()?,
+            name: v.get("name")?.as_str()?.to_owned(),
+            days: v.get("days")?.as_u64()?.try_into().ok()?,
+            disabled: v
+                .get("disabled")?
+                .as_array()?
+                .iter()
+                .map(|x| Some(x.as_str()?.to_owned()))
+                .collect::<Option<_>>()?,
+            hide_managed: v.get("hide")?.as_bool()?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod profiles_test {
+    use super::*;
+    #[test]
+    fn profile_roundtrip_has_no_selected_paths() {
+        let p = CleanupProfile {
+            name: "Dev \"A\"".into(),
+            days: 30,
+            disabled: vec!["trash".into()],
+            hide_managed: true,
+            custom: vec![],
+        };
+        assert_eq!(CleanupProfile::decode(&p.encode()), Some(p));
+        assert_eq!(StartView::parse("ring"), Some(StartView::Ring));
+        assert_eq!(StartView::parse("folders"), Some(StartView::Folders));
     }
 }

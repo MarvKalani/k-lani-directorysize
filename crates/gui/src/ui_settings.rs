@@ -40,10 +40,7 @@ impl DirectorySizeApp {
                     .color(pal.text_primary),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .button(RichText::new(tr.log_clear).color(pal.danger))
-                    .clicked()
-                {
+                if confirm_log_clear(ui, lang, pal) {
                     clear_log_now = true;
                 }
                 if ui.button(tr.log_open_dir).clicked() {
@@ -92,12 +89,14 @@ impl DirectorySizeApp {
 
         if toggle_log_changed {
             ActionLog::set_persistent(self.settings.audit_log_enabled);
+            self.invalidate_link_history();
             self.save_settings();
         }
         if clear_log_now {
             match ActionLog::clear() {
                 Ok(()) => {
                     self.log_entries.clear();
+                    self.invalidate_link_history();
                     self.log_dirty = false;
                     self.status_toast = Some((tr.toast_log_cleared.into(), false));
                 }
@@ -143,7 +142,27 @@ impl DirectorySizeApp {
                         ActionKind::Rename => (tr.log_rename, pal.text_secondary),
                         ActionKind::Mkdir => (tr.log_mkdir, pal.text_secondary),
                         ActionKind::Sync => (tr.log_sync, pal.accent),
+                        ActionKind::LinkReference => (
+                            lang.text("Referenz gespeichert", "Reference saved"),
+                            pal.accent,
+                        ),
+                        ActionKind::LinkChanged => (
+                            lang.text("Hardlink verändert", "Hard link changed"),
+                            pal.danger,
+                        ),
                         ActionKind::Hardlink => ("Hardlink", pal.accent),
+                        ActionKind::LinkProtect => (
+                            lang.text("Schreibschutz gesetzt", "Write protection enabled"),
+                            pal.accent,
+                        ),
+                        ActionKind::LinkUnprotect => (
+                            lang.text("Schreibschutz entfernt", "Write protection removed"),
+                            pal.accent,
+                        ),
+                        ActionKind::Detach => (
+                            lang.text("Hardlink getrennt", "Hard link detached"),
+                            pal.accent,
+                        ),
                     };
                     let can_undo = entry.can_undo();
 
@@ -983,6 +1002,7 @@ impl DirectorySizeApp {
                     ui.horizontal_wrapped(|ui| {
                         for (val, lbl) in [
                             (StartView::Folders, tr.tab_details),
+                            (StartView::Ring,"Ring"),
                             (StartView::TopFiles, tr.tab_top_files),
                             (StartView::FileTypes, tr.tab_extensions),
                             (StartView::Cleanup, tr.tab_cleanup),
@@ -1115,15 +1135,15 @@ impl DirectorySizeApp {
                             .changed()
                         {
                             ActionLog::set_persistent(self.settings.audit_log_enabled);
+                            self.invalidate_link_history();
                             changed = true;
                         }
-                        if ui
-                            .button(RichText::new(tr.log_clear).color(pal.danger))
-                            .clicked()
+                        if confirm_log_clear(ui, self.settings.lang, pal)
                         {
                             match ActionLog::clear() {
                                 Ok(()) => {
                                     self.log_entries.clear();
+                                    self.invalidate_link_history();
                                     self.log_dirty = false;
                                     self.status_toast =
                                         Some((tr.toast_log_cleared.into(), false));
@@ -1148,6 +1168,7 @@ impl DirectorySizeApp {
                         self.settings = AppSettings::default();
                         sort_changed = true;
                         ActionLog::set_persistent(self.settings.audit_log_enabled);
+                        self.invalidate_link_history();
                         let _ = self
                             .vm
                             .dispatch(Command::SetSizeMode(self.settings.percent_mode));
@@ -1236,4 +1257,20 @@ pub(super) fn settings_card(
             ui.add_space(6.0);
             add_contents(ui);
         });
+}
+
+fn confirm_log_clear(ui: &mut egui::Ui, lang: Lang, pal: theme::Palette) -> bool {
+    let mut confirmed = false;
+    ui.menu_button(RichText::new(lang.strings().log_clear).color(pal.danger),|ui|{
+        ui.set_max_width(360.);
+        ui.label(lang.text("Auch Hardlink-Referenzen, erkannte Abweichungen und Rückgängig-Einträge werden gelöscht.",
+            "This also clears hard-link references, detected changes and undo history."));
+        ui.label(lang.text("Schreibschutz bleibt aktiv. Ohne gespeicherte Rechte kann DirectorySize ihn nicht mehr aufheben.",
+            "Write protection stays active. Without the saved permissions DirectorySize can no longer remove it."));
+        if ui.button(lang.text("Protokoll endgültig löschen","Permanently clear log")).clicked(){
+            confirmed=true;
+            ui.close();
+        }
+    });
+    confirmed
 }

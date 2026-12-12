@@ -132,7 +132,7 @@ const KNOWN: &[Known] = &[
         "Recycle Bin of all users on this drive.",
         "Papierkorb leeren.",
         "Empty the Recycle Bin."),
-    k!(End("Windows/MEMORY.DMP"), CanGo,
+    k!(End("Windows/MEMORY.DMP"), Review,
         "Speicherabbild nach einem Systemabsturz (Bluescreen).",
         "Memory dump after a system crash (blue screen).",
         "Kann weg, wenn der Absturz nicht mehr untersucht werden soll.",
@@ -188,7 +188,7 @@ const KNOWN: &[Known] = &[
         "Packages downloaded by pacman, old versions too.",
         "`paccache -r` behält nur die letzten drei Versionen.",
         "`paccache -r` keeps only the last three versions."),
-    k!(Abs("/var/lib/systemd/coredump"), CanGo,
+    k!(Abs("/var/lib/systemd/coredump"), Review,
         "Speicherabbilder abgestürzter Programme.",
         "Memory dumps of crashed programs.",
         "Kann weg; `coredumpctl list` zeigt, wozu sie gehören.",
@@ -209,7 +209,7 @@ const KNOWN: &[Known] = &[
         "Xcode's iOS simulators.",
         "`xcrun simctl delete unavailable` entfernt veraltete Geräte; Laufzeiten unter Xcode › Settings › Components.",
         "`xcrun simctl delete unavailable` removes outdated devices; runtimes under Xcode › Settings › Components."),
-    k!(End("Library/Developer/Xcode/iOS DeviceSupport"), CanGo,
+    k!(End("Library/Developer/Xcode/iOS DeviceSupport"), Review,
         "Debug-Symbole je iOS-Version angeschlossener Geräte.",
         "Debug symbols for each iOS version of connected devices.",
         "Ordner alter iOS-Versionen können weg; Xcode lädt sie beim nächsten Anschließen neu.",
@@ -245,7 +245,7 @@ const KNOWN: &[Known] = &[
         "Nicht löschen.",
         "Do not delete."),
     // ---------------------------------------------------------------- AI models
-    k!(End(".cache/huggingface"), CanGo,
+    k!(End(".cache/huggingface"), Review,
         "Von Hugging Face geladene KI-Modelle und Datensätze.",
         "AI models and datasets downloaded from Hugging Face.",
         "`huggingface-cli delete-cache` wählt einzelne Modelle; was fehlt, wird bei Bedarf neu geladen.",
@@ -281,12 +281,12 @@ const KNOWN: &[Known] = &[
         "Android SDK: platforms, system images and build tools.",
         "Nicht gebrauchte Pakete im SDK Manager von Android Studio abwählen.",
         "Uncheck unused packages in Android Studio's SDK Manager."),
-    k!(End(".gradle/wrapper/dists"), CanGo,
+    k!(End(".gradle/wrapper/dists"), Review,
         "Heruntergeladene Gradle-Versionen.",
         "Downloaded Gradle versions.",
         "Alte Versionen können weg; Gradle lädt die benötigte neu.",
         "Old versions can go; Gradle downloads the one it needs again."),
-    k!(End(".m2/repository"), CanGo,
+    k!(End(".m2/repository"), Review,
         "Paketcache von Maven.",
         "Maven's package cache.",
         "Kann weg; der nächste Build lädt alles neu (das dauert).",
@@ -316,7 +316,7 @@ const KNOWN: &[Known] = &[
         "Conda's package cache.",
         "`conda clean --all` leert ihn.",
         "`conda clean --all` empties it."),
-    k!(End(".cache/pip"), CanGo,
+    k!(End(".cache/pip"), Review,
         "Download-Cache von pip.",
         "pip's download cache.",
         "`pip cache purge` leert ihn.",
@@ -469,6 +469,23 @@ pub fn managed_folder(path: &Path) -> Option<ManagedFolder> {
 
 /// Explanation for a path from the built-in table only (no scan tree needed).
 pub fn explain_path(path: &Path, de: bool) -> Option<Explanation> {
+    if cleanup::safety::protected_path(path) {
+        return Some(Explanation {
+            verdict: Verdict::Keep,
+            what: if de {
+                "Geschützter Bereich"
+            } else {
+                "Protected location"
+            }
+            .into(),
+            how: if de {
+                "Von automatischer Bereinigung ausgenommen."
+            } else {
+                "Excluded from automatic cleanup."
+            }
+            .into(),
+        });
+    }
     KNOWN
         .iter()
         .find(|k| matches(k.at, path))
@@ -505,7 +522,7 @@ pub fn explain(
     let ri = cleanup::classify(store, id, rules, home)?;
     let rule = &rules[ri];
     Some(Explanation {
-        verdict: Verdict::CanGo,
+        verdict: Verdict::Review,
         what: format!("{}: {}", rule.category.label(de), rule.label(de)),
         how: rule.warning(de).to_string(),
     })

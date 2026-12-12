@@ -77,6 +77,38 @@ report C:\ --min-mib 100 --output "D:\Berichte\gross-{timestamp}.html"
 
 Dateien mit zusätzlichen NTFS-Datenströmen oder einem macOS-Resource-Fork sind von der Bereinigung ausgenommen. Dateirechte und weitere Metadaten können sich auch bei gleichem Inhalt unterscheiden.
 
+## hardlinks
+
+`k-dirsize hardlinks ORDNER [--backend NAME]` listet bestehende Hardlinks im erfassten Baum. „3/10“ bedeutet drei gefundene Namen bei zehn Verweisen auf dem Volume. Die geschätzte Ersparnis bezieht sich nur auf die gefundenen Namen und vergleicht sie mit getrennten Kopien gleicher Belegung. Das ist keine Messung des tatsächlich freigewordenen Platzes.
+
+Bei einem direkten Schreibzugriff auf eine verknüpfte DLL ändern sich alle Pfade. Ersetzt ein Updater dagegen nur den Verzeichniseintrag durch eine neue Datei, bleiben die anderen Namen unverändert. Eine übereinstimmende Versionsnummer allein genügt nicht. Vor unabhängigen Updates den betroffenen Namen trennen.
+
+## verify-link
+
+`k-dirsize verify-link DATEI` vergleicht den heutigen Inhalt per SHA-512 mit der ersten bekannten Referenz derselben Datei. Beim Erstellen eines Hardlinks in DirectorySize entsteht die Referenz während des Bytevergleichs. Sie liegt im lokalen Aktionsprotokoll. Eine geänderte Datei, ein ausgetauschter Pfad, eine fehlende Referenz oder eine früher festgestellte Abweichung führen zu einem Rückgabewert ungleich null.
+
+Die erste erkannte Inhaltsabweichung bleibt im Protokoll vermerkt, auch wenn später die ursprünglichen Bytes wiederhergestellt werden. Eine geänderte Uhrzeit allein beweist keine Inhaltsänderung. Zwischen zwei Prüfungen unbemerkt geänderte und wiederhergestellte Inhalte lassen sich nicht nachweisen. Die Prüfung umfasst die Dateidaten, keine lückenlose Änderungshistorie oder Manipulationssicherung.
+
+## remember-link
+
+`k-dirsize remember-link DATEI --apply` legt für eine bereits verknüpfte Datei ohne bekannte Referenz den jetzigen SHA-512-Vergleichswert fest. Prüfen Sie die Herkunft vorher. Der Zustand lässt sich erst ab diesem Zeitpunkt vergleichen. Eine vorhandene Referenz wird nicht überschrieben.
+
+Das Löschen des Aktionsprotokolls entfernt auch die gespeicherten Referenzen und Warnungen. Bei der Einstellung „Nur diese Sitzung“ sind Referenzen nur innerhalb des laufenden Prozesses verfügbar. Nutzen Sie dafür den Hardlinker der Desktop-App. Die CLI kann dann keine Referenzen über mehrere Aufrufe hinweg vergleichen.
+
+## detach
+
+`k-dirsize detach DATEI [--apply]` zeigt Linkzahl und logische Größe einer eigenständigen Kopie. Erst mit `--apply` wird der gewählte Pfad nach einer vollständigen Kopie und einem Bytevergleich ersetzt. Die anderen Namen bleiben verknüpft. Bei Änderungen, nicht unterstützten Metadaten oder unzureichendem Platz kann die Operation scheitern. Die angegebene Größe kann besonders bei dünn belegten Dateien von der späteren Belegung abweichen.
+
+## backup-links
+
+`k-dirsize backup-links DATEI --to ORDNER [--to WEITERER_ORDNER] [--apply]` bereitet eine unabhängige Kopie je vorhandenem Zielverzeichnis vor. Erst mit `--apply` schreibt das Programm die Dateiinhalte und prüft sie nach dem Schreiben mit SHA-512. Die Unterordner heißen `DirectorySize-Backup-…` und enthalten die Datei und eine `SHA512SUMS`. Bestehende Sicherungen werden nicht überschrieben. Bei Abbruch können bereits erstellte Kopien weiterverwendet werden.
+
+Für Schutz gegen Laufwerksausfall physisch getrennte Geräte verwenden. Auch verschiedene Volumes können auf demselben Gerät liegen. Die Kopien sind einmalige Sicherungen des Dateiinhalts, ohne laufende Synchronisierung, automatische Reparatur, Parität oder vollständige Metadatenwiederherstellung. Zielzugriff und Berechtigungen prüfen.
+
+## verify-backup
+
+`k-dirsize verify-backup PFAD_ZUR_GESICHERTEN_DATEI` vergleicht die Datei mit der benachbarten `SHA512SUMS`. Fehler liefern einen von null verschiedenen Rückgabewert. Die Prüfsumme kann unbeabsichtigte Änderungen erkennen. Sie authentifiziert keine Sicherung, deren Prüfliste ebenfalls manipuliert wurde. Zur Wiederherstellung eine geprüfte Kopie zunächst unter einem neuen Namen speichern.
+
 ## snapshot
 
 `k-dirsize snapshot PFAD --output DATEI.json [--backend NAME]` speichert eine Messung mit UTC-Zeit, Laufwerksbelegung, logischer und belegter Größe sowie Dateizahl je Ordner.
@@ -116,11 +148,12 @@ Dateien mit zusätzlichen NTFS-Datenströmen oder einem macOS-Resource-Fork sind
 
 ## mcp
 
-`k-dirsize mcp [--root ORDNER] [--allow-trash] [--allow-empty-trash]` startet den MCP-Server über Standardein- und -ausgabe. Erfordert das Build-Feature `mcp`.
+`k-dirsize mcp [--root ORDNER] [--allow-cargo-trash] [--allow-trash] [--allow-empty-trash]` startet den MCP-Server über Standardein- und -ausgabe. Erfordert das Build-Feature `mcp`.
 
 - `--root ORDNER` begrenzt Zugriffe auf diesen Verzeichnisbaum. Mehrfach angeben, um mehrere Wurzeln zu erlauben. Ohne Angabe gelten die Zugriffsrechte des Prozesses.
+- `--allow-cargo-trash` benötigt mindestens eine explizite Wurzel und erlaubt nur das Verschieben inaktiver Rust-Compiler-Caches (mindestens 24 Stunden alt) oder ihrer ausgewählten Inhalte aus einem Aufräumplan in den Papierkorb. Nicht mit den anderen Schreibrechten kombinierbar.
 - `--allow-trash` gibt die Papierkorbfunktion für den Client frei. Standardmäßig ist der Server lesend.
-- `cleanup` erstellt kompakte Aufräumpläne. `--allow-trash` erlaubt das Verschieben erkannter Cargo-Buildordner, `--allow-empty-trash` zusätzlich oder separat das endgültige Entfernen geplanter Papierkorbeinträge. Beispiele in [MCP.md](MCP.md).
+- `cleanup` mit `kind=suggestions` zeigt Vorschläge schreibgeschützt. `kind=cargo_target` prüft gezielt Rust-Caches. Ganze `target`-Ordner gehören nie zum Plan. `--allow-trash` erlaubt auch allgemeinere Papierkorbaktionen, `--allow-empty-trash` zusätzlich oder separat das endgültige Entfernen geplanter Papierkorbeinträge. Beispiele in [MCP.md](MCP.md).
 
 ## Backends
 

@@ -18,6 +18,8 @@ fn help_aliases_work_before_all_subcommand_side_effects() {
         "report",
         "duplicates",
         "dedupe",
+        "verify-link",
+        "remember-link",
         "snapshot",
         "compare",
         "mcp",
@@ -35,6 +37,8 @@ fn help_aliases_work_before_all_subcommand_side_effects() {
     }
     assert!(run(&[
         "dedupe",
+        "verify-link",
+        "remember-link",
         "missing-original",
         "missing-copy",
         "--apply",

@@ -1447,6 +1447,58 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn reclaimable_follows_selected_names_including_out_of_scan_links() {
+        use std::{fs, os::unix::fs::MetadataExt};
+        let tmp = dirsize_core::temp_dir::TempDir::new().unwrap();
+        let base = tmp.path().join("tree");
+        let a = base.join("a");
+        let b = base.join("b");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let file = a.join("payload");
+        fs::write(&file, vec![42u8; 65536]).unwrap();
+        fs::hard_link(&file, a.join("second")).unwrap();
+        fs::hard_link(&file, b.join("third")).unwrap();
+        let blocks = |p: &std::path::Path| fs::metadata(p).unwrap().blocks() * 512;
+        let size = blocks(&file);
+        assert!(size > 0);
+        let mut store = scan_path(&base, &Default::default()).unwrap().store;
+        let left = store.find_node_by_path(&a).unwrap();
+        let right = store.find_node_by_path(&b).unwrap();
+        let estimate = |store: &TreeStore, ids: &[NodeId]| {
+            store.reclaimable_sizes(ids).into_iter().sum::<u64>()
+        };
+        assert_eq!(estimate(&store, &[left]), blocks(&a));
+        assert_eq!(estimate(&store, &[right]), blocks(&b));
+        assert_eq!(
+            estimate(&store, &[right, left]),
+            blocks(&a) + blocks(&b) + size
+        );
+        let local = scan_path(&a, &Default::default()).unwrap().store;
+        assert_eq!(local.root().allocated_size, blocks(&a) + size);
+        assert_eq!(estimate(&local, &[NodeId::ROOT]), blocks(&a));
+        store.replace_subtree(left, &local).unwrap();
+        assert_eq!(
+            estimate(&store, &[left, right]),
+            blocks(&a) + blocks(&b) + size
+        );
+        let mut moved = store.clone();
+        moved.forget_subtree(right).unwrap();
+        assert_eq!(estimate(&moved, &[left]), blocks(&a));
+        assert_eq!(
+            moved.delete_subtree(left).unwrap().freed_allocated,
+            blocks(&a)
+        );
+        store.delete_subtree(right).unwrap();
+        assert_eq!(estimate(&store, &[left]), blocks(&a) + size);
+        assert_eq!(
+            store.delete_subtree(left).unwrap().freed_allocated,
+            blocks(&a) + size
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn symlinked_root_directory_is_followed() {
         let base = std::env::temp_dir().join(format!("dirsize-symroot-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);

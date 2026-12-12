@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) struct CheckedDelete<'a> {
     expected: HashMap<PathBuf, Stamp>,
+    _cargo_guard: Option<std::fs::File>,
     progress: Option<&'a mut dyn DeleteProgress>,
     whole_tree: bool,
 }
@@ -41,6 +42,16 @@ impl<'a> CheckedDelete<'a> {
         if parent.join(path.file_name().ok_or_else(|| changed(&target))?) != root.join(rel) {
             return Err(changed(&target));
         }
+        // An idle cache may have become active since the user reviewed it.
+        use dirsize_core::cleanup::safety;
+        let cargo_guard = if safety::cache_target(&path).is_some() {
+            Some(
+                safety::cache_lock(&path, &safety::Activity::current())
+                    .ok_or_else(|| changed(&path))?,
+            )
+        } else {
+            None
+        };
         let mut expected = HashMap::new();
         let volume = snapshot::stamp(&path).map_err(|_| changed(&path))?.volume;
         let mut stack = vec![(id, path)];
@@ -89,6 +100,7 @@ impl<'a> CheckedDelete<'a> {
             expected.insert(path, st);
         }
         Ok(Self {
+            _cargo_guard: cargo_guard,
             expected,
             progress,
             whole_tree,
