@@ -4,6 +4,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+## [0.1.2612121] – Sicherheitsupdate für Datei- und Ordneraktionen
+
 ### Datensicherheit
 
 **Bitte aktualisieren.** In v0.1.2612103 konnte eine Aktion aus der Aufräumliste die Datei an derselben Position in der Top-Liste betreffen. Im Commander konnten die oberen Löschschaltflächen bei aktivem rechten Panel die linke Auswahl verwenden.
