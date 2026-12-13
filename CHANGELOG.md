@@ -4,6 +4,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+## [0.1.2612131] – Einfache Ansicht, Speicherprofile und Hardlinks
+
 - Kombinierbare Speicherprofile für Entwicklung, KI-Modelle, Fotos, Video, Dokumente und Downloads, virtuelle Datenträger und Protokolle. Die einfache Ansicht nutzt die vorhandenen Scandaten und berücksichtigt Ausnahmen. Einzelne Profile lassen sich dauerhaft ignorieren.
 - Eine optionale lokale Tiefenanalyse untersucht ausgewählte Bereiche ohne Löschaktion. Sie trennt Belegung, risikoarme Rust-Caches, exakte Duplikate und Hinweise auf Logwachstum. Die Terminalvariante ist über `k-dirsize profiles` erreichbar.
 - Auf Wunsch lassen sich tägliche Summen je Scanbereich merken und Änderungen über bis zu 30 Tage vergleichen.
