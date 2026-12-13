@@ -2,6 +2,20 @@
 
 `k-dirsize mcp` speaks the [Model Context Protocol](https://modelcontextprotocol.io) over stdio. An AI agent can ask *"why is my disk full?"* and gets structured answers in about a second instead of parsing `du` output. The scanned tree stays in memory, so follow-up questions about subfolders need no rescan.
 
+## Direct advice in the desktop app
+
+Open **Cleanup → Ask AI directly**. Choose the provider, enter an available model ID and optionally ask a question. The system curl executable is required. The model service and any associated charges are managed by the user.
+
+| Provider | Endpoint | Access |
+| --- | --- | --- |
+| [Ollama](https://docs.ollama.com/api/chat) | http://127.0.0.1:11434/api/chat | Start the local service and choose a local model. |
+| [OpenAI](https://platform.openai.com/docs/api-reference/chat/create) | https://api.openai.com/v1/chat/completions | Set OPENAI_API_KEY in the GUI process environment. |
+| [Anthropic](https://platform.claude.com/docs/en/api/messages/create) | https://api.anthropic.com/v1/messages | Set ANTHROPIC_API_KEY in the GUI process environment. |
+
+The preview shows the provider, model and message. A request contains the question and at most 20 visible suggestions in the current folder with rule, risk and whole MB. Relative paths require opting in. Review free text for sensitive information. The app does not read photo contents or other file contents into the request. **Send once** approves only the displayed request. The service may charge for or retain the data. A local service can forward requests if configured to do so.
+
+The direct assistant shows text only. It has no filesystem tools and no access to the MCP grants below. API keys are not saved to settings or passed as command-line arguments. Keep them out of the question.
+
 ## Delegate a cleanup from the desktop
 
 Open **Cleanup → Connect an AI assistant (MCP)**. Check the directory, copy the server configuration into a trusted MCP client, reconnect and paste the request. The companion CLI must be alongside the GUI for this shortcut. Copying does not start a client, upload a scan or authorize a remote service. The client decides what it sends to its model provider. File names, paths, activity history and disk information can be sensitive.

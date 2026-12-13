@@ -188,7 +188,7 @@ fn looks_like_program(data: &[u8]) -> bool {
 }
 
 /// The system curl, by absolute path only.
-fn curl_path() -> Option<PathBuf> {
+pub(super) fn curl_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let root = std::env::var_os("SystemRoot")?;

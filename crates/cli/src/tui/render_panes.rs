@@ -405,6 +405,14 @@ pub(super) fn draw_full_width_pane(
     } else {
         format!("{lead}k-dirsize {tab_label} | {}", pane.root_path.display())
     };
+    let hdr = if pane.tab == Tab::TopFiles {
+        format!(
+            "Top · / Filter · X Export · {} | {hdr}",
+            dirsize_core::sanitize_terminal_text(&pane.top_filter)
+        )
+    } else {
+        hdr
+    };
     let title_style = if is_active {
         "\x1b[48;2;24;32;48m\x1b[38;2;56;189;248m\x1b[1m"
     } else {
@@ -804,6 +812,13 @@ pub(super) fn draw_bottom_chrome(
             (PendingAfterTarget::NewFile(par), Lang::En) => {
                 format!("New file in {}/ (opens editor): ", par.display())
             }
+            (PendingAfterTarget::TopFilter, Lang::De) => {
+                "Typ MiB Tage (z.B. *.jpg 10 30, * = alle): ".into()
+            }
+            (PendingAfterTarget::TopFilter, Lang::En) => {
+                "Type MiB days (e.g. *.jpg 10 30, * = all): ".into()
+            }
+            (PendingAfterTarget::TopExport, _) => "Export · CSV / HTML / XLSX / PDF → ".into(),
             (PendingAfterTarget::Filter, Lang::De) => {
                 "Live-Filter (leer = zurücksetzen): ".to_string()
             }

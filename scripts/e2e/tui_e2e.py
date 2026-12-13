@@ -185,6 +185,21 @@ def main():
     t = Tui(L)
     fr = t.frame()
     check("starts and lists the scanned folders", all(n in fr for n in ("photos", "music", "docs", "bundle.tar.gz")), fr[-300:])
+    # Filter before taking the top 100, then export exactly what is visible.
+    t.send("t", "/")
+    t.type("*.jpg")
+    t.send("Enter")
+    fr = t.frame()
+    check("Top filter limits the displayed list", "p5.jpg" in fr and "song.mp3" not in fr, fr[-300:])
+    export = f"{BASE}/top.csv"
+    t.send("X")
+    t.type(export)
+    t.send("Enter")
+    text = open(export, encoding="utf-8-sig").read() if os.path.isfile(export) else ""
+    check("Top CSV contains only matching files", text.count(".jpg") == 5 and "song.mp3" not in text, text[:200])
+    t.send("Esc")
+    check("Esc clears the Top filter", "song.mp3" in t.frame(), tail(t))
+    t.send("t", "t", "t")
     # F7 mkdir
     t.mark(); t.send("F7"); t.type("newdir"); t.send("Enter")
     check("F7 mkdir creates folder", os.path.isdir(f"{L}/newdir"), tail(t))

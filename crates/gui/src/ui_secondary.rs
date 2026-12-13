@@ -526,6 +526,9 @@ impl DirectorySizeApp {
         self.sec_pane_rect = Some(ui.available_rect_before_wrap());
 
         pane_frame(pal).show(ui, |ui| {
+            if self.pane_tab_bar(ui, true) {
+                return;
+            }
             if self.panels[1].open {
                 self.show_search_panel(ui, true);
                 return;

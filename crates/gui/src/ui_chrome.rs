@@ -1321,6 +1321,9 @@ impl DirectorySizeApp {
                             );
                             left_ui.set_clip_rect(first.intersect(ui.clip_rect()));
                             ui_secondary::pane_frame(self.palette).show(&mut left_ui, |ui| {
+                                if self.pane_tab_bar(ui, false) {
+                                    return;
+                                }
                                 if !self.panels[0].open {
                                     self.show_commander_toolbar(ui, false);
                                 }

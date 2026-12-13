@@ -868,6 +868,11 @@ impl Server {
                     - i128::from(before.as_ref()?.free_bytes),
             )
         });
+        let _ = dirsize_core::cleanup::history::record(
+            rows.iter().map(|r| r.count).sum(),
+            rows.iter().map(|r| r.bytes).sum(),
+            free_delta,
+        );
         Ok(Report { rows, free_delta })
     }
 
@@ -876,7 +881,13 @@ impl Server {
         use dirsize_core::cleanup;
         let path = arg_path(args, "path")?;
         self.check_allowed(&path)?;
-        if !path.is_dir() || is_sensitive_user_path(&path) && home_dir().as_deref() != Some(&path) {
+        // arg_path is canonical, while HOME on macOS may start with /var instead of /private/var.
+        let home = home_dir().and_then(|p| p.canonicalize().ok());
+        if !path.is_dir()
+            || home
+                .as_ref()
+                .is_some_and(|h| path != *h && sensitive_location(&path, h))
+        {
             return Err("expected a non-sensitive directory".into());
         }
         let scan = dirsize_scanner::scan_path(

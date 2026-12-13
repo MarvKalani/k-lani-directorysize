@@ -157,6 +157,7 @@ impl Tools {
         root: NodeId,
         found: &Findings,
         lang: Lang,
+        complete: bool,
     ) -> bool {
         if self.difference.is_none()
             && ui
@@ -173,9 +174,10 @@ impl Tools {
         };
         let mut close = false;
         egui::CentralPanel::default().show(ui,|ui|{
+            if d.merge.active(ui,lang){return;}
             close=ui.button(lang.text("← Zurück zum Fotovergleich","← Back to photos")).clicked();
-            ui.weak(lang.text("Nur lesen · identische Inhalte, interne Kopien zählen einmal. Nur lesbare, erfasste Bilder.","Read only · exact content, internal copies counted once. Scanned readable images only."));
-            if found.skipped>0 {ui.colored_label(ui.visuals().warn_fg_color,lang.text("Unvollständige Prüfung","Incomplete comparison"));return;}
+            ui.weak(lang.text("Vergleich der erfassten Fotos · Gleiche Inhalte zählen einmal. Originale bleiben erhalten.","Scanned photos only · Identical contents count once. Originals are preserved."));
+            if !complete || found.skipped>0 {ui.colored_label(ui.visuals().warn_fg_color,lang.text("Unvollständige Prüfung","Incomplete comparison"));return;}
             for side in 0..2 {
                 let mut changed=false;
                 egui::ComboBox::from_id_salt(("side",side)).width(380.).selected_text(format!("{} · {}",if side==0{"A"}else{"B"},d.dirs[d.selection[side]].display())).show_ui(ui,|ui|{
@@ -185,6 +187,7 @@ impl Tools {
             }
             let [a,b]=d.selection.map(|n|&d.dirs[n]);
             if a.starts_with(b)||b.starts_with(a){ui.label(lang.text("Zwei getrennte Ordner wählen.","Select two separate folders."));return;}
+            d.merge.offer(ui,lang,a,b,&d.photos);
             let sets=d.lists.get_or_insert_with(||difference(&d.photos,found,a,b));
             ui.horizontal_wrapped(|ui|{
                 for (i,label) in [lang.text("Nur A","Only A"),lang.text("Beide","Both"),lang.text("Nur B","Only B")].iter().enumerate(){
@@ -306,6 +309,7 @@ impl Default for Zoom {
     }
 }
 pub(super) struct Difference {
+    merge: merge::Merge,
     photos: Vec<Photo>,
     dirs: Vec<PathBuf>,
     selection: [usize; 2],
@@ -333,6 +337,7 @@ impl Difference {
             .position(|p| !p.starts_with(&dirs[a]) && !dirs[a].starts_with(p))
             .unwrap_or(a);
         Self {
+            merge: Default::default(),
             photos,
             dirs,
             selection: [a, b],

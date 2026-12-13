@@ -82,3 +82,25 @@ The optional VM run requires KVM access, QEMU for x86-64, a readable kernel with
 ```sh
 TMPDIR=/tmp python3 -B scripts/bench/linux-cold.py /path/to/vmlinuz > vm.csv
 ```
+
+## Automatic worker count under I/O waits
+
+On 13 December 2026 we repeated the guest test above with the previous build (88d4103), the adaptive build, and the adaptive build with 11 explicitly requested workers. The Linux automatic mode starts with up to 8 workers. Two workers must independently observe sustained waiting during directory reads, with at least four queued directories per worker, before the scanner doubles the pool once. An explicit thread count disables this adjustment.
+
+Median scanner times in milliseconds over five measured pairs per configuration, after discarding round zero. Every scan reported 131,072 files, 528.1 MiB allocated, 128.0 KiB logical and zero errors.
+
+| Guest disk | Previous cold | Adaptive cold | Previous warm | Adaptive warm |
+| --- | ---: | ---: | ---: | ---: |
+| Standard virtio | 136.2 | 136.3 | 32.6 | 32.7 |
+| 1 ms added per block read | 797.8 | 555.4 | 32.2 | 31.7 |
+
+The delayed cold runs used 16 workers each time. The median fell by 30.4%, with 0.74 vs 0.70 seconds of combined CPU time. All other automatic runs stayed at 8 workers. The undelayed difference is within measurement noise. The delay models slow metadata reads and does not predict speed on a specific machine.
+
+[Control data](benchmarks/linux-adaptive-vm.csv) · [Delayed disk data](benchmarks/linux-adaptive-vm-delay.csv)
+
+For reproduction, put the two Linux binaries on PATH as `before` and `after`. The delay variant also requires dmsetup on the host and an uncompressed dm-delay.ko matching the guest kernel. The script loads the module exclusively in the disposable guest and mounts the temporary image read-only.
+
+```sh
+python3 -B scripts/bench/linux-cold.py /path/to/vmlinuz --compare
+python3 -B scripts/bench/linux-cold.py /path/to/vmlinuz --compare --delay-module /path/to/dm-delay.ko
+```

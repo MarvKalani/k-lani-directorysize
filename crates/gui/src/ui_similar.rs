@@ -5,6 +5,7 @@
 
 mod cleanup;
 mod compare;
+mod merge;
 use super::*;
 pub(super) use cleanup::Batch;
 use cleanup::{Outcome, Selection};
@@ -715,25 +716,64 @@ impl DirectorySizeApp {
                 sim.cleanup.dirty_folders = true;
                 sim.cleanup.clear_draft();
             }
-            if let Some(path) = sim.cleanup.preferred.clone() {
-                ui.horizontal(|ui| {
-                    if ui.small_button("×").clicked() {
-                        sim.cleanup.preferred = None;
-                        sim.cleanup.dirty_folders = true;
-                        sim.cleanup.clear_draft();
+            if !sim.cleanup.preferred.is_empty() {
+                ui.strong(lang.text(
+                    "Originale bevorzugen · höchste Priorität zuerst",
+                    "Preferred originals · highest priority first",
+                ));
+                let mut edit = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("priorities")
+                    .max_height(102.)
+                    .show(ui, |ui| {
+                        for (i, path) in sim.cleanup.preferred.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("{}.", i + 1));
+                                if ui.add_enabled(i > 0, egui::Button::new("↑")).clicked() {
+                                    edit = Some((i, Some(i - 1)));
+                                }
+                                if ui
+                                    .add_enabled(
+                                        i + 1 < sim.cleanup.preferred.len(),
+                                        egui::Button::new("↓"),
+                                    )
+                                    .clicked()
+                                {
+                                    edit = Some((i, Some(i + 1)));
+                                }
+                                if ui.small_button("×").clicked() {
+                                    edit = Some((i, None));
+                                }
+                                ui.add(egui::Label::new(path.display().to_string()).truncate())
+                                    .on_hover_text(path.display().to_string());
+                            });
+                        }
+                    });
+                if let Some((i, other)) = edit {
+                    if let Some(j) = other {
+                        sim.cleanup.preferred.swap(i, j);
+                    } else {
+                        sim.cleanup.preferred.remove(i);
                     }
-                    ui.label(format!(
-                        "{} · {}",
-                        lang.text("Bevorzugtes Original", "Preferred original"),
-                        path.display()
-                    ));
-                });
+                    sim.cleanup.dirty_folders = true;
+                    sim.cleanup.clear_draft();
+                }
             }
         });
         let Some(found) = &sim.found else {
             return;
         };
-        if sim.exact && sim.tools.compare_folders(ui, store, root, found, lang) {
+        if sim.exact
+            && sim.tools.compare_folders(
+                ui,
+                store,
+                root,
+                found,
+                lang,
+                !self.vm.last_scan_stopped()
+                    && self.last_scan.as_ref().is_none_or(|s| s.errors == 0),
+            )
+        {
             return;
         }
         if found.groups.is_empty() {

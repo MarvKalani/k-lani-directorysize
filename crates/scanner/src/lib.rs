@@ -487,7 +487,7 @@ pub fn io_uring_available() -> bool {
     }
 }
 
-/// Höchste erlaubte Worker-Zahl.
+/// Obergrenze für die manuelle Worker-Zahl.
 ///
 /// Linux/Windows: CPU-Threads minus einer (der Scan ist dort bei warmem Cache CPU-gebunden, der
 /// Desktop soll flüssig bleiben). macOS: bis 128, denn dort wartet der Scan fast nur auf die SSD
@@ -502,7 +502,9 @@ pub fn max_threads() -> usize {
     }
 }
 
-/// Worker-Zahl bei „automatisch“ (`threads = 0`).
+/// Anfangswert bei „automatisch“ (`threads = 0`).
+/// Linux kann bei anhaltenden Wartezeiten und gefüllter Warteschlange auf
+/// höchstens das Doppelte erhöhen. Explizite Threadzahlen bleiben unverändert.
 ///
 /// macOS hält nur wenige Hunderttausend Dateieinträge im Kernel-Cache (`kern.maxvnodes`, z. B.
 /// ~252 000 bei 16 GB RAM). Ein Scan von `/` mit Millionen Einträgen liest die Metadaten deshalb
@@ -585,6 +587,23 @@ impl SlotTable {
         }
         self.nodes[i] = id;
     }
+}
+
+// A bounded sample of directory reads only. Do not mistake queue waits,
+// paused scans, or contention on the tree mutex for filesystem latency.
+#[cfg(target_os = "linux")]
+fn cpu_ns() -> Option<u64> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    (unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0)
+        .then(|| ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64)
+}
+
+#[cfg(target_os = "linux")]
+fn stalled(samples: usize, elapsed: u64, busy: u64, queued: usize, threads: usize) -> bool {
+    samples >= 16 && elapsed >= 20_000_000 && busy < elapsed / 3 && queued >= threads * 4
 }
 
 /// Führt einen parallelen Dateisystem-Scan durch und liefert den fertigen `TreeStore`.
@@ -683,8 +702,10 @@ pub fn scan_path_with_progress(
     let skip_pseudo = options.skip_pseudo_fs;
     progress.dirs_discovered.store(1, Ordering::Relaxed);
 
+    let threads_used;
     // 1-Thread-Fast-Path vermeidet Thread-Spawn-Overhead (z. B. bei kleinen Subtree-Refreshes!)
     if threads == 1 {
+        threads_used = 1;
         let mut worker = backend.new_worker();
         let mut batch = DirBatch::with_capacity(256);
         let mut local_queue = VecDeque::with_capacity(256);
@@ -729,7 +750,33 @@ pub fn scan_path_with_progress(
         }
     } else {
         let mut handles = Vec::with_capacity(threads);
-        for _ in 0..threads {
+        #[cfg(target_os = "linux")]
+        let (mut probe, votes) = {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            ((options.threads == 0 && threads >= 4).then_some(tx), rx)
+        };
+        let limit = if cfg!(target_os = "linux") && options.threads == 0 && threads >= 4 {
+            threads * 2
+        } else {
+            threads
+        };
+        for index in 0..limit {
+            #[cfg(target_os = "linux")]
+            if index == threads {
+                // Closing the final sender wakes this thread on small, warm or cancelled scans.
+                drop(probe.take());
+                if votes.recv().is_err()
+                    || votes.recv().is_err()
+                    || progress.cancelled.load(Ordering::Relaxed)
+                    || work.0.lock().unwrap().done
+                {
+                    break;
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = index;
+            #[cfg(target_os = "linux")]
+            let mut sample = probe.clone();
             let backend_ref = Arc::clone(&backend);
             let work_ref = Arc::clone(&work);
             let store_ref = Arc::clone(&store);
@@ -749,6 +796,8 @@ pub fn scan_path_with_progress(
                 // kleinen Rechnern 8 Threads, siehe `auto_threads`).
                 #[cfg(windows)]
                 lower_thread_priority();
+                #[cfg(target_os = "linux")]
+                let (mut samples, mut elapsed, mut busy) = (0usize, 0u64, 0u64);
                 let mut worker = backend_ref.new_worker();
                 let mut batch = DirBatch::with_capacity(256);
                 // Read folders wait here and go into the tree together, one lock per
@@ -820,6 +869,10 @@ pub fn scan_path_with_progress(
                             progress_ref.dirs_discovered.fetch_add(1, Ordering::Relaxed);
                             s
                         };
+                        #[cfg(target_os = "linux")]
+                        let start = sample
+                            .as_ref()
+                            .and_then(|_| cpu_ns().map(|cpu| (Instant::now(), cpu)));
                         worker.scan_dir_eager(
                             &dir_path,
                             root_dev,
@@ -827,6 +880,28 @@ pub fn scan_path_with_progress(
                             &mut batch,
                             &mut sink,
                         );
+                        #[cfg(target_os = "linux")]
+                        if let Some((t, cpu)) = start {
+                            samples += 1;
+                            elapsed += t.elapsed().as_nanos() as u64;
+                            busy += cpu_ns().unwrap_or(cpu + elapsed).saturating_sub(cpu);
+                            if samples >= 16
+                                && elapsed >= 20_000_000
+                                && stalled(
+                                    samples,
+                                    elapsed,
+                                    busy,
+                                    work_ref.0.lock().unwrap().queue.len(),
+                                    threads,
+                                )
+                            {
+                                if let Some(tx) = sample.take() {
+                                    let _ = tx.send(());
+                                }
+                            } else if samples >= 64 {
+                                sample = None;
+                            }
+                        }
                     }
 
                     if let Some(protected) = batch.open_denied {
@@ -899,6 +974,7 @@ pub fn scan_path_with_progress(
             }));
         }
 
+        threads_used = handles.len();
         for h in handles {
             let _ = h.join();
         }
@@ -924,7 +1000,7 @@ pub fn scan_path_with_progress(
     Ok(ScanResult {
         store: final_store,
         backend_name: backend.name(),
-        threads_used: threads,
+        threads_used,
         elapsed: started.elapsed(),
         errors: progress.errors.load(Ordering::Relaxed),
         error_samples: final_errors,
@@ -1639,4 +1715,13 @@ pub fn discover_mounts() -> Vec<MountInfo> {
     }
 
     out
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn adaptive_reads_require_sustained_waits_and_a_backlog() {
+    assert!(stalled(32, 40_000_000, 5_000_000, 100, 8));
+    assert!(!stalled(32, 40_000_000, 35_000_000, 100, 8));
+    assert!(!stalled(32, 40_000_000, 5_000_000, 4, 8));
+    assert!(!stalled(8, 40_000_000, 5_000_000, 100, 8));
 }

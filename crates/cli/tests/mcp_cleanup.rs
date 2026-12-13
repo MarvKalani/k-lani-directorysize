@@ -1024,3 +1024,17 @@ fn trash_link_totals_span_candidates_but_reject_changes_after_preview() {
     assert_eq!(get(&out, "total_mb").as_u64(), Some(4), "{out:?}");
     assert_eq!(get(&out, "skipped_or_partial").as_u64(), Some(0));
 }
+
+#[cfg(unix)]
+#[test]
+fn suggestions_accept_home_alias_but_still_refuse_sensitive_children() {
+    let t = TempDir::new().unwrap();
+    let real = t.path().join("real");
+    let alias = t.path().join("home");
+    fs::create_dir_all(real.join(".ssh")).unwrap();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let mut c = Client::new(&alias, &alias, &[]);
+    let ask = |p: &Path| vec![("kind", Json::str("suggestions")), ("path", path(p))];
+    assert!(c.cleanup(ask(&alias)).is_ok());
+    assert!(c.cleanup(ask(&alias.join(".ssh"))).is_err());
+}

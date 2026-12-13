@@ -50,7 +50,7 @@ In this scan, `/usr/lib` accounts for 19.4 GB of the 32.5 GB used by `/usr`. Hov
 
 ## What it does
 
-**Find what takes the space.** Switch between the size tree and the ring without rescanning. Click a group of small entries to search its contents. A fast scan of a folder or a whole drive shows the folder tree with sizes and share bars, the 100 biggest files and the space per file type. The ring chart shows up to six folder levels. Each branch keeps its color as you follow it outward. On Windows, scanning a whole NTFS drive as administrator reads its file table directly.
+**Find what takes the space.** Switch between the size tree and the ring without rescanning. Click a group of small entries to search its contents. Ctrl/Cmd-click ring segments to select several, Shift-click to span siblings and drag the selection into the basket. A fast scan of a folder or a whole drive shows the folder tree with sizes and share bars, the 100 biggest files and the space per file type. The ring chart shows up to six folder levels. Each branch keeps its color as you follow it outward. On Windows, scanning a whole NTFS drive as administrator reads its file table directly.
 
 **Where is the rest?** After scanning a whole drive, k-dirsize compares the space the drive reports as used with what it found in folders and explains the gap: folders without access, snapshots, System Restore, file system overhead, deleted files still held open.
 
@@ -58,13 +58,13 @@ In this scan, `/usr/lib` accounts for 19.4 GB of the 32.5 GB used by `/usr`. Hov
 
 **Free space safely.** Cleanup separates low-risk entries from rebuildable and uncertain items. A cache tag alone never enables bulk selection. The list includes the trash, caches and installer downloads with a newer matching file or a confirmed installation. Developer rules for build output and dependencies are opt-in. Duplicate files are found by content; a copy can be replaced by a hard link. Collect items from any view in the delete basket, check the total, then move them to the trash; `Ctrl+Z` brings them back.
 
-**Compare photos.** Start with byte-identical files, including metadata. Protect archive folders or prefer a source for this comparison and select individual copies, a range with Shift-click, or all eligible copies in a folder. Review which paths stay and how much space you could recover. Move confirmed copies to trash or replace them with hard links on the same volume. Linked paths share file contents and permissions.
+**Compare photos.** Start with byte-identical files, including metadata. Protect archive folders or rank multiple preferred sources for this comparison and select individual copies, a range with Shift-click, or all eligible copies in a folder. Review which paths stay and how much space you could recover. Move confirmed copies to trash or replace them with hard links on the same volume. Linked paths share file contents and permissions.
 
-For visually similar photos, adjust the similarity threshold and search groups by name or path. The percentage measures a brightness pattern against the reference photo. Different files can score 100%. Choose each photo you want to add to the basket. Use synchronized zoom to inspect details. The read-only A/B view compares two separate folders by file content. Reviewed groups and preview size can be resumed. Deletion selections are never restored from disk.
+For visually similar photos, adjust the similarity threshold and search groups by name or path. The percentage measures a brightness pattern against the reference photo. Different files can score 100%. Choose each photo you want to add to the basket. Use synchronized zoom to inspect details. The A/B view compares two separate folders by file content. Choose **Merge archives** to review and create a separate archive with one copy per byte-identical image. Both originals stay in place. Name conflicts are numbered. Only scanned JPG, PNG and WebP files participate, so keep the sources for other formats and sidecar files. Reviewed groups and preview size can be resumed. Deletion selections are never restored from disk.
 
 **Understand reclaimable space.** The scan counts each hard-linked file once. Cleanup estimates each suggestion separately. The basket considers the combined selection and counts a shared file only when all its names are selected. Moving files to trash keeps the data until permanent deletion.
 
-**Manage hard links.** See how many names a file has, where they appear in the scan, and how much space separate copies might use. Detach one path before editing it independently. Compare duplicates byte for byte, optionally filter for NuGet-style package paths, and review the exact names before linking. Choose one or more backup folders to write and verify independent copies before linking. Put backups on physically separate devices for protection against drive failure.
+**Manage hard links.** See how many names a file has, where they appear in the scan, and how much space separate copies might use. Detach one path before editing it independently. Likely tool-managed groups are hidden by default and excluded from desktop detachment. Folder names are a hint. DirectorySize identifies its own groups using the local action log. Other groups have unknown origin. Compare duplicates byte for byte, optionally filter for NuGet-style package paths, and review the exact names before linking. Choose one or more backup folders to write and verify independent copies before linking. Put backups on physically separate devices for protection against drive failure.
 
 **Choose how files share space.** The Hardlinks view defaults to copy-on-write. It verifies an independent filesystem clone before replacing a duplicate and stops if cloning fails. It never falls back to a hard link. Linux uses FICLONE, macOS uses the native clone operation and Windows requests block cloning on compatible volumes. Shared blocks do not protect against drive failure.
 
@@ -74,11 +74,15 @@ For hard links, choose writable or read-only. Write protection affects the sourc
 
 **Updates matter.** If an updater writes directly to a hard-linked DLL, every linked name sees that update. Only link files that should keep sharing contents and permissions. Package names and versions are hints. They cannot guarantee how third-party software will write to a file.
 
-**Work with files.** Two panes (`F9`) to compare, copy and move, rename, select by pattern, pack and unpack archives, preview pictures and text, edit in the built-in editor, open a terminal in the folder. Back and forward return to the same view, item and scroll position.
+**Work with files.** Open two panes with `F9`. Each has its own folder tabs, filters and sortable search results. Compare, copy and move, rename, select by pattern, pack and unpack archives, preview pictures and text, edit in the built-in editor or open a terminal in the folder. Back and forward return to the same view, item and scroll position.
+
+**Cleanup history.** Review the last 7, 30, 90 or 365 days. The history separates processed bytes from observed changes in free space. Other disk activity can affect those measurements. History follows the local activity log setting.
+
+**Ask AI directly.** In Cleanup choose Ollama, OpenAI or Anthropic, enter a model ID and review the outgoing question and up to 20 suggestions. Paths are optional and off by default. Each request requires a separate click on **Send once**. Replies are informational. See [AI access and privacy](docs/MCP.md#direct-advice-in-the-desktop-app).
 
 **Reports and automation.** Export the biggest files filtered by type, size and age to CSV, HTML, Excel or PDF, once or every day (Task Scheduler on Windows, a systemd timer on Linux, launchd on macOS). Save snapshots and compare them later to see what grew. AI agents can ask the built-in MCP server.
 
-**In the terminal.** `k-dirsize -t` runs the terminal UI, also over SSH: tree, Top 100, Cleanup and file types, two panes, editor and trash with undo. `i` explains the folder under the cursor, `E` shows where the rest of the drive went.
+**In the terminal.** `k-dirsize -t` runs the terminal UI, also over SSH: tree, Top 100, Cleanup and file types, two panes, editor and trash with undo. In Top 100 use `/` to filter by extension, minimum MiB and age in days, then `X` to export the matching list. `i` explains the folder under the cursor, `E` shows where the rest of the drive went.
 
 ![Terminal UI: cleanup, explanations, where the rest went](https://github.com/MarvKalani/k-lani-directorysize/releases/download/media/k-dirsize-tui-cleanup.gif)
 

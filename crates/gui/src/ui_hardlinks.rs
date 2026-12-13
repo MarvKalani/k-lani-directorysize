@@ -65,7 +65,58 @@ impl Method {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Origin {
+    #[default]
+    Unknown,
+    Recorded,
+    Managed,
+}
+impl Origin {
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Unknown => lang.text("Herkunft unbekannt", "Unknown origin"),
+            Self::Recorded => "DirectorySize",
+            Self::Managed => lang.text("Vermutlich werkzeugverwaltet", "Likely tool-managed"),
+        }
+    }
+}
+
+// A path is a hint, never proof of which process created the link.
+fn managed_link(path: &Path) -> bool {
+    let mut target = false;
+    for part in path.components() {
+        let name = part.as_os_str();
+        if [
+            ".git",
+            "node_modules",
+            ".pnpm-store",
+            ".rustup",
+            ".cargo",
+            "site-packages",
+        ]
+        .iter()
+        .any(|k| name.eq_ignore_ascii_case(k))
+        {
+            return true;
+        }
+        if target
+            && ["debug", "release", "incremental", ".fingerprint"]
+                .iter()
+                .any(|k| name.eq_ignore_ascii_case(k))
+        {
+            return true;
+        }
+        target |= name.eq_ignore_ascii_case("target")
+            || name
+                .to_str()
+                .is_some_and(|s| s.ends_with("-target") || s.ends_with("_target"));
+    }
+    false
+}
+
 struct Set {
+    managed: bool,
     original_mode: Option<u32>,
     readonly: bool,
     check: Option<Check>,
@@ -75,6 +126,17 @@ struct Set {
     copies: Vec<FileInfo>,
 }
 
+impl Set {
+    fn origin(&self) -> Origin {
+        if self.check.as_ref().is_some_and(|c| c.at_link) {
+            Origin::Recorded
+        } else if self.managed {
+            Origin::Managed
+        } else {
+            Origin::Unknown
+        }
+    }
+}
 #[derive(Default)]
 struct Listing {
     groups: Vec<Set>,
@@ -85,6 +147,8 @@ struct Listing {
 pub(super) struct Workspace {
     duplicates: bool,
     packages: bool,
+    show_managed: bool,
+    origin: Option<Origin>,
     before_link: bool,
     method: Method,
     stopped: bool,
@@ -164,6 +228,7 @@ fn blocked(path: &Path) -> bool {
 /// be inspected. Configuration files and mutable build outputs get no bulk rule.
 fn eligible(path: &Path) -> bool {
     !blocked(path)
+        && !managed_link(path)
         && !path.components().any(|c| {
             ["bin", "obj", "target"]
                 .iter()
@@ -252,6 +317,10 @@ impl Workspace {
         self.focus = Some(path);
         self.reset();
     }
+    pub(super) fn invalidate(&mut self) {
+        self.reset();
+        self.message = None;
+    }
     fn reset(&mut self) {
         self.listing = None;
         self.restore_from = None;
@@ -335,6 +404,7 @@ impl Workspace {
                             let info = copies[0].1.clone();
                             let (names, copies) = copies.into_iter().unzip();
                             listing.groups.push(Set {
+                                managed: false,
                                 original_mode: None,
                                 readonly: false,
                                 check: None,
@@ -373,6 +443,7 @@ impl Workspace {
                             .groups
                             .into_iter()
                             .map(|g| Set {
+                                managed: g.paths.iter().any(|p| managed_link(p)),
                                 original_mode: protected.original_mode(&g.info),
                                 readonly: g.paths[0]
                                     .symlink_metadata()
@@ -793,11 +864,11 @@ impl Operation {
 
 impl DirectorySizeApp {
     pub(super) fn invalidate_link_history(&mut self) {
-        self.analysis.links.reset();
-        self.analysis.links.message = None;
+        self.analysis.links.invalidate();
+        self.pane_tabs.invalidate_link_history();
         for tab in self.tabs.iter_mut().flatten() {
-            tab.analysis.links.reset();
-            tab.analysis.links.message = None;
+            tab.analysis.links.invalidate();
+            tab.pane_tabs.invalidate_link_history();
         }
     }
 
@@ -923,6 +994,8 @@ impl DirectorySizeApp {
                         .position(|g| g.names.contains(&selected))
                     {
                         w.index = index;
+                        w.origin = None;
+                        w.show_managed |= listing.groups[index].managed;
                     } else {
                         w.message = Some((
                             lang.text(
@@ -1209,11 +1282,54 @@ impl DirectorySizeApp {
             ));
             return;
         }
+        if !w.duplicates {
+            let managed = list.groups.iter().filter(|g| g.managed).count();
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(
+                    &mut w.origin,
+                    None,
+                    lang.text("Alle sichtbaren", "All visible"),
+                );
+                for origin in [Origin::Recorded, Origin::Unknown] {
+                    ui.selectable_value(&mut w.origin, Some(origin), origin.label(lang));
+                }
+                ui.checkbox(
+                    &mut w.show_managed,
+                    format!(
+                        "{} ({managed})",
+                        lang.text("Werkzeugpfade zeigen", "Show tool paths")
+                    ),
+                );
+                if w.show_managed {
+                    ui.selectable_value(
+                        &mut w.origin,
+                        Some(Origin::Managed),
+                        lang.text("Nur Werkzeugpfade", "Tool paths only"),
+                    );
+                } else if w.origin == Some(Origin::Managed) {
+                    w.origin = None;
+                }
+            });
+            if managed > 0 {
+                ui.weak(lang.text("Build-, Git- und Paketpfade sind anhand der Ordnerstruktur erkannt und vom Entkoppeln ausgenommen.","Build, Git and package paths are inferred from folder names and excluded from detachment."));
+            }
+        }
         let query = w.filter.to_lowercase();
         let matches: Vec<_> = list
             .groups
             .iter()
             .enumerate()
+            .filter(|(_, g)| {
+                w.duplicates
+                    || ((!g.managed || w.show_managed)
+                        && w.origin.is_none_or(|o| {
+                            if o == Origin::Managed {
+                                g.managed
+                            } else {
+                                g.origin() == o
+                            }
+                        }))
+            })
             .filter(|(_, g)| {
                 query.is_empty()
                     || g.names
@@ -1316,6 +1432,7 @@ impl DirectorySizeApp {
                     let src = &g.names[w.keep];
                     let info = g.copies.get(w.keep).unwrap_or(&g.info);
                     ui.heading(src.file_name().unwrap_or_default().to_string_lossy());
+                    if !w.duplicates {ui.strong(g.origin().label(lang));}
                     if let Some(status)=&g.check{
                         if let Some(action)=integrity::detail(ui,status,lang,self.palette){request=Some(action);}
                     }
@@ -1324,7 +1441,7 @@ impl DirectorySizeApp {
                             if g.readonly {
                                 ui.strong(lang.text("Schreibgeschützt","Read-only"));
                                 if let Some(mode)=g.original_mode {
-                                    let complete=g.names.len() as u64==info.links && g.names.iter().all(|p|!blocked(p) && self.basket.mark(p)==basket::BasketMark::None);
+                                    let complete=!g.managed && g.names.len() as u64==info.links && g.names.iter().all(|p|!blocked(p) && self.basket.mark(p)==basket::BasketMark::None);
                                     if ui.add_enabled(complete,egui::Button::new(lang.text("Schreibschutz aufheben …","Remove write protection…"))).on_hover_text(lang.text("Alle Namen müssen erfasst und verfügbar sein.","All names must be scanned and available.")).clicked(){
                                         w.pending=Some(Operation::Unlock{names:g.names.clone(),expected:info.clone(),mode});
                                     }
@@ -1600,7 +1717,7 @@ impl DirectorySizeApp {
                                             }
                                         } else if ui
                                             .add_enabled(
-                                                !busy && !blocked(path) && !g.readonly,
+                                                !busy && !g.managed && !blocked(path) && !g.readonly,
                                                 egui::Button::new(lang.text(
                                                     "Hardlink auflösen …",
                                                     "Detach hard link…",
@@ -1684,6 +1801,24 @@ mod tests {
         assert!(!bulk_allowed(&[a, c]));
         assert!(!bulk_allowed(&["a/zip.dll".into(), "b/zip.dll".into()]));
         assert!(bulk_allowed(&["a/film.mp4".into(), "b/film.mp4".into()]));
+    }
+    #[test]
+    fn managed_link_paths_are_conservative() {
+        for p in [
+            "repo/target/debug/deps/app",
+            "one/.git/objects/pack/a",
+            "app/node_modules/esbuild/bin",
+            "my-target/release/a",
+        ] {
+            assert!(managed_link(Path::new(p)));
+        }
+        for p in [
+            "photos/target/image.jpg",
+            "one/.github/workflows/test",
+            "archiv/note.txt",
+        ] {
+            assert!(!managed_link(Path::new(p)));
+        }
     }
     #[test]
     fn package_filter_and_mutable_file_policy() {

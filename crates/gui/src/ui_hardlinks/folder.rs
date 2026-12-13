@@ -33,6 +33,9 @@ impl Plan {
         let mut copies = 0;
         let mut bytes = 0u64;
         for g in &list.groups {
+            if g.managed {
+                continue;
+            }
             let paths: Vec<_> = g
                 .names
                 .iter()
@@ -225,6 +228,7 @@ mod tests {
                     .groups
                     .into_iter()
                     .map(|g| Set {
+                        managed: false,
                         names: g.paths,
                         info: g.info,
                         check: None,

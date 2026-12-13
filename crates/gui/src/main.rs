@@ -10,6 +10,7 @@ mod live;
 #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
 mod mac_app_store;
 mod open_with;
+mod pane_tabs;
 mod path_complete;
 mod platform;
 mod settings;
@@ -210,6 +211,9 @@ impl NavPoint {
 
 /// Ein geparkter Tab des Hauptbereichs (der aktive Tab lebt in den App-Feldern).
 struct TabState {
+    pane_tabs: pane_tabs::PaneTabs,
+    marks: HashSet<NodeId>,
+    anchor: Option<NodeId>,
     peer: Option<SecondaryPane>,
     dual: bool,
     right: bool,
@@ -262,6 +266,7 @@ struct GuiSearchModal {
 }
 
 struct DirectorySizeApp {
+    pane_tabs: pane_tabs::PaneTabs,
     transfer: Option<ui_transfer::Transfer>,
     select_after_extract: Option<PathBuf>,
     panels: [ui_transfer::SearchPanel; 2],
@@ -413,6 +418,7 @@ impl DirectorySizeApp {
             select_after_extract: None,
             panels: Default::default(),
             agent: Default::default(),
+            pane_tabs: Default::default(),
             receipt: None,
             basket_preview: None,
             photo_batch: None,

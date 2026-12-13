@@ -497,7 +497,11 @@ pub fn backup(
     Ok(target.join(name))
 }
 
-fn copy_payload(src: &mut CheckedFile, mut out: File, progress: &Progress) -> io::Result<()> {
+pub(super) fn copy_payload(
+    src: &mut CheckedFile,
+    mut out: File,
+    progress: &Progress,
+) -> io::Result<()> {
     let mut buf = [0; BLOCK];
     let mut left = src.size;
     while left > 0 {

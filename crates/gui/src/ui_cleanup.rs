@@ -216,6 +216,7 @@ impl DirectorySizeApp {
             self.settings.lang,
         );
         self.cleanup_profiles_ui(ui);
+        self.show_cleanup_history(ui);
         if self.cleanup_form.active.is_none() {
             let mut rust = !self
                 .settings
@@ -274,6 +275,14 @@ impl DirectorySizeApp {
                 }
             })
             .collect();
+        self.agent.direct.show(
+            ui,
+            self.settings.lang,
+            store,
+            &visible,
+            &cache.rules,
+            &store.full_path(self.nav_dir),
+        );
         #[cfg(windows)]
         let recycle_bytes = cache.recycle_bytes.filter(|bytes| {
             *bytes > 0 && min_age == 0 && cache.rules.iter().any(|r| r.id == "trash")
@@ -837,5 +846,38 @@ impl DirectorySizeApp {
                 self.status_toast = Some((e, true));
             }
         }
+    }
+}
+
+impl DirectorySizeApp {
+    fn show_cleanup_history(&self, ui: &mut egui::Ui) {
+        use dirsize_core::cleanup::history;
+        let l = self.settings.lang;
+        ui.collapsing(l.text("Aufräumverlauf","Cleanup history"),|ui|{
+            if !ActionLog::is_persistent(){ui.weak(l.text("Aktionsprotokoll ist deaktiviert.","Action log disabled."));return;}
+            let key=egui::Id::unique("history-loaded");
+            let now=ui.input(|i|i.time);
+            let mut rows=ui.data(|d|d.get_temp::<(f64,std::sync::Arc<std::collections::BTreeMap<u64,history::Daily>>)>(key));
+            if rows.as_ref().is_none_or(|(t,_)|now-*t>2.) {
+                match history::load(){
+                    Ok(v)=>{let item=(now,std::sync::Arc::new(v));ui.data_mut(|d|d.insert_temp(key,item.clone()));rows=Some(item);}
+                    Err(e)=>{ui.label(e.to_string());return;}
+                }
+            }
+            let (_,days)=rows.unwrap();
+            if days.is_empty(){ui.label(l.text("Noch keine abgeschlossenen Aktionen.","No completed actions yet."));return;}
+            let today=history::day();
+            egui::Grid::new("cleanup-stats").striped(true).show(ui,|ui|{
+                for title in [l.text("Tage","Days"),l.text("Aktionen","Runs"),l.text("Bearbeitet","Processed"),l.text("Freier Platz Δ","Free space Δ"),l.text("Messungen","Samples")]{ui.strong(title);}ui.end_row();
+                for period in [7,30,90,365]{
+                    let mut sum=history::Daily::default();
+                    for (_,v) in days.range(today.saturating_sub(period-1)..=today){sum.add(v);}
+                    ui.label(period.to_string());ui.label(sum.runs.to_string());ui.label(self.fmt_size(sum.bytes));
+                    ui.label(if sum.measured==0{"—".into()}else{format!("{}{}",if sum.delta<0{"−"}else{"+"},self.fmt_size(sum.delta.unsigned_abs().min(u64::MAX as u128) as u64))});
+                    ui.label(sum.measured.to_string());ui.end_row();
+                }
+            });
+            ui.weak(l.text("Alle Laufwerke · Summe der beobachteten Änderungen während der Aktionen, einschließlich anderer Schreibvorgänge. Im Papierkorb bleibt Platz belegt.","All drives · Sum of observed changes during operations including concurrent activity. Trashed data still occupies storage."));
+        });
     }
 }

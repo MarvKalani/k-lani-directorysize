@@ -194,6 +194,9 @@ impl DirectorySizeApp {
     pub(super) fn park_active_tab(&mut self) -> TabState {
         let vm = self.fresh_vm();
         let state = TabState {
+            pane_tabs: std::mem::take(&mut self.pane_tabs),
+            marks: std::mem::take(&mut self.multi_selected),
+            anchor: self.selection_anchor.take(),
             peer: self.secondary_pane.take(),
             dual: std::mem::take(&mut self.dual_pane),
             right: std::mem::take(&mut self.right_active),
@@ -216,7 +219,10 @@ impl DirectorySizeApp {
     }
 
     pub(super) fn restore_tab(&mut self, t: TabState) {
+        self.pane_tabs = t.pane_tabs;
         self.analysis = t.analysis;
+        self.basket_sync_key = None;
+        self.cleanup_cache = None;
         self.secondary_pane = t.peer;
         self.dual_pane = t.dual;
         self.right_active = t.right;
@@ -235,6 +241,8 @@ impl DirectorySizeApp {
         self.nav_dir_path = None;
         if self.vm.store().is_some() {
             self.navigate_to_dir(t.nav_dir, false);
+            self.multi_selected = t.marks;
+            self.selection_anchor = t.anchor;
         }
     }
 

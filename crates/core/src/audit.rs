@@ -535,6 +535,7 @@ impl ActionLog {
 
     /// Löscht das Protokoll vollständig (Sitzungs-Protokoll und `actions.log`).
     pub fn clear() -> Result<(), String> {
+        crate::cleanup::history::clear()?;
         SESSION_LOG
             .lock()
             .unwrap_or_else(|e| e.into_inner())

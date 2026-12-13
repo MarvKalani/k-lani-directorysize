@@ -963,6 +963,32 @@ pub fn run_tui(
                     let raw = tp.input.trim().to_string();
                     let pending = tp.pending.clone();
 
+                    if matches!(
+                        pending,
+                        PendingAfterTarget::TopExport | PendingAfterTarget::TopFilter
+                    ) {
+                        let pane = panes[active_pane].as_mut().unwrap();
+                        let result = if matches!(pending, PendingAfterTarget::TopFilter) {
+                            pane.set_top_filter(raw.clone())
+                                .map(|_| format!("Top · {} · {}", pane.top_files_cache.len(), raw))
+                        } else if raw.is_empty() {
+                            Ok(String::new())
+                        } else {
+                            pane.export_top(&expand_tilde_path(&raw), lang)
+                                .map(|_| format!("Export · {raw}"))
+                        };
+                        match result {
+                            Ok(msg) => {
+                                status_msg = msg;
+                                target_prompt = None;
+                            }
+                            Err(e) => {
+                                status_msg = e;
+                                target_prompt = None;
+                            }
+                        }
+                        continue;
+                    }
                     // Live-Filter erlaubt auch leere Eingabe (= Filter zurücksetzen!)
                     if matches!(pending, PendingAfterTarget::Filter) {
                         target_prompt = None;
@@ -2041,6 +2067,9 @@ pub fn run_tui(
                     } else {
                         "Selection cleared.".into()
                     };
+                } else if pane.tab == Tab::TopFiles && !pane.top_filter.is_empty() {
+                    let _ = pane.set_top_filter(String::new());
+                    status_msg.clear();
                 } else if !pane.vm.filter().is_empty() {
                     let _ = pane.vm.dispatch(Command::SetFilter(String::new()));
                     pane.cursor = 0;
@@ -2089,6 +2118,27 @@ pub fn run_tui(
                 });
             }
             // --- Modul 2: Suche, Filter & Versteckte Dateien ---
+            InputEvent::Char('X')
+                if panes[active_pane]
+                    .as_ref()
+                    .is_some_and(|p| p.tab == Tab::TopFiles) =>
+            {
+                target_prompt = Some(TargetPrompt {
+                    input: String::new(),
+                    pending: PendingAfterTarget::TopExport,
+                });
+            }
+            InputEvent::Char('/')
+                if mc_features.search_filter
+                    && panes[active_pane]
+                        .as_ref()
+                        .is_some_and(|p| p.tab == Tab::TopFiles) =>
+            {
+                target_prompt = Some(TargetPrompt {
+                    input: panes[active_pane].as_ref().unwrap().top_filter.clone(),
+                    pending: PendingAfterTarget::TopFilter,
+                });
+            }
             InputEvent::Char('/') if mc_features.search_filter => {
                 let cur_f = panes[active_pane].as_ref().unwrap().vm.filter().to_string();
                 target_prompt = Some(TargetPrompt {

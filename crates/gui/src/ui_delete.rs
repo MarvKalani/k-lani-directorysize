@@ -438,6 +438,11 @@ impl DirectorySizeApp {
             out.report.delta = delta(&volume, before_space);
             out.report.bytes = out.freed;
             out.report.permanent = mode == DeleteMode::Permanent;
+            let _ = dirsize_core::cleanup::history::record(
+                out.report.completed,
+                out.report.bytes,
+                out.report.delta,
+            );
             (vm, peer, out)
         });
         self.delete_job = Some(Job {

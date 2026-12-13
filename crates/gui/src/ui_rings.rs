@@ -7,7 +7,39 @@ use super::*;
 use dirsize_core::TreeStore;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+#[derive(Default)]
+struct Picks {
+    ids: HashSet<NodeId>,
+    anchor: Option<NodeId>,
+}
+impl Picks {
+    fn click(&mut self, id: NodeId, ctrl: bool, shift: bool, siblings: &[NodeId]) {
+        if shift {
+            let from = siblings.iter().position(|k| Some(*k) == self.anchor);
+            let to = siblings.iter().position(|k| *k == id);
+            if !ctrl {
+                self.ids.clear();
+            }
+            if let (Some(a), Some(b)) = (from, to) {
+                self.ids.extend(&siblings[a.min(b)..=a.max(b)]);
+                return;
+            }
+        }
+        if !ctrl || !self.ids.remove(&id) {
+            self.ids.insert(id);
+        }
+        self.anchor = Some(id);
+    }
+    fn paths(&self, store: &TreeStore, id: NodeId) -> Vec<PathBuf> {
+        if self.ids.contains(&id) {
+            self.ids.iter().map(|&k| store.full_path(k)).collect()
+        } else {
+            vec![store.full_path(id)]
+        }
+    }
+}
 pub(super) struct Rings {
+    picks: Picks,
     key: (u64, NodeId, SizeMode),
     face: RingLayer,
     behind: Option<RingLayer>,
@@ -178,6 +210,7 @@ impl Rings {
                 .unwrap_or_else(|| RingLayer::new(store, folder, key.2))
         };
         let mut next = Self {
+            picks: Default::default(),
             key,
             face: layer_for(key.1),
             behind: trail.last().copied().map(layer_for),
@@ -701,6 +734,48 @@ impl DirectorySizeApp {
                         .unwrap_or_else(|| p.display().to_string())
                 })
         };
+        let mut collect = None;
+        ui.horizontal_wrapped(|ui| {
+            if rings.picks.ids.is_empty() {
+                ui.weak(lang.text(
+                    "Strg/Cmd + Klick · auswählen     Umschalt · Bereich auf derselben Ebene",
+                    "Ctrl/Cmd + click · select     Shift · range within one folder",
+                ));
+            } else {
+                let ids =
+                    store.dedup_selection(&rings.picks.ids.iter().copied().collect::<Vec<_>>());
+                let bytes: u64 = ids
+                    .iter()
+                    .filter_map(|&id| store.get(id))
+                    .map(|n| {
+                        if key.2 == SizeMode::Allocated {
+                            n.allocated_size
+                        } else {
+                            n.logical_size
+                        }
+                    })
+                    .sum();
+                ui.strong(format!(
+                    "{} {} · {}",
+                    ids.len(),
+                    lang.text("ausgewählt", "selected"),
+                    fmt(bytes)
+                ));
+                if ui
+                    .button(lang.text("In den Löschkorb", "Add to basket"))
+                    .clicked()
+                {
+                    collect = Some(ids);
+                }
+                if ui
+                    .button(lang.text("Auswahl aufheben", "Clear selection"))
+                    .clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    rings.picks = Picks::default();
+                }
+            }
+        });
         let other_label = lang.text("Weitere kleine Einträge", "Other small entries");
         let up_possible = self.nav_dir != NodeId::ROOT;
         let mut target: Option<NodeId> = None;
@@ -837,7 +912,7 @@ impl DirectorySizeApp {
                     .and_then(|i| rings.face.arcs[i].id)
                 {
                     response
-                        .dnd_set_drag_payload(ui_basket::CollectDrag(vec![store.full_path(id)]));
+                        .dnd_set_drag_payload(ui_basket::CollectDrag(rings.picks.paths(store, id)));
                 }
             }
             let hovered =
@@ -869,7 +944,9 @@ impl DirectorySizeApp {
                     if !related {
                         color = lerp(color, pal.bg_base, 0.44);
                     }
-                    if active {
+                    if arc.id.is_some_and(|id| rings.picks.ids.contains(&id)) {
+                        color = pal.accent;
+                    } else if active {
                         color = lerp(color, pal.text_primary, 0.14);
                     }
                     append_sector(
@@ -1103,7 +1180,7 @@ impl DirectorySizeApp {
                         a.id.filter(|_| resp.drag_started_by(egui::PointerButton::Primary))
                     {
                         resp.dnd_set_drag_payload(ui_basket::CollectDrag(
-                            vec![store.full_path(id)],
+                            rings.picks.paths(store, id),
                         ));
                     }
                     let collected = marked(a.id.or(Some(a.parent)));
@@ -1138,7 +1215,9 @@ impl DirectorySizeApp {
                         );
                     }
                     let name = a.id.map_or(other_label.to_string(), name_of);
-                    let name = if collected {
+                    let name = if a.id.is_some_and(|id| rings.picks.ids.contains(&id)) {
+                        format!("● {name}")
+                    } else if collected {
                         format!("✓ {name}")
                     } else {
                         name
@@ -1266,9 +1345,9 @@ impl DirectorySizeApp {
                             })
                             .inner;
                         if resp.drag_started() {
-                            resp.dnd_set_drag_payload(ui_basket::CollectDrag(vec![
-                                store.full_path(id)
-                            ]));
+                            resp.dnd_set_drag_payload(ui_basket::CollectDrag(
+                                rings.picks.paths(store, id),
+                            ));
                         }
                         if resp.clicked() {
                             target = Some(id);
@@ -1322,7 +1401,31 @@ impl DirectorySizeApp {
                 parent,
             });
         }
+        if let Some(ids) = collect {
+            rings.picks = Picks::default();
+            self.collect_nodes(&ids, false);
+            return;
+        }
         if let Some(id) = target {
+            let m = ui.input(|i| i.modifiers);
+            if (m.shift || m.command || m.ctrl)
+                && store.get(id).is_some_and(|n| n.parent.is_some())
+                && id != self.nav_dir
+                && store.get(self.nav_dir).is_none_or(|n| n.parent != id)
+            {
+                let parent = store.get(id).unwrap().parent;
+                let siblings: Vec<_> = rings
+                    .face
+                    .arcs
+                    .iter()
+                    .filter(|a| a.parent == parent)
+                    .filter_map(|a| a.id)
+                    .collect();
+                rings
+                    .picks
+                    .click(id, m.command || m.ctrl, m.shift, &siblings);
+                return;
+            }
             if store.get(id).is_some_and(|n| n.is_dir()) {
                 self.navigate_to_dir(id, true);
             } else {
@@ -1517,4 +1620,17 @@ mod tests {
         assert_eq!(b.behind.as_ref().unwrap().folder, NodeId::ROOT);
         assert!(open(NodeId::ROOT, Some(b)).behind.is_none());
     }
+}
+
+#[test]
+fn ring_picks_range_is_local_and_ctrl_toggles() {
+    let mut p = Picks::default();
+    let ids = [NodeId(5), NodeId(2), NodeId(9)];
+    p.click(ids[2], true, false, &ids);
+    p.click(ids[0], false, true, &ids);
+    assert_eq!(p.ids.len(), 3);
+    p.click(ids[1], true, false, &ids);
+    assert!(!p.ids.contains(&ids[1]));
+    p.click(NodeId(8), false, true, &[NodeId(8)]);
+    assert_eq!(p.ids, HashSet::from([NodeId(8)]));
 }

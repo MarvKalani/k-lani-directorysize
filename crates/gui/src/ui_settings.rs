@@ -1263,8 +1263,8 @@ fn confirm_log_clear(ui: &mut egui::Ui, lang: Lang, pal: theme::Palette) -> bool
     let mut confirmed = false;
     ui.menu_button(RichText::new(lang.strings().log_clear).color(pal.danger),|ui|{
         ui.set_max_width(360.);
-        ui.label(lang.text("Auch Hardlink-Referenzen, erkannte Abweichungen und Rückgängig-Einträge werden gelöscht.",
-            "This also clears hard-link references, detected changes and undo history."));
+        ui.label(lang.text("Auch Aufräumverlauf, Hardlink-Referenzen, erkannte Abweichungen und Rückgängig-Einträge werden gelöscht.",
+            "This also clears cleanup history, hard-link references, detected changes and undo history."));
         ui.label(lang.text("Schreibschutz bleibt aktiv. Ohne gespeicherte Rechte kann DirectorySize ihn nicht mehr aufheben.",
             "Write protection stays active. Without the saved permissions DirectorySize can no longer remove it."));
         if ui.button(lang.text("Protokoll endgültig löschen","Permanently clear log")).clicked(){

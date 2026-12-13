@@ -42,3 +42,10 @@ Binary distributions include third-party notices in `THIRD-PARTY-LICENSES.txt` a
 - On Windows, the desktop app opens files by passing the path to Explorer. Folder pickers receive the initial path through an environment variable on Windows or an AppleScript argument when using `osascript` on macOS.
 - The terminal UI and the file tree printed by `k-dirsize scan` replace terminal control characters and Unicode bidirectional formatting controls in displayed names.
 - The MCP server starts in read-only mode. Use `--root <DIR>` to restrict its scope and `--allow-trash` to enable recoverable moves. For build-only access, use `--root <DIR> --allow-cargo-trash`. This authorizes the agent to execute plans only for eligible idle Rust incremental caches within scope, without a second UI confirmation. The configured root itself is protected. Emptying the user’s trash requires `--allow-empty-trash` and permanently removes eligible items. It limits incoming messages to 1 MiB and batches to 32 requests. The trash action protects the user's home directory and the credential directories `.ssh`, `.gnupg`, `.aws` and `.kube` within it. [MCP guide](docs/MCP.md)
+
+
+## Optional advice and local history
+
+The direct AI panel uses fixed provider endpoints, sends only after reviewing and confirming each request, and treats replies as text. User-entered text and optionally relative paths may identify sensitive information. [Provider setup](docs/MCP.md#direct-advice-in-the-desktop-app)
+
+With persistent activity logging enabled, cleanup receipts also append the UTC day, completed item count, processed bytes and observed free-space change to `cleanup-history.tsv` beside the log. This file contains no paths or prompts. Clearing the activity log also clears these summaries.

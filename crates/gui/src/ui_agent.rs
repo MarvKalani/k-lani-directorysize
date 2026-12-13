@@ -1,9 +1,11 @@
 //! Prepare a scoped stdio connection. Never start a provider or send a path automatically.
 use super::*;
+mod direct;
 use dirsize_core::json::Json;
 
 #[derive(Default)]
 pub(super) struct Agent {
+    pub direct: direct::Direct,
     root: Option<PathBuf>,
     cargo: bool,
 }
@@ -24,6 +26,7 @@ fn config(exe: &str, root: &str, cargo: bool) -> String {
 impl Agent {
     pub fn show(&mut self, ui: &mut egui::Ui, root: Option<PathBuf>, lang: Lang) {
         if self.root != root {
+            self.direct = Default::default();
             self.root = root;
             self.cargo = false;
         }

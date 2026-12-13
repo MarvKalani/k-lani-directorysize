@@ -4,6 +4,13 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+- Mehrfachauswahl im Ring mit Strg/Cmd und Umschalt, gemeinsame Übergabe an den Löschkorb. Hardlinks werden nach Herkunft gefiltert und erkannte Werkzeugpfade vor dem Entkoppeln geschützt.
+- Fotos nach mehreren bevorzugten Ordnern priorisieren und zwei Archive nach Konfliktprüfung in einem neuen Ordner zusammenführen. Beide Quellen bleiben erhalten.
+- Commander mit unabhängigen Tabs pro Seite und sortierbaren Suchtreffern. Im Terminal lassen sich die Top 100 filtern und exportieren.
+- Aufräumverlauf mit getrennten Werten für bearbeitete Daten und gemessene Platzänderung. Direkte KI-Anfragen an Ollama, OpenAI und Anthropic benötigen für jede Übermittlung eine ausdrückliche Freigabe.
+- Automatische Linux-Scans erhöhen bei anhaltenden Wartezeiten die Zahl der Lese-Threads. Der Vergleichstest mit verzögertem Datenträger läuft in einer isolierten VM.
+- Windows-Pfade mit Schrägstrichen werden beim Fotovergleich korrekt hervorgehoben. Die schreibgeschützte MCP-Vorschau erkennt das Home-Verzeichnis auch über einen symbolischen Pfad.
+
 - Aufräumen, Löschkorb und MCP berücksichtigen den Speicherplatz einer mehrfach verknüpften Datei einmal, wenn alle Namen ausgewählt sind. Bei einem verbleibenden Hardlink bleibt der Platz belegt. Die Größen im Scan bleiben unverändert.
 - Beim Leeren des Papierkorbs prüft das MCP die erwartete Änderung der Linkzahl nach dem Entfernen eines Namens am geöffneten Datei-Handle. Damit kann es weitere ausgewählte Namen derselben Datei prüfen und entfernen.
 

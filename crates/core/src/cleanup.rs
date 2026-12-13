@@ -10,6 +10,7 @@ use crate::mc_tools::wildcard_match;
 use crate::{NodeId, TreeStore};
 use std::collections::{HashMap, HashSet};
 
+pub mod history;
 mod installers;
 pub mod safety;
 pub use installers::{DownloadCandidates, InstallerReason};

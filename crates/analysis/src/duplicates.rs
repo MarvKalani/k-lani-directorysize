@@ -10,6 +10,7 @@ use std::time::SystemTime;
 mod clone_file;
 pub mod hardlinks;
 pub mod integrity;
+pub mod merge;
 pub mod protection;
 
 const BLOCK: usize = 64 * 1024;

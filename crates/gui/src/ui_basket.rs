@@ -66,7 +66,7 @@ impl DirectorySizeApp {
         self.collect_nodes(ids, true);
     }
 
-    fn collect_nodes(&mut self, ids: &[NodeId], toggle: bool) {
+    pub(super) fn collect_nodes(&mut self, ids: &[NodeId], toggle: bool) {
         let tr = self.settings.lang.strings();
         let Some(store) = self.vm.store() else {
             return;

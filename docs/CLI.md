@@ -18,6 +18,8 @@
 - `--threads N` setzt die Workerzahl für Verfahren mit paralleler Verzeichnissuche. Bei 0 wird die Anzahl automatisch bestimmt.
 - `--cross-fs` erlaubt das Überschreiten von Dateisystemgrenzen.
 
+Im Tab **Top 100** öffnet `/` den Filter. `*.jpg 10 30` zeigt die größten JPG-Dateien ab 10 MiB, die seit mindestens 30 Tagen unverändert sind. Größe und Alter sind optional. `*` akzeptiert alle Dateitypen. Esc setzt den Filter zurück. `X` exportiert die angezeigte Liste als CSV, HTML, XLSX oder PDF in eine neue Datei. Das Format ergibt sich aus der Endung.
+
 ## scan
 
 `k-dirsize scan [PFAD] [OPTIONEN]` gibt den Verzeichnisbaum und eine Zusammenfassung im Terminal aus. Standardpfad ist das aktuelle Verzeichnis.

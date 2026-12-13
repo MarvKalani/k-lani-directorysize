@@ -22,10 +22,16 @@ pub(super) struct Plan {
 struct Protection<'a> {
     managed: bool,
     archives: &'a [PathBuf],
-    preferred: Option<&'a Path>,
+    preferred: &'a [PathBuf],
 }
 
 impl Protection<'_> {
+    fn rank(self, p: &Photo) -> usize {
+        self.preferred
+            .iter()
+            .position(|dir| p.path.starts_with(dir))
+            .unwrap_or(usize::MAX)
+    }
     fn contains(self, p: &Photo) -> bool {
         self.archives.iter().any(|dir| p.path.starts_with(dir))
             || self.managed && dirsize_core::explain::managed_folder(&p.path).is_some()
@@ -60,7 +66,7 @@ impl Plan {
             };
             let priority = (
                 !protect.contains(p),
-                !protect.preferred.is_some_and(|d| p.path.starts_with(d)),
+                protect.rank(p),
                 inside(p),
                 p.reclaimable_bytes,
             );
@@ -151,8 +157,8 @@ fn folders(
                 g.photos
                     .iter()
                     .map(|h| &h.photo)
-                    .filter(|p| protect.preferred.is_some_and(|d| p.path.starts_with(d)))
-                    .min_by_key(|p| p.reclaimable_bytes)
+                    .filter(|p| protect.rank(p) != usize::MAX)
+                    .min_by_key(|p| (protect.rank(p), p.reclaimable_bytes))
             });
         for (dir, (mut count, mut bytes)) in within {
             if let Some(p) = pinned {
@@ -291,6 +297,11 @@ impl Batch {
             out.report.completed = out.done.len();
             out.report.failed = out.errors.len().saturating_sub(out.report.skipped);
             out.report.bytes = out.bytes;
+            let _ = dirsize_core::cleanup::history::record(
+                out.report.completed,
+                out.report.bytes,
+                out.report.delta,
+            );
             let _ = tx.send(out);
             ctx.request_repaint();
         });
@@ -391,7 +402,7 @@ pub(super) struct Selection {
     action: Action,
     draft: Option<Draft>,
     pub archives: Vec<PathBuf>,
-    pub preferred: Option<PathBuf>,
+    pub preferred: Vec<PathBuf>,
     thumbs: Thumbs,
     pub review: Option<Review>,
     pub outcome: Option<Outcome>,
@@ -413,7 +424,7 @@ impl Default for Selection {
             action: Action::Trash,
             draft: None,
             archives: Vec::new(),
-            preferred: None,
+            preferred: Vec::new(),
             thumbs: Thumbs::default(),
             review: None,
             outcome: None,
@@ -461,7 +472,7 @@ impl Selection {
         Protection {
             managed: self.protected,
             archives: &self.archives,
-            preferred: self.preferred.as_deref(),
+            preferred: &self.preferred,
         }
     }
 
@@ -490,12 +501,8 @@ impl Selection {
             .or_else(|| {
                 g.photos
                     .iter()
-                    .filter(|h| {
-                        self.preferred
-                            .as_ref()
-                            .is_some_and(|d| h.photo.path.starts_with(d))
-                    })
-                    .min_by_key(|h| h.photo.reclaimable_bytes)
+                    .filter(|h| self.protection().rank(&h.photo) != usize::MAX)
+                    .min_by_key(|h| (self.protection().rank(&h.photo), h.photo.reclaimable_bytes))
             })
             .or_else(|| g.photos.first())
             .map(|h| h.photo.id)
@@ -505,11 +512,7 @@ impl Selection {
             lang.text("Manuelle Wahl", "Manually chosen")
         } else if self.locked(photo) {
             lang.text("Geschützter Ordner", "Protected folder")
-        } else if self
-            .preferred
-            .as_ref()
-            .is_some_and(|p| photo.path.starts_with(p))
-        {
+        } else if self.protection().rank(photo) != usize::MAX {
             lang.text("Bevorzugter Ordner", "Preferred folder")
         } else {
             lang.text("Erster Pfad", "First path")
@@ -599,6 +602,7 @@ impl Selection {
     }
 
     pub fn clear_draft(&mut self) {
+        self.review = None;
         self.draft = None;
     }
 
@@ -632,8 +636,12 @@ impl Selection {
                     if path == scope {
                         return false;
                     }
-                    if ui.button(lang.text("Bevorzugen","Prefer this folder")).on_hover_text(lang.text("Bevorzugtes Original, außer bei manueller Wahl oder geschütztem Ordner.","Prefer these originals unless manually chosen or protected.")).clicked(){
-                        self.preferred=Some(path.clone());self.dirty_folders=true;self.draft=None;
+                    if ui.add_enabled(!self.preferred.contains(path),egui::Button::new(lang.text("Bevorzugen","Prefer this folder")))
+                        .on_hover_text(lang.text("Zur Prioritätenliste hinzufügen. Schutz und manuelle Wahl haben Vorrang.","Append to priorities. Protection and manual choices take precedence.")).clicked(){
+                        self.preferred.push(path.clone());
+                        self.dirty_folders=true;
+                        self.draft=None;
+                        self.review=None;
                     }
                     let overlap = basket
                         .entries()
@@ -1290,6 +1298,23 @@ mod tests {
     }
 
     #[test]
+    fn ranked_folders_and_manual_original() {
+        let g = group(&[("/p/a/1", 1, 100), ("/p/b/1", 1, 100), ("/p/c/1", 1, 100)]);
+        let mut sel = Selection {
+            preferred: vec!["/p/c".into(), "/p/b".into()],
+            ..Default::default()
+        };
+        assert_eq!(sel.original(&g), Some(NodeId(3)));
+        sel.preferred.swap(0, 1);
+        assert_eq!(sel.original(&g), Some(NodeId(2)));
+        let mut plan = Plan::default();
+        plan.add_group(&g, None, None, Action::Trash, sel.protection());
+        assert!(plan.pairs.iter().all(|p| p.source == Path::new("/p/b/1")));
+        sel.choose_original(&g, &g.photos[0].photo);
+        assert_eq!(sel.original(&g), Some(NodeId(1)));
+    }
+
+    #[test]
     fn multiple_archives_override_preference_and_manual_original_never_unlocks_them() {
         let g = group(&[
             ("/p/a/1", 1, 100),
@@ -1298,7 +1323,7 @@ mod tests {
             ("/p/c/1", 1, 100),
         ]);
         let mut sel = Selection {
-            preferred: Some("/p/c".into()),
+            preferred: vec!["/p/c".into()],
             ..Default::default()
         };
         assert_eq!(sel.original(&g), Some(NodeId(4)));
@@ -1322,7 +1347,7 @@ mod tests {
         ]);
         let protected = Protection {
             archives: &["/photos/backup".into()],
-            preferred: None,
+            preferred: &[],
             managed: false,
         };
         for action in [Action::Trash, Action::Hardlink] {
@@ -1402,7 +1427,15 @@ fn path_parts(file: &Path, other: &Path) -> Vec<(String, bool)> {
     let mut rest = file.as_os_str();
     let mut against = other.components();
     for component in file.components() {
-        let text = component.as_os_str().to_string_lossy();
+        // Windows components normalize the root separator even for forward-slash input.
+        let token = if component == std::path::Component::RootDir
+            && rest.to_string_lossy().starts_with('/')
+        {
+            std::ffi::OsStr::new("/")
+        } else {
+            component.as_os_str()
+        };
+        let text = token.to_string_lossy();
         let remaining = rest.to_string_lossy();
         let Some(at) = remaining.find(text.as_ref()) else {
             return vec![(file.display().to_string(), true)];

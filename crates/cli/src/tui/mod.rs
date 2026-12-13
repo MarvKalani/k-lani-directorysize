@@ -192,6 +192,8 @@ enum PendingAfterTarget {
     Rename(PathBuf),
     NewFile(PathBuf),
     Filter,
+    TopFilter,
+    TopExport,
     TreeSearch,
     SelectPattern(bool),
     ShellCmd(PathBuf),
@@ -276,6 +278,8 @@ struct PaneState {
     scroll: usize,
     marked: HashSet<NodeId>,
     top_files_cache: Vec<NodeId>,
+    top_filter: String,
+    top_mode: Option<SizeMode>,
     /// Cleanup finds and their node ids (same order), computed when the tab is opened.
     cleanup_cache: Vec<dirsize_core::cleanup::Finding>,
     cleanup_ids: Vec<NodeId>,
@@ -283,6 +287,26 @@ struct PaneState {
     cleanup_rules: Vec<dirsize_core::cleanup::Rule>,
     ext_cache: Vec<(String, dirsize_core::ExtensionStat)>,
     cache_gen: u64,
+}
+
+fn parse_top_filter(raw: &str) -> Result<dirsize_core::report::FileFilter, String> {
+    let mut parts = raw.split_whitespace();
+    let ext = parts.next().unwrap_or("");
+    let err = "*.jpg 10 30  (MiB, Tage / days)";
+    let min_mib = parts.next().unwrap_or("0").parse().map_err(|_| err)?;
+    let min_age_days = parts.next().unwrap_or("0").parse().map_err(|_| err)?;
+    if parts.next().is_some() {
+        return Err(err.into());
+    }
+    Ok(dirsize_core::report::FileFilter {
+        extension: if ext == "*" {
+            String::new()
+        } else {
+            ext.to_owned()
+        },
+        min_mib,
+        min_age_days,
+    })
 }
 
 impl PaneState {
@@ -338,6 +362,8 @@ impl PaneState {
             scroll: 0,
             marked: HashSet::new(),
             top_files_cache: Vec::new(),
+            top_filter: String::new(),
+            top_mode: None,
             cleanup_cache: Vec::new(),
             cleanup_ids: Vec::new(),
             cleanup_gen: None,
@@ -349,12 +375,38 @@ impl PaneState {
         Ok(pane)
     }
 
+    fn set_top_filter(&mut self, raw: String) -> Result<(), String> {
+        parse_top_filter(&raw)?;
+        self.top_filter = raw;
+        self.top_mode = None;
+        self.marked.clear();
+        self.cursor = 0;
+        self.scroll = 0;
+        self.sync_caches();
+        Ok(())
+    }
+    fn export_top(&self, path: &std::path::Path, lang: Lang) -> Result<(), String> {
+        let kind =
+            dirsize_analysis::report::FormatKind::from_path(path).ok_or("CSV, HTML, XLSX, PDF")?;
+        let store = self.vm.store().ok_or("No scan")?;
+        kind.save(
+            path,
+            store,
+            NodeId::ROOT,
+            &self.top_files_cache,
+            lang == Lang::De,
+            &dirsize_core::report::Column::ALL,
+        )
+        .map_err(|e| e.to_string())
+    }
     fn sync_caches(&mut self) {
         let cur_gen = self.vm.store().map(|s| s.generation()).unwrap_or(0);
-        if cur_gen != self.cache_gen {
+        if cur_gen != self.cache_gen || self.top_mode != Some(self.vm.size_mode()) {
             if let Some(store) = self.vm.store() {
                 let by_alloc = self.vm.size_mode() == SizeMode::Allocated;
-                self.top_files_cache = store.top_files_in_subtree(NodeId::ROOT, 100, by_alloc);
+                self.top_mode = Some(self.vm.size_mode());
+                let f = parse_top_filter(&self.top_filter).unwrap_or_default();
+                self.top_files_cache = f.largest(store, NodeId::ROOT, 100, by_alloc);
                 self.ext_cache = store.extensions_in_subtree(NodeId::ROOT, 50, by_alloc);
                 self.marked
                     .retain(|&id| store.get(id).map(|n| !n.is_deleted()).unwrap_or(false));
@@ -1049,4 +1101,28 @@ mod selection_tests {
         pane.marked.insert(pane.top_files_cache[0]);
         assert!(pane.resolve_targets().is_empty());
     }
+}
+
+#[test]
+fn top_filter_precedes_limit_and_exports_only_visible_rows() {
+    let dir = dirsize_core::temp_dir::TempDir::new().unwrap();
+    let root = dir.path();
+    for i in 0..105 {
+        std::fs::write(root.join(format!("{i}.txt")), vec![0; 8192]).unwrap();
+    }
+    std::fs::write(root.join("x.jpg"), b"1").unwrap();
+    let mut p = PaneState::scan(root.into(), &ScanOptions::default(), DefaultSort::Size).unwrap();
+    p.tab = Tab::TopFiles;
+    p.marked.insert(p.top_files_cache[0]);
+    p.set_top_filter("*.jpg".into()).unwrap();
+    assert_eq!(p.top_files_cache.len(), 1);
+    assert!(p.marked.is_empty());
+    let path = root.join("report.csv");
+    p.export_top(&path, Lang::En).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("x.jpg") && !text.contains(".txt"));
+    assert!(p.export_top(&path, Lang::En).is_err());
+    assert!(p.set_top_filter("jpg oops".into()).is_err());
+    p.set_top_filter("* 1 0".into()).unwrap();
+    assert!(p.top_files_cache.is_empty());
 }

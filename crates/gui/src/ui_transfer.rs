@@ -54,17 +54,51 @@ pub(super) struct SearchPanel {
     pub open: bool,
     pub returning: bool,
     query: String,
-    hits: Vec<PathBuf>,
+    hits: Vec<(NodeId, u64, PathBuf)>,
+    order: Option<(usize, bool)>,
     marks: HashSet<usize>,
     anchor: Option<usize>,
     offset: f32,
 }
 impl SearchPanel {
+    fn reorder(&mut self, by: usize, store: Option<&dirsize_core::TreeStore>) {
+        let desc = self
+            .order
+            .filter(|(k, _)| *k == by)
+            .map_or(by >= 2, |(_, old)| !old);
+        let selected: HashSet<_> = self.marks.iter().map(|&i| self.hits[i].0).collect();
+        let data = |id| store.and_then(|s| s.get(id));
+        self.hits.sort_by(|a, b| {
+            let cmp = match by {
+                0 => a.2.file_name().cmp(&b.2.file_name()),
+                1 => a.2.cmp(&b.2),
+                2 => a.1.cmp(&b.1),
+                3 => data(a.0)
+                    .map(|n| n.logical_size)
+                    .cmp(&data(b.0).map(|n| n.logical_size)),
+                4 => data(a.0)
+                    .map(|n| n.mtime_secs)
+                    .cmp(&data(b.0).map(|n| n.mtime_secs)),
+                _ => a.2.extension().cmp(&b.2.extension()),
+            };
+            (if desc { cmp.reverse() } else { cmp }).then_with(|| a.2.cmp(&b.2))
+        });
+        self.marks = self
+            .hits
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| selected.contains(&r.0))
+            .map(|(i, _)| i)
+            .collect();
+        self.order = Some((by, desc));
+        self.anchor = None;
+        self.offset = 0.;
+    }
     pub fn from_search(sm: GuiSearchModal) -> Self {
         Self {
             open: true,
             query: sm.query,
-            hits: sm.results.into_iter().map(|r| r.2).collect(),
+            hits: sm.results,
             ..Default::default()
         }
     }
@@ -293,6 +327,11 @@ impl DirectorySizeApp {
             }
             return p.open;
         }
+        let store = if right {
+            self.secondary_pane.as_ref().and_then(|sp| sp.vm.store())
+        } else {
+            self.vm.store()
+        };
         let mut jump = None;
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!(
@@ -309,23 +348,73 @@ impl DirectorySizeApp {
                 *p = Default::default();
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            for (i, key) in [
+                lang.text("Name", "Name"),
+                lang.text("Pfad", "Path"),
+                lang.text("Belegt", "Allocated"),
+                lang.text("Logisch", "Logical"),
+                lang.text("Datum", "Date"),
+                lang.text("Typ", "Type"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let arrow = match p.order {
+                    Some((k, d)) if k == i => {
+                        if d {
+                            " ↓"
+                        } else {
+                            " ↑"
+                        }
+                    }
+                    _ => "",
+                };
+                if ui
+                    .selectable_label(!arrow.is_empty(), format!("{key}{arrow}"))
+                    .clicked()
+                {
+                    p.reorder(i, store);
+                }
+            }
+        });
         let result = ScrollArea::vertical()
             .id_salt(("panel-results", right))
             .vertical_scroll_offset(p.offset)
             .show_rows(ui, 23., p.hits.len(), |ui, range| {
                 for i in range {
+                    let (id, alloc, path) = &p.hits[i];
+                    let node = store.and_then(|s| s.get(*id));
+                    let value = match p.order.map(|(k, _)| k) {
+                        Some(3) => node.map(|n| {
+                            format_size_locale(n.logical_size, self.settings.size_unit_style, lang)
+                        }),
+                        Some(4) => node.map(|n| dirsize_core::format_iso_date_utc(n.mtime_secs)),
+                        Some(5) => Some(
+                            path.extension()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                        ),
+                        _ => Some(format_size_locale(
+                            *alloc,
+                            self.settings.size_unit_style,
+                            lang,
+                        )),
+                    }
+                    .unwrap_or_default();
                     let row = ui
                         .add_sized(
                             [ui.available_width(), 23.],
                             egui::Button::selectable(
                                 p.marks.contains(&i),
-                                p.hits[i].display().to_string(),
+                                format!("{}  {}", value, path.display()),
                             )
                             .truncate(),
                         )
-                        .on_hover_text(p.hits[i].display().to_string());
+                        .on_hover_text(p.hits[i].2.display().to_string());
                     if row.double_clicked() {
-                        jump = Some(p.hits[i].clone());
+                        jump = Some(p.hits[i].2.clone());
                     } else if row.clicked() {
                         let (ctrl, shift) = ui.input(|i| {
                             (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift)
@@ -410,4 +499,19 @@ mod tests {
         std::fs::write(dest.join("test"), b"existing").unwrap();
         assert!(!plan.check(store));
     }
+}
+
+#[test]
+fn sorting_results_preserves_paths_and_clears_range() {
+    let mut p = SearchPanel {
+        hits: vec![(NodeId(1), 5, "/a".into()), (NodeId(2), 20, "/b".into())],
+        ..Default::default()
+    };
+    p.marks.insert(0);
+    p.anchor = Some(0);
+    p.reorder(2, None);
+    assert_eq!(p.hits[0].0, NodeId(2));
+    assert!(p.marks.contains(&1) && p.anchor.is_none());
+    p.reorder(2, None);
+    assert!(p.marks.contains(&0));
 }
