@@ -100,17 +100,18 @@ mod tests {
 
     #[test]
     fn operating_system_roots_are_hidden_by_default() {
-        assert!(dirsize_core::cleanup::scope::system(std::path::Path::new(
-            "/usr/lib"
-        )));
-        assert!(dirsize_core::cleanup::scope::system(std::path::Path::new(
-            r"C:\Windows\System32"
-        )));
-        assert!(dirsize_core::cleanup::scope::system(std::path::Path::new(
-            r"C:\Program Files\Vendor"
-        )));
-        assert!(!dirsize_core::cleanup::scope::system(std::path::Path::new(
-            "/home/test/Windows"
-        )));
+        use dirsize_core::cleanup::scope::system;
+        use std::path::Path;
+
+        #[cfg(unix)]
+        {
+            assert!(system(Path::new("/usr/lib")));
+            assert!(!system(Path::new("/home/test/Windows")));
+        }
+        assert!(system(Path::new(r"C:\Windows\System32")));
+        assert!(system(Path::new("C:/Windows/System32")));
+        assert!(system(Path::new(r"C:\Program Files\Vendor")));
+        assert!(!system(Path::new(r"C:\Users\test\Windows")));
+        assert!(!system(Path::new(r"C:\Program Files Backup\Vendor")));
     }
 }
