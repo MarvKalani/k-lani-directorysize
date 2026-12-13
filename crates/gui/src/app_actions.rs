@@ -57,6 +57,7 @@ impl DirectorySizeApp {
             self.status_toast = Some((error, true));
             return;
         }
+        self.guide = Default::default();
         self.multi_selected.clear();
         self.selection_anchor = None;
         self.top_sel = None;

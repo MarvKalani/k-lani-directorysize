@@ -24,6 +24,7 @@ mod ui_delete;
 mod ui_details;
 mod ui_editor;
 mod ui_excludes;
+mod ui_guide;
 mod ui_hardlinks;
 mod ui_modals;
 mod ui_rings;
@@ -266,6 +267,8 @@ struct GuiSearchModal {
 }
 
 struct DirectorySizeApp {
+    expert: bool,
+    guide: ui_guide::Guide,
     pane_tabs: pane_tabs::PaneTabs,
     transfer: Option<ui_transfer::Transfer>,
     select_after_extract: Option<PathBuf>,
@@ -414,6 +417,8 @@ impl DirectorySizeApp {
         };
 
         let mut app = Self {
+            expert: settings.expert_start,
+            guide: Default::default(),
             transfer: None,
             select_after_extract: None,
             panels: Default::default(),
@@ -587,7 +592,10 @@ impl DirectorySizeApp {
                             self.restore_location(id, target);
                         }
                     }
-                    if std::mem::take(&mut self.pending_start_split) && !self.dual_pane {
+                    if self.expert
+                        && std::mem::take(&mut self.pending_start_split)
+                        && !self.dual_pane
+                    {
                         self.toggle_dual_pane();
                     }
                     // Only a finished scan that stayed on one drive can be compared.
@@ -766,7 +774,7 @@ impl DirectorySizeApp {
                 i.pointer.latest_pos(),
             )
         });
-        let split_on = self.dual_pane && self.secondary_pane.is_some();
+        let split_on = self.expert && self.dual_pane && self.secondary_pane.is_some();
         let over_right =
             split_on && matches!((self.sec_pane_rect, pos), (Some(r), Some(p)) if r.contains(p));
         if hovering {
@@ -807,6 +815,10 @@ impl DirectorySizeApp {
                 .map(|p| p.to_path_buf())
                 .unwrap_or(path.clone())
         };
+        if !self.expert {
+            self.start_scan(dir);
+            return;
+        }
         self.main_view = MainView::Details;
         if over_right {
             let opts = self.scan_options();
@@ -1431,7 +1443,8 @@ impl eframe::App for DirectorySizeApp {
     /// In der Split-Ansicht gehört Tab dem Panelwechsel (wie im MC). Das Event wird hier vor
     /// egui entfernt, sonst gibt egui den Fokus zusätzlich an das erste Textfeld weiter.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if self.analysis.similar.is_open()
+        if !self.expert
+            || self.analysis.similar.is_open()
             || self.delete_job.is_some()
             || self.queued_delete.is_some()
             || self.photo_batch.is_some()
@@ -1529,32 +1542,39 @@ impl eframe::App for DirectorySizeApp {
             return;
         }
         if self.pending_perm_delete.is_none() {
-            self.handle_shortcuts(&ctx);
-            self.handle_mouse_history(&ctx);
-            self.handle_dropped_files(&ctx);
-            self.update_live();
-        }
-        self.sync_basket();
-
-        self.show_top_bar(ui);
-        self.show_scan_navigation(ui);
-        self.show_status_bar(ui);
-        self.show_receipt(ui);
-        self.show_collector_strip(ui);
-        if !self.size_tree_active() && self.main_view != MainView::Ring {
-            self.show_mc_bar(ui);
-            if (self.vm.store().is_some() && self.main_view == MainView::Details)
-                || matches!(
-                    self.main_view,
-                    MainView::Settings | MainView::Excludes | MainView::Log
-                )
-            {
-                self.show_left_navbar(ui);
+            if self.expert {
+                self.handle_shortcuts(&ctx);
+                self.handle_mouse_history(&ctx);
+                self.handle_dropped_files(&ctx);
+                self.update_live();
+            } else {
+                self.guide_input(&ctx);
             }
         }
+        self.sync_basket();
         self.basket_preview = None;
-        self.show_basket_panel(ui);
-        self.show_right_main_panel(ui);
+        if self.expert {
+            self.show_top_bar(ui);
+            self.show_scan_navigation(ui);
+            self.show_status_bar(ui);
+            self.show_receipt(ui);
+            self.show_collector_strip(ui);
+            if !self.size_tree_active() && self.main_view != MainView::Ring {
+                self.show_mc_bar(ui);
+                if (self.vm.store().is_some() && self.main_view == MainView::Details)
+                    || matches!(
+                        self.main_view,
+                        MainView::Settings | MainView::Excludes | MainView::Log
+                    )
+                {
+                    self.show_left_navbar(ui);
+                }
+            }
+            self.show_basket_panel(ui);
+            self.show_right_main_panel(ui);
+        } else {
+            self.show_guide(ui);
+        }
         self.show_permanent_delete_modal(&ctx);
         self.show_scan_errors_modal(&ctx);
         self.show_preview_modal(&ctx);

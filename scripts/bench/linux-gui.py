@@ -73,10 +73,10 @@ def run(output, count, ring):
             rng.shuffle(order)
             for tool in order:
                 name = 'k-dirsize-ring' if ring else tool
-                if ring:
+                if tool == 'k-dirsize-gui':
                     # Only the temporary directory created below is passed as the root.
                     config = Path(os.environ["XDG_CONFIG_HOME"]) / 'k-dirsize/settings.conf'
-                    config.write_text('update_check=false\nresult_layout=tree\nstart_view=folders\nlang=en\n')
+                    config.write_text('update_check=false\nresult_layout=tree\nexpert_start=true\nstart_view=folders\nlang=en\n')
                 values = measure(tool, output / f'{name}-{i}.png', ring)
                 writer.writerow([i, name, *values])
                 stream.flush()

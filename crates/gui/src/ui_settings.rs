@@ -273,13 +273,22 @@ impl DirectorySizeApp {
                             .color(pal.text_primary),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(tr.set_back_to_tree).clicked() {
+                        if self.expert && ui.button(tr.set_back_to_tree).clicked() {
                             self.main_view = self.prev_view;
                         }
                     });
                 });
                 ui.add_space(10.0);
 
+                let lang=self.settings.lang;
+                settings_card(ui,pal,lang.text("Beim Start","On startup"),|ui|{
+                    ui.horizontal_wrapped(|ui|{
+                        changed|=ui.radio_value(&mut self.settings.expert_start,false,lang.text("Einfache Ansicht","Simple view")).changed();
+                        changed|=ui.radio_value(&mut self.settings.expert_start,true,lang.text("Expertenmodus","Expert mode")).changed();
+                    });
+                    ui.weak(lang.text("Gilt ab dem nächsten Start. Zwischen den Ansichten kannst du jederzeit wechseln.","Applies on the next launch. You can switch views at any time."));
+                });
+                ui.add_space(10.);
                 ui.collapsing(self.settings.lang.text("Diagnose", "Diagnostics"), |ui| {
                     if let Some(mem) = self.vm.memory_stats() {
                         ui.label(format!("{} {} · {:.1} B/Node · {}", format_int_locale(mem.live_nodes as u64, self.settings.lang), self.settings.lang.text("Einträge", "entries"), mem.bytes_per_node, self.fmt_size(mem.total_bytes as u64)));

@@ -179,6 +179,7 @@ pub struct AppSettings {
     /// Start-Sortierung beider Panels.
     pub default_sort: DefaultSort,
     /// Beim Start direkt die Split-Ansicht (F9) öffnen.
+    pub expert_start: bool,
     pub start_split: bool,
     pub start_view: StartView,
     /// Abgeschaltete eingebaute Aufräum-Regeln (Kennungen).
@@ -254,6 +255,7 @@ impl Default for AppSettings {
             name_col_width: None,
             audit_log_enabled: true,
             default_sort: DefaultSort::Size,
+            expert_start: false,
             start_split: false,
             start_view: StartView::Folders,
             hide_managed_cleanup: true,
@@ -397,6 +399,7 @@ impl AppSettings {
                         s.default_sort = d;
                     }
                 }
+                "expert_start" => s.expert_start = parse_bool(v, false),
                 "start_split" => s.start_split = parse_bool(v, s.start_split),
                 dirsize_core::exclude::SETTINGS_KEY => {
                     if let Some(e) = ExcludeEntry::from_config_value(v) {
@@ -567,6 +570,7 @@ impl AppSettings {
             "result_layout={}\n",
             if self.size_tree { "tree" } else { "classic" }
         ));
+        body.push_str(&format!("expert_start={}\n", self.expert_start));
         body.push_str(&format!("start_view={}\n", self.start_view.as_str()));
         body.push_str(&format!(
             "hide_managed_cleanup={}\n",

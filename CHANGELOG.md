@@ -4,6 +4,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+- Die neue einfache Ansicht führt von der Speicherbelegung über risikoarme Vorschläge zur Prüfung der Pfade und des freigebbaren Platzes. Verschieben in den Papierkorb ist erst nach ausdrücklicher Auswahl möglich. Im Expertenmodus bleiben die bisherigen Werkzeuge erhalten. Der Startmodus ist unter Einstellungen → Beim Start wählbar.
+- Ring, Ordnergrößen, Anteile und größte Dateien der einfachen Ansicht berücksichtigen Ausnahmen auch innerhalb von Unterordnern. Geschützte Bereiche und standardmäßig System- und Programmordner bleiben ausgeblendet. Rechtsklick blendet weitere Einträge aus. Über „Ausnahmen“ lassen sie sich wieder einblenden.
+
 - Mehrfachauswahl im Ring mit Strg/Cmd und Umschalt, gemeinsame Übergabe an den Löschkorb. Hardlinks werden nach Herkunft gefiltert und erkannte Werkzeugpfade vor dem Entkoppeln geschützt.
 - Fotos nach mehreren bevorzugten Ordnern priorisieren und zwei Archive nach Konfliktprüfung in einem neuen Ordner zusammenführen. Beide Quellen bleiben erhalten.
 - Commander mit unabhängigen Tabs pro Seite und sortierbaren Suchtreffern. Im Terminal lassen sich die Top 100 filtern und exportieren.

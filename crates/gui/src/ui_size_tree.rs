@@ -46,7 +46,11 @@ impl DirectorySizeApp {
             }
         });
         if let Some(path) = target {
-            self.open_quick_access(path);
+            if self.expert {
+                self.open_quick_access(path);
+            } else {
+                self.start_scan(path);
+            }
         }
     }
 

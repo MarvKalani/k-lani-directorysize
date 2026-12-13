@@ -27,34 +27,36 @@ impl Risk {
 }
 
 pub fn protected_path(path: &Path) -> bool {
-    path.components().any(|c| {
-        let n = c.as_os_str().to_string_lossy().to_ascii_lowercase();
-        matches!(
-            n.as_str(),
-            "backup"
-                | "backups"
-                | "sicherung"
-                | "sicherungen"
-                | "snapshot"
-                | "snapshots"
-                | ".snapshots"
-                | "backups.backupdb"
-                | ".git"
-                | ".hg"
-                | ".svn"
-                | ".ssh"
-                | ".gnupg"
-                | ".aws"
-                | ".kube"
-                | ".trash"
-                | ".trashes"
-                | "$recycle.bin"
-        ) || n.starts_with("directorysize-backup-")
-            || n.starts_with(".trash-")
-            || ["backup-", "sicherung-", "backup_", "sicherung_"]
-                .iter()
-                .any(|p| n.starts_with(p))
-    })
+    path.components().any(|c| protected_name(c.as_os_str()))
+}
+
+pub fn protected_name(name: &std::ffi::OsStr) -> bool {
+    let n = name.to_string_lossy().to_ascii_lowercase();
+    matches!(
+        n.as_str(),
+        "backup"
+            | "backups"
+            | "sicherung"
+            | "sicherungen"
+            | "snapshot"
+            | "snapshots"
+            | ".snapshots"
+            | "backups.backupdb"
+            | ".git"
+            | ".hg"
+            | ".svn"
+            | ".ssh"
+            | ".gnupg"
+            | ".aws"
+            | ".kube"
+            | ".trash"
+            | ".trashes"
+            | "$recycle.bin"
+    ) || n.starts_with("directorysize-backup-")
+        || n.starts_with(".trash-")
+        || ["backup-", "sicherung-", "backup_", "sicherung_"]
+            .iter()
+            .any(|p| n.starts_with(p))
 }
 
 /// An open descriptor or executable is a veto, not proof of idleness when absent.

@@ -342,20 +342,44 @@ fn matches(at: At, path: &Path) -> bool {
     match at {
         Abs(abs) => path == Path::new(abs),
         End(end) => {
-            let want: Vec<&str> = end.split('/').collect();
-            let have: Vec<String> = path
-                .components()
-                .rev()
-                .take(want.len())
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect();
-            have.len() == want.len()
-                && have
-                    .iter()
-                    .zip(want.iter().rev())
-                    .all(|(h, w)| h.eq_ignore_ascii_case(w))
+            let mut have = path.components().rev();
+            end.rsplit('/').all(|part| {
+                have.next()
+                    .is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(part))
+            })
         }
     }
+}
+
+/// Check the leaf first so the guide can skip building full paths for ordinary files.
+pub fn needs_managed_check(name: &std::ffi::OsStr) -> bool {
+    static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        KNOWN
+            .iter()
+            .filter(|k| matches!(k.verdict, Verdict::Keep | Verdict::UseTool))
+            .map(|k| match k.at {
+                Abs(path) | End(path) => path.rsplit('/').next().unwrap().to_ascii_lowercase(),
+            })
+            .collect()
+    });
+    let Some(s) = name.to_str() else { return false };
+    if s.len() > 64 {
+        return false;
+    }
+    let mut key = [0u8; 64];
+    key[..s.len()].copy_from_slice(s.as_bytes());
+    key[..s.len()].make_ascii_lowercase();
+    names.contains(std::str::from_utf8(&key[..s.len()]).unwrap())
+}
+
+/// The hand-removal policy uses the same rules as the explanation in the UI.
+pub fn keep_or_use_tool(path: &Path) -> bool {
+    path.file_name().is_some_and(needs_managed_check)
+        && KNOWN
+            .iter()
+            .any(|k| matches!(k.verdict, Verdict::Keep | Verdict::UseTool) && matches(k.at, path))
 }
 
 /// OS-managed directories, including their contents. Component boundaries matter:

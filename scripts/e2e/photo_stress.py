@@ -28,7 +28,7 @@ def test(root):
             (folder / f"IMG_{i:04d}.png").write_bytes(logo + i.to_bytes(4, "little"))
     conf = root / "k-dirsize/settings.conf"
     conf.parent.mkdir()
-    conf.write_text("lang=de\nupdate_check=false\nresult_layout=tree\n")
+    conf.write_text("lang=de\nupdate_check=false\nresult_layout=tree\nexpert_start=true\n")
     proc = sp.Popen([ROOT / 'target/release/k-dirsize-gui', data])
 
     def x(*args):

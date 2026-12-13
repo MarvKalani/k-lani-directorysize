@@ -50,6 +50,12 @@ In this scan, `/usr/lib` accounts for 19.4 GB of the 32.5 GB used by `/usr`. Hov
 
 ## What it does
 
+**Simple view** opens by default. Choose a folder or drive and explore the biggest files and folders. The chart and list use the same filtered totals. Scan exclusions, cleanup exceptions, protected data and, by default, system and application directories are left out. A file with a surviving hard link outside this scope cannot release its storage. Right-click a row to hide it and use **Exclusions** to bring it back.
+
+The second step explains the cleanup suggestions for the whole scan. Only low-risk suggestions are selectable here. Nothing is selected initially. The final step lists the exact paths and the space that could become free after emptying the trash. Moving files to trash requires an explicit click. The guided selection is separate from the expert basket.
+
+Choose **Expert mode** to keep working with the same scan, including program and system folders that were scanned. To open it directly next time, select **Settings → On startup → Expert mode**. Existing view and Commander startup preferences are retained.
+
 **Find what takes the space.** Switch between the size tree and the ring without rescanning. Click a group of small entries to search its contents. Ctrl/Cmd-click ring segments to select several, Shift-click to span siblings and drag the selection into the basket. A fast scan of a folder or a whole drive shows the folder tree with sizes and share bars, the 100 biggest files and the space per file type. The ring chart shows up to six folder levels. Each branch keeps its color as you follow it outward. On Windows, scanning a whole NTFS drive as administrator reads its file table directly.
 
 **Where is the rest?** After scanning a whole drive, k-dirsize compares the space the drive reports as used with what it found in folders and explains the gap: folders without access, snapshots, System Restore, file system overhead, deleted files still held open.

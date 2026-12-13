@@ -23,6 +23,13 @@ impl DirectorySizeApp {
                             .size(15.0)
                             .color(pal.text_primary),
                     );
+                    if self.expert
+                        && ui
+                            .button(self.settings.lang.text("Einfache Ansicht", "Simple view"))
+                            .clicked()
+                    {
+                        self.enter_guide();
+                    }
                     ui.add_space(6.0);
 
                     // Reserve the controls first and give the path field the remaining width.
@@ -1214,7 +1221,7 @@ impl DirectorySizeApp {
                         } else {
                             pal.success
                         }));
-                    } else if self.vm.store().is_some() {
+                    } else if self.expert && self.vm.store().is_some() {
                         ui.label(
                             RichText::new(tr.status_shortcuts)
                                 .size(12.0)

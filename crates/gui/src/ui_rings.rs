@@ -518,7 +518,7 @@ fn disc_reflection(face: Disc, phase: f32, dark: bool) -> egui::Mesh {
 
 /// Append a sector to the layer mesh. Neighbouring sectors are separated by a
 /// small gap. A narrow transparent fringe smooths the curved edges.
-fn append_sector(
+pub(super) fn append_sector(
     mesh: &mut egui::Mesh,
     center: Pos2,
     angles: (f32, f32),

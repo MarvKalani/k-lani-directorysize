@@ -1356,6 +1356,14 @@ impl TreeStore {
             .collect()
     }
 
+    /// Names in this scan and the link count on the volume, including unseen names.
+    pub fn hardlink_groups(&self) -> impl Iterator<Item = (&[NodeId], u64)> + '_ {
+        self.hardlinks
+            .groups
+            .values()
+            .map(|g| (g.links.as_slice(), g.volume_links))
+    }
+
     /// All known names, including groups with only one name inside the scan.
     pub fn hardlink_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.hardlinks.node_to_key.keys().copied()

@@ -11,9 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Funde eines Scans; gültig, solange Wurzel, Baum-Generation und Regeln gleich bleiben.
 pub(super) struct CleanupCache {
     key: (PathBuf, u64, String),
-    rules: Vec<Rule>,
-    findings: Vec<Finding>,
-    downloads: Option<
+    pub(super) rules: Vec<Rule>,
+    pub(super) findings: Vec<Finding>,
+    pub(super) downloads: Option<
         std::sync::mpsc::Receiver<std::collections::HashMap<NodeId, cleanup::InstallerReason>>,
     >,
     #[cfg(windows)]
@@ -123,7 +123,7 @@ fn days_label(days: i64, de: bool) -> String {
 }
 
 impl DirectorySizeApp {
-    fn ensure_cleanup_cache(&mut self) {
+    pub(super) fn ensure_cleanup_cache(&mut self) {
         let Some(store) = self.vm.store() else {
             self.cleanup_cache = None;
             return;
@@ -629,7 +629,7 @@ impl DirectorySizeApp {
                 .color(pal.text_muted),
             );
             ui.add_space(4.0);
-            if ui.checkbox(&mut self.settings.hide_managed_cleanup, t(de, "System- und Programmordner aus Vorschlägen und Löschkorb ausnehmen", "Exclude system and application folders from suggestions and the basket"))
+            if ui.checkbox(&mut self.settings.hide_managed_cleanup, t(de, "System- und Programmordner in der einfachen Ansicht, den Vorschlägen und im Löschkorb ausblenden", "Hide system and application folders in simple view, suggestions and the basket"))
                 .on_hover_text(t(de, "Gilt auch für Inhalte. Bereits gesammelte betroffene Einträge werden aus dem Korb genommen.", "Includes their contents. Enabling this removes matching items from the basket.")).changed() {
                 changed = true;
                 if self.settings.hide_managed_cleanup { self.basket.retain(|e| managed_folder(&e.path).is_none()); self.basket_sync_key=None; }

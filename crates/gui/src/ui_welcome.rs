@@ -20,6 +20,15 @@ impl DirectorySizeApp {
                         Vec2::new(width, 0.0),
                         Layout::top_down(Align::Min),
                         |ui| {
+                            if !self.expert {
+                                ui.label(RichText::new(lang.text("Wo möchtest du Platz schaffen?", "Where do you need more space?")).font(theme::title_font(34.)));
+                                ui.label(RichText::new(lang.text("Wähle ein Laufwerk oder einen Ordner. Der Scan liest nur die Belegung und verändert keine Dateien.", "Choose a drive or folder. Scanning checks disk usage without changing files.")).size(15.).color(pal.text_secondary));
+                                ui.add_space(22.);
+                                if ui.add(egui::Button::new(lang.text("Ordner auswählen …","Choose folder…")).min_size(egui::vec2(166.,34.))).clicked(){
+                                    scan=pick_folder_dialog(None);
+                                }
+                                ui.add_space(24.);
+                            }
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(if platform::MAC_APP_STORE {
@@ -27,7 +36,7 @@ impl DirectorySizeApp {
                                     } else {
                                         lang.text("Laufwerke", "Drives")
                                     })
-                                    .font(theme::title_font(34.0)),
+                                    .font(theme::title_font(if self.expert {34.}else{20.})),
                                 );
                                 if !platform::MAC_APP_STORE {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -41,7 +50,7 @@ impl DirectorySizeApp {
                                 }
                             });
                             ui.add_space(16.0);
-                            if drives.is_empty() {
+                            if drives.is_empty() && self.expert {
                                 if !platform::MAC_APP_STORE {
                                     ui.label(
                                         lang.text("Keine Laufwerke erkannt.", "No drives found."),

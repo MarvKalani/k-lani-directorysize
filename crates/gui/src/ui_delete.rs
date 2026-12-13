@@ -562,7 +562,7 @@ impl DirectorySizeApp {
         );
         if !out.stopped && out.report.errors.is_empty() {
             msg.push_str(&format!(" · {}", self.fmt_size(out.freed)));
-            if !job.right {
+            if self.expert && !job.right {
                 msg.push_str(&format!(
                     " · OS {:.1} ms, {} {:.1} µs",
                     out.os_elapsed.as_secs_f64() * 1000.,
