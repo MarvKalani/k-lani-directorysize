@@ -148,6 +148,35 @@ fn versioned_name(name: &str) -> Option<((&str, &str), Vec<u32>)> {
     found
 }
 
+/// Compare versions only within the same directory and product/edition.
+/// This uses filenames alone, never package execution or installed-state queries.
+pub fn superseded(paths: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+    let mut newest = HashMap::new();
+    let mut versions = Vec::new();
+    for p in paths {
+        let Some((group, v)) = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(versioned_name)
+        else {
+            continue;
+        };
+        let key = (p.parent(), group);
+        let best = newest.entry(key).or_insert((p, v.clone()));
+        if v >= best.1 {
+            *best = (p, v.clone());
+        }
+        versions.push((p, key, v));
+    }
+    versions
+        .into_iter()
+        .filter_map(|(p, key, v)| {
+            let (replacement, best) = newest.get(&key)?;
+            (best > &v).then(|| (p.clone(), (*replacement).clone()))
+        })
+        .collect()
+}
+
 /// The scan tree is only needed to collect names and paths. Package tools can run off the UI thread.
 #[derive(Default)]
 pub struct DownloadCandidates(Vec<(NodeId, PathBuf)>);

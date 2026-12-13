@@ -56,6 +56,17 @@ The second step explains the cleanup suggestions for the whole scan. Only low-ri
 
 Choose **Expert mode** to keep working with the same scan, including program and system folders that were scanned. To open it directly next time, select **Settings → On startup → Expert mode**. Existing view and Commander startup preferences are retained.
 
+**Storage profiles.** Open **Simple view → Storage profiles** after a scan. The app combines evidence for development, AI models, photos, video, documents and downloads, disk images and logs. These are storage categories inferred from filenames, folders and sizes. An application can include images, videos and models of its own. Each classified file contributes to at most one category. The first pass uses existing scan metadata.
+
+Choose any combination for **Deep analysis**, or ignore a category across launches. This is a local read-only report. It checks matching-size candidates for identical contents, inspects eligible Rust incremental caches, compares installer versions and shows logical vs allocated disk image sizes. It reads log metadata to flag growth, large files and recent debug names. An open file or a name cannot tell you whether logging was intentional. Check the owning service before changing retention. No profile grants permission to delete or triggers an AI request.
+
+To compare growth, save a daily reference under **Changes in the last 30 days**. Only the day, a scope identifier and totals are saved locally. The oldest matching reference in the last 30 days is used. Without a saved reference the app cannot reconstruct earlier growth.
+
+```sh
+k-dirsize profiles /work
+k-dirsize profiles /work --only dev,ai,logs --deep --paths
+```
+
 **Find what takes the space.** Switch between the size tree and the ring without rescanning. Click a group of small entries to search its contents. Ctrl/Cmd-click ring segments to select several, Shift-click to span siblings and drag the selection into the basket. A fast scan of a folder or a whole drive shows the folder tree with sizes and share bars, the 100 biggest files and the space per file type. The ring chart shows up to six folder levels. Each branch keeps its color as you follow it outward. On Windows, scanning a whole NTFS drive as administrator reads its file table directly.
 
 **Where is the rest?** After scanning a whole drive, k-dirsize compares the space the drive reports as used with what it found in folders and explains the gap: folders without access, snapshots, System Restore, file system overhead, deleted files still held open.

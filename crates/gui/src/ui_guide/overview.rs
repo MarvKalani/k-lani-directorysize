@@ -81,6 +81,11 @@ impl DirectorySizeApp {
         let fmt = |n| format_size_locale(n, unit, l);
         let projection = &self.guide.area;
         let (total, file_count) = projection.totals(store, dir);
+        if !self.vm.last_scan_stopped() {
+            self.guide
+                .profiles
+                .detect(store, projection, &self.settings.ignored_profiles);
+        }
         let view = &mut self.guide.overview;
         let compact = ui.available_width() < 730. || ui.available_height() < 375.;
         ui.horizontal(|ui| {
@@ -127,6 +132,7 @@ impl DirectorySizeApp {
                 true,
                 l.text("Größte Dateien", "Largest files"),
             );
+            self.guide.profiles.button(ui, l, pal);
         });
         view.update(store, dir, projection);
         ui.add_space(10.);

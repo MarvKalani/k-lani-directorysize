@@ -1,4 +1,5 @@
 mod analysis;
+mod profiles;
 mod bench;
 #[cfg(feature = "mcp")]
 use dirsize_core::json;
@@ -317,6 +318,7 @@ fn main() -> ExitCode {
             return run_or_fail(print_help(Some(first)));
         }
         match first.as_str() {
+            "profiles" => return run_or_fail(profiles::run(&args[1..])),
             "snapshot" | "compare" | "duplicates" | "dedupe" | "hardlinks" | "detach"
             | "backup-links" | "verify-backup" | "verify-link" | "remember-link" => {
                 return run_or_fail(analysis::run(first, &args[1..]));

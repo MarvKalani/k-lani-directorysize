@@ -16,6 +16,7 @@ fn help_aliases_work_before_all_subcommand_side_effects() {
         "tui",
         "scan",
         "report",
+        "profiles",
         "duplicates",
         "dedupe",
         "verify-link",

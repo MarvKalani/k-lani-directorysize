@@ -1,6 +1,7 @@
 //! Guided disk usage, cleanup choices and an explicit, reversible trash step.
 //! A guide selection is scoped to one completed scan. Never inherit expert marks.
 mod overview;
+mod profiles;
 mod review;
 mod scope;
 
@@ -16,6 +17,7 @@ enum Step {
 }
 #[derive(Default)]
 pub(super) struct Guide {
+    profiles: profiles::Panel,
     step: Step,
     overview: overview::Overview,
     area: scope::Scope,
@@ -177,6 +179,10 @@ impl DirectorySizeApp {
                 || i.key_pressed(Key::Backspace)
                 || i.pointer.button_clicked(egui::PointerButton::Extra1)
         }) {
+            if self.guide.profiles.open {
+                self.guide.profiles.open = false;
+                return;
+            }
             match self.guide.step {
                 Step::Review => self.guide.step = Step::Suggestions,
                 Step::Suggestions => self.guide.step = Step::Space,
@@ -335,8 +341,8 @@ impl DirectorySizeApp {
             }
             let Some(store)=self.vm.store()else{self.show_welcome(ui);return;};
             let key=(store.root_path().to_owned(),store.generation());
-            if self.guide.scope.as_ref()!=Some(&key) || !self.guide.area.current(&self.settings){
-                self.guide=Guide{scope:Some(key),area:scope::Scope::build(store,&self.settings),..Default::default()};
+            if self.guide.scope.as_ref()!=Some(&key) || !scope::current(&self.guide.area,&self.settings){
+                self.guide=Guide{scope:Some(key),area:scope::build(store,&self.settings),..Default::default()};
                 self.cleanup_cache=None;
             }
             if self.guide.area.blocked_root{
@@ -359,6 +365,13 @@ impl DirectorySizeApp {
             }
             if !self.guide.area.contains(self.nav_dir){ self.navigate_to_dir(NodeId::ROOT,false); }
             self.ensure_valid_nav_dir();
+            if self.guide.profiles.open{
+                let Some(store)=self.vm.store()else{return};
+                let errors=self.last_scan.as_ref().map_or(0,|s|s.errors);
+                let changed=self.guide.profiles.show(ui,store,&self.guide.area,&mut self.settings,errors);
+                if changed{self.save_settings();}
+                return;
+            }
             steps(ui,&mut self.guide.step,lang,pal);
             if self.guide.step!=Step::Review{self.guide.entered_review=None;}
             ui.add_space(12.);

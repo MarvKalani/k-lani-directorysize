@@ -66,6 +66,16 @@ report C:\ --min-mib 100 --output "D:\Berichte\gross-{timestamp}.html"
 
 `k-dirsize schedule list` zeigt die von k-dirsize angelegten Berichte unter Linux und macOS, `k-dirsize schedule remove NAME` entfernt einen. Unter Windows geschieht beides in der Aufgabenplanung. Ein systemd-Benutzer-Timer läuft, solange der Benutzer angemeldet ist, und holt verpasste Läufe nach; `loginctl enable-linger` lässt ihn auch ohne Anmeldung laufen.
 
+## profiles
+
+`k-dirsize profiles PFAD [--deep] [--only dev,ai,photos,video,general,disks,logs] [--paths]` ordnet die sichtbaren Dateien anhand der Scan-Metadaten ein. Die Liste hinter `--only` wählt einzelne Profile aus. Ohne Liste gelten erkannte, nicht ausgeblendete Profile. `--paths` zeigt lokale Pfade. `--deep` prüft passende Dateien byteweise und untersucht Compiler-Caches und Protokollmetadaten. Die Auswertung verändert keine Dateien. Eine Übereinstimmung ist keine Löschfreigabe. Die Werte für Protokolle können sich überschneiden.
+
+- Ohne `--deep` werden keine Dateiinhalte zur Profileinschätzung gelesen. `--only` übersteuert die automatische Profilauswahl, bestehende Pfadausschlüsse bleiben wirksam.
+- Größen sind Bytes. Belegte Dateien werden nur einem Profil zugerechnet. Bilder außer Kamera-RAW zählen ab 128 KiB. Browser-Modellablagen, virtuelle Datenträger und Logs nehmen an der Dublettensuche nicht teil. Geeignete Dateien gleicher Größe werden innerhalb des Profils vollständig verglichen. Das theoretische Potenzial setzt eine verbleibende Kopie pro Gruppe voraus.
+- Bei Rust zählen nur vollständig geprüfte, inaktive inkrementelle Compiler-Caches ab 24 Stunden zur risikoarmen Schätzung. Die Tiefenanalyse aktiviert keine Aufräumregel.
+- Für Logs werden zwei Metadatenstände verglichen. Offene Dateien werden unter Linux über sichtbare Prozessinformationen erkannt. Als auffällig gelten Wachstum im Messfenster, mindestens 100 MiB oder ein zuletzt aktiver Debug-, Trace- bzw. Verbose-Dateiname. Es werden weder Logtexte gelesen noch Dienste oder Konfigurationen verändert.
+- `--paths` gibt lokale Pfade aus, die vertrauliche Informationen enthalten können. Ohne diese Option bleibt der Bericht bei Summen und Hinweisen. Die CLI schreibt keine Profilverläufe.
+
 ## duplicates
 
 `k-dirsize duplicates PFAD [--backend NAME]` sucht im Teilbaum nach inhaltsgleichen Dateien. `--backend` bestimmt das Scanverfahren, voreingestellt ist `auto`. Zuerst werden nichtleere Dateien gleicher Größe nach Inhalt gruppiert. Jeder Treffer muss einen byteweisen Vergleich bestehen. Bereits verknüpfte Namen derselben Datei zählen einmal. Die Suche verändert keine Dateien. GUI-Suchen lassen sich abbrechen.

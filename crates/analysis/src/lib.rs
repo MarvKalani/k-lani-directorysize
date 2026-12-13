@@ -4,6 +4,7 @@ mod file_identity;
 pub mod history;
 mod json_file;
 pub mod preset;
+pub mod profiles;
 pub mod report;
 pub mod schedule;
 pub mod similar;

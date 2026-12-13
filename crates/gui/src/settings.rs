@@ -179,6 +179,8 @@ pub struct AppSettings {
     /// Start-Sortierung beider Panels.
     pub default_sort: DefaultSort,
     /// Beim Start direkt die Split-Ansicht (F9) öffnen.
+    pub ignored_profiles: Vec<dirsize_analysis::profiles::Profile>,
+    pub usage_baselines: Vec<String>,
     pub expert_start: bool,
     pub start_split: bool,
     pub start_view: StartView,
@@ -255,6 +257,8 @@ impl Default for AppSettings {
             name_col_width: None,
             audit_log_enabled: true,
             default_sort: DefaultSort::Size,
+            ignored_profiles: vec![],
+            usage_baselines: vec![],
             expert_start: false,
             start_split: false,
             start_view: StartView::Folders,
@@ -295,6 +299,7 @@ impl AppSettings {
         s.size_tree = !content
             .lines()
             .any(|line| line.trim_start().starts_with("show_col_logical="));
+        s.ignored_profiles = dirsize_analysis::profiles::ignored(&content);
         s.hardlink_ignored =
             dirsize_analysis::duplicates::protection::exclusions(&content).unwrap_or_default();
         s.cleanup_ignored = dirsize_core::cleanup::ignored_from_config(&content);
@@ -398,6 +403,9 @@ impl AppSettings {
                     if let Some(d) = DefaultSort::parse(v) {
                         s.default_sort = d;
                     }
+                }
+                "usage_baseline" if s.usage_baselines.len() < 100 && v.len() <= 256 => {
+                    s.usage_baselines.push(v.to_string())
                 }
                 "expert_start" => s.expert_start = parse_bool(v, false),
                 "start_split" => s.start_split = parse_bool(v, s.start_split),
@@ -570,6 +578,17 @@ impl AppSettings {
             "result_layout={}\n",
             if self.size_tree { "tree" } else { "classic" }
         ));
+        body.push_str(&format!(
+            "profile_ignore={}\n",
+            self.ignored_profiles
+                .iter()
+                .map(|p| p.id())
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+        for data in &self.usage_baselines {
+            body.push_str(&format!("usage_baseline={data}\n"));
+        }
         body.push_str(&format!("expert_start={}\n", self.expert_start));
         body.push_str(&format!("start_view={}\n", self.start_view.as_str()));
         body.push_str(&format!(
