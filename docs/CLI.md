@@ -25,7 +25,8 @@ Im Tab **Top 100** öffnet `/` den Filter. `*.jpg 10 30` zeigt die größten JPG
 `k-dirsize scan [PFAD] [OPTIONEN]` gibt den Verzeichnisbaum und eine Zusammenfassung im Terminal aus. Standardpfad ist das aktuelle Verzeichnis.
 
 - `--depth N` zeigt bis zu N Baumebenen an. Standard ist 2. Der Scan erfasst auch tiefere Ebenen.
-- `--top N` begrenzt die Ausgabe auf N Baumzeilen. Standard ist 30.
+- `--min GRÖSSE` listet nur Einträge ab dieser Größe einzeln, zum Beispiel `500M` oder `2G`. Standard ist `1G`, `--min 0` zeigt alles. Kleinere Einträge fasst jeder Ordner in einer Zeile „… N weitere Einträge“ zusammen, sofern sie gemeinsam die Mindestgröße erreichen.
+- `--top N` begrenzt die Ausgabe auf die N größten Einträge des Baums. Der Rest steht ebenfalls in den Sammelzeilen. Standard ist 30.
 - `--ext-top N` zeigt die N größten Dateitypen nach belegtem Platz. Standard ist 8.
 - `--logical` verwendet die logische Dateigröße für die Baumansicht. Voreingestellt ist der belegte Platz.
 - `--show-errors` gibt Beispiele der beim Scan aufgetretenen Fehler aus.

@@ -1,11 +1,12 @@
 mod analysis;
-mod profiles;
 mod bench;
+mod profiles;
 #[cfg(feature = "mcp")]
 use dirsize_core::json;
 #[cfg(feature = "mcp")]
 mod mcp;
 mod report;
+mod scan_list;
 mod schedule_cmd;
 #[cfg(feature = "sync")]
 mod sync_cmd;
@@ -13,7 +14,8 @@ mod tui;
 
 use dirsize_core::{format_bar, format_bytes_iec, format_bytes_short, ActionLog};
 use dirsize_scanner::{BackendKind, ScanOptions};
-use dirsize_viewmodel::{Command, CommandOutcome, SizeMode, ViewModel};
+use dirsize_viewmodel::{Command, CommandOutcome, DefaultSort, SizeMode, ViewModel};
+use scan_list::Line;
 use std::path::PathBuf;
 use std::process::{Command as ProcCommand, ExitCode};
 
@@ -454,6 +456,7 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
     let mut threads = 0usize;
     let mut depth = 2u16;
     let mut top = 30usize;
+    let mut min = scan_list::DEFAULT_MIN;
     let mut size_mode = SizeMode::Allocated;
     let mut one_file_system = true;
     let mut ext_top = 8usize;
@@ -492,6 +495,12 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
                     .parse()
                     .map_err(|_| "ungültige Zahl für --top")?;
             }
+            "--min" => {
+                i += 1;
+                let v = args.get(i).ok_or("--min erwartet eine Größe")?;
+                min = scan_list::parse_size(v)
+                    .ok_or_else(|| format!("--min erwartet eine Größe wie 500M, 2G oder 0: {v}"))?;
+            }
             "--ext-top" => {
                 i += 1;
                 ext_top = args
@@ -524,6 +533,7 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
     })?;
 
     vm.dispatch(Command::SetSizeMode(size_mode))?;
+    vm.dispatch(DefaultSort::Size.command(size_mode))?;
     vm.dispatch(Command::ExpandToDepth(depth))?;
 
     let (backend_name, threads_used, elapsed, nodes, errors, error_samples, denied) = match outcome
@@ -548,7 +558,7 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
         _ => unreachable!(),
     };
 
-    let rows: Vec<_> = vm.visible_rows().iter().take(top).copied().collect();
+    let list = scan_list::choose(vm.visible_rows(), size_mode, min, top);
     let proj_us = vm.last_projection_elapsed().as_secs_f64() * 1_000_000.0;
     let store = vm.store().unwrap();
     let mem = store.memory_stats();
@@ -577,33 +587,73 @@ fn cmd_scan(args: &[String]) -> Result<(), String> {
     );
     println!("{}", "-".repeat(96));
 
-    for row in &rows {
-        let indent = "  ".repeat(row.depth as usize);
-        let icon = if row.is_dir {
-            if row.is_expanded {
-                "▾ "
-            } else {
-                "▸ "
+    for line in &list.lines {
+        let (allocated, logical, of_root, of_parent, files, depth, name) = match line {
+            Line::Row(row) => {
+                let icon = match (row.is_dir, row.is_expanded, row.is_symlink) {
+                    (true, true, _) => "▾ ",
+                    (true, false, _) => "▸ ",
+                    (false, _, true) => "↪ ",
+                    (false, _, false) => "  ",
+                };
+                let hl_tag = if row.is_hardlink_deduped { " [HL]" } else { "" };
+                let name = dirsize_core::sanitize_terminal_text(&store.name_lossy(row.id));
+                (
+                    row.allocated_size,
+                    row.logical_size,
+                    row.percent_of_root,
+                    row.percent_of_parent,
+                    if row.is_dir { row.file_count.into() } else { 1 },
+                    row.depth,
+                    format!("{icon}{name}{hl_tag}"),
+                )
             }
-        } else if row.is_symlink {
-            "↪ "
-        } else {
-            "  "
+            Line::Rest(rest) => (
+                rest.allocated,
+                rest.logical,
+                rest.percent_of_root,
+                rest.percent_of_parent,
+                rest.files,
+                rest.depth,
+                format!(
+                    "… {} {}",
+                    rest.entries,
+                    t("weitere Einträge", "more entries")
+                ),
+            ),
         };
-        let pct = row.percent_of_root * 100.0;
-        let bar = format_bar(row.percent_of_parent, 12);
-        let hl_tag = if row.is_hardlink_deduped { " [HL]" } else { "" };
         println!(
-            "{:>11} {:>11} {:>5.1}%  {} {:>8}  {}{}{}{}",
-            format_bytes_iec(row.allocated_size),
-            format_bytes_iec(row.logical_size),
-            pct,
-            bar,
-            if row.is_dir { row.file_count } else { 1 },
-            indent,
-            icon,
-            dirsize_core::sanitize_terminal_text(&store.name_lossy(row.id)),
-            hl_tag,
+            "{:>11} {:>11} {:>5.1}%  {} {:>8}  {}{name}",
+            format_bytes_iec(allocated),
+            format_bytes_iec(logical),
+            of_root * 100.0,
+            format_bar(of_parent, 12),
+            files,
+            "  ".repeat(depth as usize),
+        );
+    }
+    if list.below_min || list.cut_by_top {
+        println!();
+    }
+    if list.below_min {
+        println!(
+            "{} {} {}",
+            t("Ohne Einträge unter", "Without entries below"),
+            format_bytes_iec(min),
+            t(
+                "(andere Grenze: --min 100M, alles: --min 0).",
+                "(other limit: --min 100M, everything: --min 0)."
+            )
+        );
+    }
+    if list.cut_by_top {
+        println!(
+            "{} {top} {}",
+            t("Nur die", "Only the"),
+            t(
+                "größten Einträge (--top N zeigt mehr).",
+                "largest entries (--top N shows more)."
+            )
         );
     }
 

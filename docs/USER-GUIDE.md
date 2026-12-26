@@ -68,7 +68,8 @@ Use the bundled `k-dirsize` command or install it with `npm i -g @k-lani/k-dirsi
 
 ```sh
 k-dirsize -t ~                              # Interactive terminal, including over SSH
-k-dirsize scan . --top 20                   # Largest entries
+k-dirsize scan .                            # Everything from 1 GiB, smaller entries as one sum
+k-dirsize scan . --min 100M                 # Choose the limit; --min 0 lists everything
 k-dirsize profiles /work --only dev,ai,logs --deep --paths
 k-dirsize sync ~/Photos /mnt/backup/Photos --dry-run
 ```
