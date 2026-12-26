@@ -4,7 +4,10 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+## [0.1.2612261] – Übersichtliche Liste im Terminal
+
 - `k-dirsize scan` listet standardmäßig nur noch Einträge ab 1 GiB einzeln auf und fasst kleinere je Ordner zusammen. `--min 500M` ändert die Grenze, `--min 0` zeigt alles. `--top` wählt jetzt die größten Einträge des ganzen Baums. Bisher schnitt es die Liste nach N Zeilen ab, dadurch konnten große Ordner fehlen. Mit `--logical` ist die Liste jetzt auch nach der logischen Größe sortiert.
+
 ## [0.1.2612131] – Einfache Ansicht, Speicherprofile und Hardlinks
 
 - Kombinierbare Speicherprofile für Entwicklung, KI-Modelle, Fotos, Video, Dokumente und Downloads, virtuelle Datenträger und Protokolle. Die einfache Ansicht nutzt die vorhandenen Scandaten und berücksichtigt Ausnahmen. Einzelne Profile lassen sich dauerhaft ignorieren.
