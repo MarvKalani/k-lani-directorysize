@@ -4,6 +4,8 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionier
 
 ## [Unreleased]
 
+## [0.1.2701021] – Kleine Einträge ausblenden
+
 - Die Desktop-App kann kleine Einträge ausblenden: Der Schalter „Ab 1 GB“ zeigt in der einfachen Ansicht, im Größenbaum und in der klassischen Ansicht nur Ordner und Dateien ab dieser Größe. Wie viele Einträge mit welcher Summe ausgeblendet sind, steht unter der Liste. Die Grenze ist über den Pfeil daneben einstellbar und bleibt gespeichert. Zweispaltige Ansicht, Ring und Top-Dateien zeigen weiterhin alles.
 
 ## [0.1.2612261] – Übersichtliche Liste im Terminal
