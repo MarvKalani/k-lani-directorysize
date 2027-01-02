@@ -267,7 +267,21 @@ impl DirectorySizeApp {
         let cur_sort = self.vm.sort_key();
         let h_off_id = ui.make_persistent_id("details_table_hoff");
         let h_off: f32 = ui.ctx().data(|d| d.get_temp(h_off_id)).unwrap_or_default();
+        let jump = self
+            .view_restore
+            .as_ref()
+            .filter(|r| r.view == MainView::Details)
+            .and_then(|r| r.selected.as_ref())
+            .and_then(|p| self.vm.store().and_then(|s| s.find_node_by_path(p)));
+        self.sync_min_keep(jump);
         let rows = self.details_rows();
+        let large = (self.min_size() > 0).then(|| self.large_rows());
+        self.show_hidden_rest(
+            ui,
+            large
+                .as_ref()
+                .and_then(|l| l.rest.get(&self.nav_dir).copied()),
+        );
         let mut restore_offset = None;
         if let Some(r) = self.view_restore.take_if(|r| r.view == MainView::Details) {
             let ids: Vec<NodeId> = rows.iter().map(|r| r.id).collect();
@@ -580,19 +594,22 @@ impl DirectorySizeApp {
                         })
                         .clone()
                 };
+                let mut tail_x = name_rect.right() + 8.0;
                 if let Some(e) = &explanation {
                     let category = dirsize_core::explain::managed_folder(&store.full_path(row.id));
                     if let Some(kind) = category {
-                        painter.with_clip_rect(name_clip).text(
-                            Pos2::new(name_rect.right() + 8.0, rect.center().y),
+                        let label = painter.with_clip_rect(name_clip).text(
+                            Pos2::new(tail_x, rect.center().y),
                             Align2::LEFT_CENTER,
                             kind.label(explain_de),
                             FontId::proportional(11.),
                             pal.text_secondary,
                         );
+                        tail_x = label.right() + 8.0;
                     } else {
                         // Small "i" badge after the name, colored by the verdict.
                         let c = Pos2::new(name_rect.right() + 10.0, rect.center().y);
+                        tail_x = c.x + 14.0;
                         if c.x + 6.0 < name_max_x {
                             let col = verdict_color(e.verdict);
                             painter.circle_stroke(c, 6.0, egui::Stroke::new(1.2, col));
@@ -604,6 +621,22 @@ impl DirectorySizeApp {
                                 col,
                             );
                         }
+                    }
+                }
+                // An open folder says what the size limit hides in it.
+                if let Some(rest) = large
+                    .as_ref()
+                    .filter(|_| tree && row.is_expanded)
+                    .and_then(|l| l.rest.get(&row.id))
+                {
+                    let galley = painter.layout_no_wrap(
+                        format!("+ {}", self.rest_text(*rest)),
+                        FontId::proportional(11.),
+                        pal.text_muted,
+                    );
+                    if tail_x + galley.size().x <= name_max_x {
+                        let y = rect.center().y - galley.size().y / 2.0;
+                        painter.galley(Pos2::new(tail_x, y), galley, pal.text_muted);
                     }
                 }
                 let mark_col = match basket_mark {

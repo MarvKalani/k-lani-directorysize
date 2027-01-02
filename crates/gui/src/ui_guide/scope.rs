@@ -65,8 +65,13 @@ mod tests {
         }
         let mut top = overview::Overview::default();
         top.files = true;
-        top.update(&store, NodeId::ROOT, &view);
+        top.update(&store, NodeId::ROOT, &view, 0);
         assert_eq!(top.rows, [id("mixed/visible.jpg")]);
+        // The size limit hides it, but the sum still names it.
+        let (bytes, files) = view.totals(&store, NodeId::ROOT);
+        top.update(&store, NodeId::ROOT, &view, bytes + 1);
+        assert!(top.rows.is_empty());
+        assert_eq!((top.rest.entries, top.rest.bytes), (files as u64, bytes));
         assert!(!view.complete(id("mixed")));
         let expected = store.get(id("mixed")).unwrap().allocated_size
             - store.get(id("mixed/omit")).unwrap().allocated_size

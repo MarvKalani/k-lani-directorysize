@@ -8,6 +8,9 @@ impl DirectorySizeApp {
     }
 
     pub(super) fn details_rows(&self) -> Arc<[VisibleRow]> {
+        if self.min_size() > 0 {
+            return Arc::clone(&self.large_rows().rows);
+        }
         self.vm.result_rows(self.nav_dir, self.size_tree_active())
     }
 

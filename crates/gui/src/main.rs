@@ -26,6 +26,7 @@ mod ui_editor;
 mod ui_excludes;
 mod ui_guide;
 mod ui_hardlinks;
+mod ui_min_size;
 mod ui_modals;
 mod ui_rings;
 mod ui_secondary;
@@ -287,6 +288,7 @@ struct DirectorySizeApp {
     settings: AppSettings,
     path_input: String,
     filter_input: String,
+    min_keep: ui_min_size::MinKeep,
     /// Kopfzeilen-Menü „Im Ordner filtern…“: Filterfeld im nächsten Frame fokussieren.
     focus_filter: bool,
     mounts: Vec<QuickMount>,
@@ -441,6 +443,7 @@ impl DirectorySizeApp {
                 default_path.to_string_lossy().into_owned()
             },
             filter_input: String::new(),
+            min_keep: Default::default(),
             focus_filter: false,
             mounts,
             mount_refresh: platform::MountRefresh::new(ctx.clone()),

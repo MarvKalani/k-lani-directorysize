@@ -411,7 +411,8 @@ impl DirectorySizeApp {
         };
         self.navigate_to_dir(parent, false);
         self.main_view = MainView::Details;
-        // Ein Filter der Detailliste würde die Datei verstecken.
+        // Ein Filter der Detailliste würde die Datei verstecken. Die Größengrenze tut das
+        // nicht: Was ausgewählt ist, bleibt sichtbar (`sync_min_keep`).
         if !self.vm.children_rows(parent).iter().any(|r| r.id == fid)
             && !self.filter_input.is_empty()
         {

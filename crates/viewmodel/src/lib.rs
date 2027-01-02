@@ -1,4 +1,5 @@
 mod checked_delete;
+mod min_size;
 use dirsize_core::{
     copy_path_to_dir, move_path_to_dir, undo_action, ActionKind, ActionLog, ActionLogEntry,
     DeleteDelta, DeleteMode, DeleteProvider, MemoryStats, NodeId, RefreshDelta,
@@ -7,6 +8,7 @@ use dirsize_core::{
 use dirsize_scanner::{
     scan_path, scan_path_with_progress, ScanErrorEntry, ScanOptions, ScanProgress, ScanResult,
 };
+pub use min_size::{LargeRows, Rest};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
@@ -230,6 +232,7 @@ pub struct ViewModel {
     /// Aufklappen, neuer Baum, Löschen …) – Schlüssel für den `children_rows`-Cache.
     rows_epoch: u64,
     children_cache: std::sync::Mutex<Vec<ChildRowsCacheEntry>>,
+    large_cache: min_size::Cache,
     last_projection_elapsed: Duration,
     active_scan: Option<AsyncScanHandle>,
     active_refresh: Option<AsyncRefreshHandle>,
@@ -267,6 +270,7 @@ impl ViewModel {
             projection_dirty: true,
             rows_epoch: 0,
             children_cache: std::sync::Mutex::new(Vec::new()),
+            large_cache: Default::default(),
             last_projection_elapsed: Duration::ZERO,
             active_scan: None,
             active_refresh: None,

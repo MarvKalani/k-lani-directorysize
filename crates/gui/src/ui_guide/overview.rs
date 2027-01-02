@@ -1,4 +1,5 @@
 use super::*;
+use dirsize_viewmodel::Rest;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 const COLORS: [[u8; 3]; 8] = [
@@ -18,13 +19,15 @@ fn ink(i: usize, pal: Palette) -> Color32 {
 }
 #[derive(Default)]
 pub(super) struct Overview {
-    key: Option<(NodeId, bool)>,
+    key: Option<(NodeId, bool, u64)>,
     pub(super) files: bool,
     pub(super) rows: Vec<NodeId>,
+    /// What the size limit leaves out of `rows`.
+    pub(super) rest: Rest,
 }
 impl Overview {
-    pub(super) fn update(&mut self, store: &TreeStore, dir: NodeId, area: &scope::Scope) {
-        let key = (dir, self.files);
+    pub(super) fn update(&mut self, store: &TreeStore, dir: NodeId, area: &scope::Scope, min: u64) {
+        let key = (dir, self.files, min);
         if self.key == Some(key) {
             return;
         }
@@ -51,6 +54,26 @@ impl Overview {
             });
             rows
         };
+        self.rest = Rest::default();
+        // Largest first: everything after the first small entry is small, too.
+        let all = self.rows.len();
+        let shown = self
+            .rows
+            .partition_point(|&id| area.totals(store, id).0 >= min);
+        if shown < all {
+            self.rows.truncate(shown);
+            let (bytes, files) = area.totals(store, dir);
+            let listed: u64 = self.rows.iter().map(|&id| area.totals(store, id).0).sum();
+            self.rest = Rest {
+                // The file list is a top 100; its rest is every other file of the folder.
+                entries: if self.files {
+                    (files as u64).saturating_sub(shown as u64)
+                } else {
+                    (all - shown) as u64
+                },
+                bytes: bytes.saturating_sub(listed),
+            };
+        }
     }
 }
 
@@ -77,6 +100,8 @@ impl DirectorySizeApp {
         let mut target = None;
         let mut ignore = None;
         let mut next = false;
+        let limit = self.limit();
+        let mut new_limit = None;
         let unit = self.settings.size_unit_style;
         let fmt = |n| format_size_locale(n, unit, l);
         let projection = &self.guide.area;
@@ -133,8 +158,11 @@ impl DirectorySizeApp {
                 l.text("Größte Dateien", "Largest files"),
             );
             self.guide.profiles.button(ui, l, pal);
+            ui.separator();
+            new_limit = limit.switch(ui);
+            new_limit = limit.menu(ui, pal).or(new_limit);
         });
-        view.update(store, dir, projection);
+        view.update(store, dir, projection, limit.bytes());
         ui.add_space(10.);
         let rows = &view.rows;
         let bytes = |i: usize| projection.totals(store, rows[i]).0;
@@ -181,14 +209,14 @@ impl DirectorySizeApp {
                     TAU
                 };
                 if angle.is_some_and(|a| a >= start && a < end)
-                    && (i < visible || rows.len() > visible)
+                    && (i < visible || rows.len() > visible || view.rest.entries > 0)
                 {
                     chart_hit = Some(i);
                     if hit.clicked() {
                         if i < visible {
                             target = Some(rows[i]);
                         } else {
-                            scroll_more = true;
+                            scroll_more = rows.len() > visible;
                         }
                     }
                 }
@@ -216,10 +244,12 @@ impl DirectorySizeApp {
             ));
         }
         if rows.is_empty() {
-            body.label(l.text(
+            body.label(if view.rest.entries > 0 {
+                l.text("Nichts in dieser Größe.", "Nothing of this size.")
+            } else { l.text(
                 "Keine passenden Einträge. Geschützte und ausgeschlossene Bereiche sind ausgeblendet.",
                 "No matching items. Protected and excluded locations are hidden.",
-            ));
+            ) });
         }
         let row_height = if height > 400. { 48. } else { 39. };
         body.spacing_mut().item_spacing.y = 0.;
@@ -418,13 +448,17 @@ impl DirectorySizeApp {
         ui.add_space(8.);
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(l.text(
-                    "Ordner öffnen oder eine Datei in der Vorschau ansehen.",
-                    "Open a folder or preview a file.",
-                ))
-                .color(pal.text_secondary),
-            );
+            if view.rest.entries > 0 {
+                new_limit = limit.show_rest(ui, pal, view.rest).or(new_limit);
+            } else {
+                ui.label(
+                    RichText::new(l.text(
+                        "Ordner öffnen oder eine Datei in der Vorschau ansehen.",
+                        "Open a folder or preview a file.",
+                    ))
+                    .color(pal.text_secondary),
+                );
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 next = primary(
                     ui,
@@ -435,6 +469,10 @@ impl DirectorySizeApp {
                 .clicked();
             });
         });
+        if let Some(limit) = new_limit {
+            self.set_limit(limit);
+            return;
+        }
         if let Some(p) = ignore {
             self.never_suggest(p);
             return;

@@ -161,6 +161,9 @@ pub struct AppSettings {
     pub one_file_system: bool,
     pub skip_pseudo_fs: bool,
     pub size_tree: bool,
+    /// Folder tree and list show only entries of at least `min_size_mib`.
+    pub min_size_on: bool,
+    pub min_size_mib: u32,
     pub show_col_logical: bool,
     pub show_col_allocated: bool,
     pub show_col_files: bool,
@@ -242,6 +245,8 @@ impl Default for AppSettings {
             one_file_system: true,
             skip_pseudo_fs: true,
             size_tree: true,
+            min_size_on: false,
+            min_size_mib: crate::ui_min_size::DEFAULT_MIB,
             show_col_logical: false,
             show_col_allocated: true,
             show_col_files: true,
@@ -371,6 +376,12 @@ impl AppSettings {
                     s.hide_managed_cleanup = parse_bool(v, s.hide_managed_cleanup)
                 }
                 "result_layout" => s.size_tree = v == "tree",
+                "min_size_on" => s.min_size_on = parse_bool(v, false),
+                "min_size_mib" => {
+                    if let Ok(mib) = v.parse::<u32>() {
+                        s.min_size_mib = mib.clamp(1, crate::ui_min_size::MAX_MIB);
+                    }
+                }
                 "show_col_logical" => s.show_col_logical = parse_bool(v, s.show_col_logical),
                 "show_col_allocated" => s.show_col_allocated = parse_bool(v, s.show_col_allocated),
                 "show_col_files" => s.show_col_files = parse_bool(v, s.show_col_files),
@@ -578,6 +589,8 @@ impl AppSettings {
             "result_layout={}\n",
             if self.size_tree { "tree" } else { "classic" }
         ));
+        body.push_str(&format!("min_size_on={}\n", self.min_size_on));
+        body.push_str(&format!("min_size_mib={}\n", self.min_size_mib));
         body.push_str(&format!(
             "profile_ignore={}\n",
             self.ignored_profiles

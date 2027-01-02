@@ -595,7 +595,7 @@ impl DirectorySizeApp {
                 });
                 ui.add_space(4.0);
 
-                let nav_rows = self.vm.nav_dir_rows();
+                let nav_rows = self.vm.large_nav_dir_rows(self.min_size(), self.nav_dir);
                 let cur_nav = self.nav_dir;
 
                 ui.allocate_ui(Vec2::new(ui.available_width(), tree_h), |ui| {
@@ -1637,10 +1637,19 @@ impl DirectorySizeApp {
                 paint_icon(ui.painter(), fl_rect, Icon::Filter, pal.text_muted);
 
                 ui.separator();
+                if !self.dual_pane {
+                    // Drawn from right to left: the arrow ends up after the switch.
+                    let limit = self.limit();
+                    let menu = limit.menu(ui, pal);
+                    if let Some(limit) = limit.switch(ui).or(menu) {
+                        self.set_limit(limit);
+                    }
+                }
 
                 if tree {
                     return;
                 }
+                ui.separator();
                 if icon_only_button(ui, Icon::Copy, pal.text_primary, pal, true, tr.copy_tip)
                     .clicked()
                 {

@@ -10,6 +10,10 @@ Pick a drive or folder. Open a folder in the chart or list to see what’s insid
 
 Choose **Expert mode** to see all scanned items without rescanning. To start there every time, select **Settings → On startup → Expert mode**.
 
+### Hide small items
+
+**From 1 GB** above the list shows only folders and files from that size. The arrow next to it changes the limit. A line below the list says how many items are hidden and how much they add up to; **Show all** brings them back. Two-pane view, ring and Top files always show everything.
+
 ### Why does the drive report more space in use?
 
 In Expert mode, scan the whole drive and open **Where is the rest?** The app compares the drive’s reported usage with what it could read. Possible causes include access restrictions, snapshots, filesystem overhead and deleted files that are still open.
